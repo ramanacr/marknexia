@@ -479,6 +479,19 @@ fn wait_for_breadcrumb(shell: &Launched) {
     });
 }
 
+/// The WebView2 document names itself from the page title once the page
+/// has loaded. Tab can reach the document before that (the ARM64 runner is
+/// slow), and an empty name would then fail the accessibility check for a
+/// reason that has nothing to do with the chrome. Wait for the name first.
+fn wait_for_document_name(shell: &Launched) {
+    wait_for("the rendered document to be named", || {
+        shell
+            .element_by_id("RootWebArea")
+            .filter(|document| !name(document).trim().is_empty())
+            .map(|_| ())
+    });
+}
+
 fn render(stops: &[Stop]) -> String {
     stops
         .iter()
@@ -579,6 +592,7 @@ fn keyboard_reaches_every_control_in_the_outline_view_and_find_bar() {
         (unsafe { items.Length() }.ok()? >= 3).then_some(())
     });
     wait_for_breadcrumb(&shell);
+    wait_for_document_name(&shell);
     assert!(
         shell.activate(),
         "the shell must own the foreground to send Tab"
@@ -625,6 +639,7 @@ fn keyboard_reaches_every_control_in_the_repository_view() {
             .filter(|_| shell.is_enabled("2012"))
     });
     wait_for_breadcrumb(&shell);
+    wait_for_document_name(&shell);
     assert!(
         shell.activate(),
         "the shell must own the foreground to send Tab"
