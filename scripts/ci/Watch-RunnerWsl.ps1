@@ -11,7 +11,7 @@ took the foreground (CI run 47816472234), and runners stalled or lost
 communication in the desktop performance step (CI runs 47640757985, 48072773494).
 
 This script runs detached, hidden, for the rest of the job and stops wsl, wslhost,
-wslrelay and any Windows Terminal window titled ...wsl.exe every two seconds. Each
+wslrelay and any Windows Terminal window titled ...wsl.exe every second. Each
 stop is appended to the log. The runner ends the process with the job ("Cleaning up
 orphan processes"). It refuses to run outside GitHub Actions, so it never touches a
 developer machine.
@@ -27,6 +27,12 @@ if (-not $onActions) {
     exit 2
 }
 
+$createdNew = $false
+$mutex = [System.Threading.Mutex]::new($true, 'Global\MarknexiaRunnerWslWatcher', [ref]$createdNew)
+if (-not $createdNew) {
+    Add-Content -LiteralPath $LogPath -Value ('{0:o} watcher already running (pid {1} exits)' -f [DateTime]::UtcNow, $PID)
+    exit 0
+}
 Add-Content -LiteralPath $LogPath -Value ("{0:o} watcher started (pid {1})" -f [DateTime]::UtcNow, $PID)
 while ($true) {
     $targets = @(Get-Process -Name wsl, wslhost, wslrelay -ErrorAction SilentlyContinue) +
@@ -39,5 +45,5 @@ while ($true) {
         }
         catch { }
     }
-    Start-Sleep -Seconds 2
+    Start-Sleep -Milliseconds 1000
 }
