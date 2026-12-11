@@ -15,9 +15,14 @@
 //!   and post `WM_CHROME_ACTION`; the action runs from the message loop, as
 //!   the Open dialog does (`WM_OPEN_DIALOG`).
 
+mod library;
 mod links;
 mod updater;
 
+pub(super) use library::{
+    MENU_BOOKMARK, MENU_FAVORITE, MENU_LIBRARY, after_startup as library_after_startup, home_page,
+    install as library_install,
+};
 pub(super) use links::{page_messages as link_page_messages, timing_step as link_timing_step};
 
 use std::{
@@ -329,6 +334,8 @@ enum ChromeAction {
     FilterChanged,
     /// A breadcrumb folder button: reveal its folder in the tree.
     RevealCrumb(usize),
+    /// A link of the home page (LIB-6).
+    Home(crate::documents::HomeLink),
     Sync,
 }
 
@@ -1721,6 +1728,9 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         MENU_OPEN_FILE if clicked => ChromeAction::Command(ChromeCommand::OpenFile),
         MENU_CLOSE_TAB if clicked => ChromeAction::Command(ChromeCommand::CloseTab),
         MENU_DETAILS if clicked => ChromeAction::Command(ChromeCommand::ShowDetails),
+        MENU_FAVORITE if clicked => ChromeAction::Command(ChromeCommand::ToggleFavorite),
+        MENU_BOOKMARK if clicked => ChromeAction::Command(ChromeCommand::BookmarkSection),
+        MENU_LIBRARY if clicked => ChromeAction::Command(ChromeCommand::ShowLibrary),
         MENU_REMOTE_ASSETS if clicked => ChromeAction::Command(ChromeCommand::ToggleRemoteAssets),
         MENU_PREFERENCES if clicked => ChromeAction::Command(ChromeCommand::ShowPreferences),
         MENU_TEXT_DIAGRAMS if clicked => ChromeAction::Command(ChromeCommand::ToggleTextDiagrams),
@@ -2125,6 +2135,7 @@ fn run_action(hwnd: HWND, action: ChromeAction) {
             let _ = unsafe { SetTimer(Some(hwnd), FILTER_TIMER, FILTER_DELAY_MS, None) };
         }
         ChromeAction::RevealCrumb(slot) => reveal_crumb(hwnd, slot),
+        ChromeAction::Home(link) => library::run_home_link(hwnd, link),
         ChromeAction::Sync => sync_ui(hwnd),
     }
 }
@@ -2424,6 +2435,11 @@ fn run_command(hwnd: HWND, command: ChromeCommand) {
             let _ = execute_command(hwnd, ShellCommand::CloseTab);
         }
         ChromeCommand::ShowDetails => super::details::show(hwnd),
+        ChromeCommand::ToggleFavorite => library::toggle_favorite(hwnd),
+        ChromeCommand::BookmarkSection => library::bookmark_section(hwnd),
+        ChromeCommand::ShowLibrary => {
+            show_library_at(hwnd, super::library_page::Section::Recent);
+        }
         ChromeCommand::ToggleSidebar => toggle_sidebar(hwnd),
         ChromeCommand::ToggleRemoteAssets => toggle_remote_assets(hwnd),
         ChromeCommand::ToggleTextDiagrams => toggle_text_diagrams(hwnd),
@@ -2949,6 +2965,16 @@ fn toggle_text_diagrams(hwnd: HWND) {
     sync_ui(hwnd);
 }
 
+/// File > Library (LIB-5) at `section`, with no borrow held (a nested
+/// modal loop). A second request while a dialog is open is ignored.
+fn show_library_at(hwnd: HWND, section: super::library_page::Section) {
+    if HELP_DIALOG_OPEN.with(|open| open.replace(true)) {
+        return;
+    }
+    library::show_library(hwnd, section);
+    HELP_DIALOG_OPEN.with(|open| open.set(false));
+}
+
 /// Settings > Reading preferences (RP-7), with no borrow held (a nested
 /// modal loop). OK saves the choices; the theme goes through
 /// [`set_theme`], the reading choices apply to the open documents at once.
@@ -3420,6 +3446,8 @@ fn sync_ui(hwnd: HWND) {
         relayout: bool,
         copy_anchor: bool,
         reveal: bool,
+        /// The active document, for the library menu items (LIB-1).
+        active_path: Option<PathBuf>,
     }
     let open_tabs: BTreeSet<u64> = portable
         .borrow()
@@ -3510,6 +3538,9 @@ fn sync_ui(hwnd: HWND) {
             .filter(|text| chrome.announced.as_ref() != Some(*text))
             .cloned();
         chrome.announced.clone_from(&diagnostic);
+        let active_path = chrome
+            .active_location(active)
+            .map(|location| location.path().to_path_buf());
         let location = chrome.active_location(active);
         Snapshot {
             controls: chrome.controls,
@@ -3540,6 +3571,7 @@ fn sync_ui(hwnd: HWND) {
                 .and_then(|tab| chrome.outlines.get(&tab))
                 .is_some_and(|(_, entries)| !entries.is_empty()),
             reveal: chrome.tree.root().is_some(),
+            active_path,
         }
     };
     let Some(controls) = snapshot.controls else {
@@ -3592,6 +3624,9 @@ fn sync_ui(hwnd: HWND) {
             };
             CheckMenuItem(menu, MENU_TEXT_DIAGRAMS as u32, (MF_BYCOMMAND | check).0);
         }
+    }
+    if let Some(menu) = controls.menu {
+        library::sync_menu(menu, snapshot.active_path.as_deref());
     }
     send(controls.toolbar.theme, CB_SETCURSEL, theme_index(theme), 0);
     if let Some(selector) = snapshot.selector {

@@ -289,6 +289,17 @@ fn open_link(hwnd: HWND, tab: u64, epoch: u64, href: String) {
     {
         return;
     }
+    // The home page's action links (LIB-6): only on the start page, which
+    // has no file and is the shell's own Markdown.
+    if let Some(link) = crate::documents::HomeLink::parse(&href) {
+        let home = state.try_borrow().is_ok_and(|state| {
+            state.welcome_tab == Some(tab) && !state.chrome.locations.contains_key(&tab)
+        });
+        if home {
+            super::library::home_link_followed(link);
+            return;
+        }
+    }
     timing_begin(tab, "link");
     let mut guard = state.borrow_mut();
     let chrome = &mut guard.chrome;

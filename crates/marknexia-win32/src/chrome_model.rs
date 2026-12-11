@@ -215,11 +215,20 @@ pub enum ChromeCommand {
     ShowSbom,
     /// Help > Check for updates (.NET `CheckForUpdates_Click`).
     CheckForUpdates,
+    /// File > Favorite document (Ctrl+D; Rust edition only, LIB-1).
+    ToggleFavorite,
+    /// File > Bookmark this section (Ctrl+Shift+D; Rust edition only,
+    /// LIB-3).
+    BookmarkSection,
+    /// File > Library (Ctrl+L; Rust edition only, LIB-5).
+    ShowLibrary,
 }
 
 const VK_LEFT: u16 = 0x25;
 const VK_RIGHT: u16 = 0x27;
+const VK_D: u16 = 0x44;
 const VK_I: u16 = 0x49;
+const VK_L: u16 = 0x4C;
 const VK_O: u16 = 0x4F;
 const VK_R: u16 = 0x52;
 const VK_T: u16 = 0x54;
@@ -228,7 +237,9 @@ const VK_F5: u16 = 0x74;
 /// The .NET accelerators: Ctrl+O and Ctrl+T open a file, Ctrl+Shift+O opens
 /// a folder, F5 and Ctrl+R reload, Alt+Left and Alt+Right go back and
 /// forward. Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab are routed by
-/// `keyboard::route_key`.
+/// `keyboard::route_key`. Rust edition only (LIB-1): Ctrl+D marks or
+/// unmarks a favorite, Ctrl+Shift+D bookmarks the current section and
+/// Ctrl+L opens the library.
 #[must_use]
 pub fn route_chrome_key(
     virtual_key: u16,
@@ -240,6 +251,9 @@ pub fn route_chrome_key(
         (VK_O, true, false, false) | (VK_T, true, false, false) => Some(ChromeCommand::OpenFile),
         (VK_O, true, true, false) => Some(ChromeCommand::OpenFolder),
         (VK_I, true, false, false) => Some(ChromeCommand::ShowDetails),
+        (VK_D, true, false, false) => Some(ChromeCommand::ToggleFavorite),
+        (VK_D, true, true, false) => Some(ChromeCommand::BookmarkSection),
+        (VK_L, true, false, false) => Some(ChromeCommand::ShowLibrary),
         (VK_F5, false, false, false) | (VK_R, true, false, false) => Some(ChromeCommand::Reload),
         (VK_LEFT, false, false, true) => Some(ChromeCommand::Back),
         (VK_RIGHT, false, false, true) => Some(ChromeCommand::Forward),
@@ -348,6 +362,9 @@ pub fn help_text() -> String {
         "Ctrl+Tab / Ctrl+Shift+Tab  Next / previous tab",
         "Ctrl+W  Close tab",
         "Ctrl+I  Document details",
+        "Ctrl+D  Add or remove a favorite",
+        "Ctrl+Shift+D  Bookmark the current section",
+        "Ctrl+L  Library",
         "F5 / Ctrl+R  Reload",
         "Esc  Close search",
         "",

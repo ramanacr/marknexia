@@ -144,6 +144,7 @@ impl ShellProcess {
             &unique_instance_key(),
             Some(browser_folder),
             None,
+            None,
         )
     }
 
@@ -162,6 +163,22 @@ impl ShellProcess {
             &unique_instance_key(),
             None,
             Some(reading_state),
+            None,
+        )
+    }
+
+    /// Like [`Self::launch`], with `library` written to the isolated
+    /// `library.json` (beside the settings file, LIB-2) before the shell
+    /// starts.
+    pub fn launch_with_library(executable: &OsStr, args: &[&OsStr], library: &[u8]) -> Self {
+        Self::launch_inner(
+            executable,
+            args,
+            None,
+            &unique_instance_key(),
+            None,
+            None,
+            Some(library),
         )
     }
 
@@ -171,7 +188,7 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         instance_key: &str,
     ) -> Self {
-        Self::launch_inner(executable, args, settings, instance_key, None, None)
+        Self::launch_inner(executable, args, settings, instance_key, None, None, None)
     }
 
     fn launch_inner(
@@ -181,6 +198,7 @@ impl ShellProcess {
         instance_key: &str,
         browser_folder: Option<&str>,
         reading_state: Option<&[u8]>,
+        library: Option<&[u8]>,
     ) -> Self {
         let profile =
             std::env::temp_dir().join(format!("marknexia-native-test-{}", unique_suffix()));
@@ -195,6 +213,9 @@ impl ShellProcess {
         if let Some(reading_state) = reading_state {
             std::fs::write(profile.join("reading-state.json"), reading_state)
                 .expect("write test reading state");
+        }
+        if let Some(library) = library {
+            std::fs::write(profile.join("library.json"), library).expect("write test library");
         }
         let mut command = Command::new(executable);
         command
@@ -235,6 +256,12 @@ impl ShellProcess {
     /// test writes it.
     pub fn reading_state_path(&self) -> PathBuf {
         self.profile.join("reading-state.json")
+    }
+
+    /// The isolated library file (LIB-2); absent until the shell saves a
+    /// favorite or a bookmark.
+    pub fn library_path(&self) -> PathBuf {
+        self.profile.join("library.json")
     }
 
     /// The isolated SBOM path (`MARKNEXIA_SBOM_PATH`); absent until a test

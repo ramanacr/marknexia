@@ -164,6 +164,16 @@ Invoke-Gate 'uia-native-details' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_details -- --ignored --test-threads=1 --nocapture
 } -Attempts 2
+# Favorites, section bookmarks, the library and the home page (LIB-1 to
+# LIB-6): menu commands posted as the menu bar would send them save to the
+# isolated library.json; the Library dialog's controls are named, its rows
+# and buttons are full-size targets, and Close works through UIA Invoke; the
+# home page's links (UIA Invoke) open the library and a favorite. No key is
+# sent.
+Invoke-Gate 'uia-native-library' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_library -- --ignored --test-threads=1 --nocapture
+} -Attempts 2
 Invoke-Gate 'shell-visible-contract' {
     pwsh -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-RustNativeShell.ps1') -ExePath $exe
 }
