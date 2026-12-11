@@ -455,7 +455,7 @@ fn tab_at(strip: HWND, x: i32) -> Option<TabId> {
     .flatten()
     .or_else(|| TAB_ORDER.with(|order| order.try_borrow().ok().map(|order| order.clone())))?;
     // SAFETY: plain query on this thread's window.
-    let dpi = unsafe { GetDpiForWindow(strip) }.max(96);
+    let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(strip) }.max(96));
     let extent = tabs_extent(client.right - client.left, tabs.len(), max_tab(dpi));
     tab_index_at(extent, tabs.len(), x).map(|index| tabs[index])
 }
@@ -937,7 +937,7 @@ fn run_find_command(hwnd: HWND, command: FindCommand) {
 fn set_find_bar_visible(hwnd: HWND, state: &Rc<RefCell<AppState>>, visible: bool) {
     let (portable, dpi) = {
         let state = state.borrow();
-        (Rc::clone(&state.portable), state.dpi)
+        (Rc::clone(&state.portable), state.window_dpi)
     };
     portable.borrow_mut().set_find_bar_visible(visible);
     reflow(hwnd, dpi);
@@ -1409,7 +1409,7 @@ impl Strip {
 fn strip(strip: HWND) -> Option<Strip> {
     let (parent, state, width, height) = strip_context(strip)?;
     // SAFETY: plain query on this thread's window.
-    let dpi = unsafe { GetDpiForWindow(strip) }.max(96);
+    let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(strip) }.max(96));
     Some(Strip {
         parent,
         state,
@@ -1535,7 +1535,7 @@ pub(super) fn on_tab_mouse_move(strip: HWND, x: i32, buttons: usize) {
     }
     let tabs = tab_ids(&state);
     // SAFETY: plain query on this thread's window.
-    let dpi = unsafe { GetDpiForWindow(strip) }.max(96);
+    let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(strip) }.max(96));
     let width = tabs_extent(width, tabs.len(), max_tab(dpi));
     let (Some(destination), Some(current)) = (
         tab_index_at(width, tabs.len(), x),

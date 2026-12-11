@@ -36,8 +36,9 @@ use windows::{
             },
             WindowsAndMessaging::{
                 BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-                GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE,
-                SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, WM_CLOSE,
+                GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+                PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+                SwitchToThisWindow, WM_CLOSE,
             },
         },
     },
@@ -123,6 +124,26 @@ impl ShellProcess {
         Self::launch_with_options(executable, args, settings, &unique_instance_key())
     }
 
+    /// Like [`Self::launch_with_settings`], with `shell_file` written to the
+    /// isolated Rust-only shell file (`rust-shell.json`, library folders and
+    /// interface zoom) before the shell starts.
+    pub fn launch_with_shell_file(
+        executable: &OsStr,
+        args: &[&OsStr],
+        settings: Option<&[u8]>,
+        shell_file: &[u8],
+    ) -> Self {
+        Self::launch_inner_with_shell_file(
+            executable,
+            args,
+            settings,
+            &unique_instance_key(),
+            None,
+            Some(shell_file),
+            None,
+        )
+    }
+
     /// Launches a shell that owns, or hands off to, `instance_key`.
     pub fn launch_with_key(executable: &OsStr, args: &[&OsStr], instance_key: &str) -> Self {
         Self::launch_with_options(executable, args, None, instance_key)
@@ -182,6 +203,26 @@ impl ShellProcess {
         browser_folder: Option<&str>,
         reading_state: Option<&[u8]>,
     ) -> Self {
+        Self::launch_inner_with_shell_file(
+            executable,
+            args,
+            settings,
+            instance_key,
+            browser_folder,
+            None,
+            reading_state,
+        )
+    }
+
+    fn launch_inner_with_shell_file(
+        executable: &OsStr,
+        args: &[&OsStr],
+        settings: Option<&[u8]>,
+        instance_key: &str,
+        browser_folder: Option<&str>,
+        shell_file: Option<&[u8]>,
+        reading_state: Option<&[u8]>,
+    ) -> Self {
         let profile =
             std::env::temp_dir().join(format!("marknexia-native-test-{}", unique_suffix()));
         let profile = std::path::absolute(&profile).expect("absolute profile path");
@@ -191,6 +232,10 @@ impl ShellProcess {
         let settings_path = profile.join("settings.json");
         if let Some(settings) = settings {
             std::fs::write(&settings_path, settings).expect("write test settings");
+        }
+        if let Some(shell_file) = shell_file {
+            std::fs::write(profile.join("rust-shell.json"), shell_file)
+                .expect("write test shell file");
         }
         if let Some(reading_state) = reading_state {
             std::fs::write(profile.join("reading-state.json"), reading_state)
@@ -229,6 +274,11 @@ impl ShellProcess {
     /// The isolated settings file the shell reads and writes.
     pub fn settings_path(&self) -> PathBuf {
         self.profile.join("settings.json")
+    }
+
+    /// The isolated Rust-only shell file (library folders, interface zoom).
+    pub fn shell_file_path(&self) -> PathBuf {
+        self.profile.join("rust-shell.json")
     }
 
     /// The isolated reading-state file (RS-2); absent until the shell or a
@@ -472,6 +522,12 @@ fn process_image(process_id: u32) -> String {
 
 /// The foreground window's class, title and owning process, for failure
 /// messages when activation is refused.
+fn foreground_owner_of(hwnd: HWND) -> u32 {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+    process
+}
+
 pub fn foreground_description() -> String {
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.is_invalid() {
@@ -510,6 +566,18 @@ pub fn on_github_actions() -> bool {
 /// No system setting (such as `SPI_SETFOREGROUNDLOCKTIMEOUT`) is changed.
 pub fn activate_attempt(hwnd: HWND, attempt: u32) {
     if on_github_actions() {
+        // Evidence for a lost foreground: is the shell window alive, shown
+        // and responsive while another window holds the foreground?
+        if attempt < 3 && foreground_owner_of(hwnd) != foreground_owner() {
+            eprintln!(
+                "shell window not foreground (attempt {attempt}): exists {}, visible {},                  minimized {}, hung {}; foreground is {}",
+                unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+                unsafe { IsWindowVisible(hwnd) }.as_bool(),
+                unsafe { IsIconic(hwnd) }.as_bool(),
+                unsafe { IsHungAppWindow(hwnd) }.as_bool(),
+                foreground_description()
+            );
+        }
         close_runner_sign_in_prompt();
         send_chord(&[VK_MENU]);
     }

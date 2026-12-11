@@ -17,3 +17,4 @@ pub mod theme;
 pub mod tree_filter;
 #[allow(unsafe_code)] // Raw HWND ownership and message dispatch stay in this adapter.
 pub mod window;
+pub mod zoom;
