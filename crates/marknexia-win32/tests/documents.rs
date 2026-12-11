@@ -322,6 +322,82 @@ fn shell_pages_use_the_themed_document_template() {
     assert!(!String::from_utf8_lossy(page.html()).contains("<b>x</b>"));
 }
 
+/// The home page (COL-6): the start page text, one heading, the action
+/// links as same-page anchors that survive the sanitizer, escaped paths,
+/// and only the exact link forms are actions.
+#[test]
+fn the_home_page_lists_documents_with_action_links() {
+    use marknexia_win32::documents::{
+        HOME_LIST_LIMIT, HomeLink, WELCOME_TITLE, build_shell_page, document_label, home_markdown,
+    };
+    let empty = home_markdown(&[], &[]);
+    assert!(empty.contains("The documents you open appear here."));
+    assert!(empty.contains("Press Ctrl+D in a document"));
+    let recent: Vec<(String, Option<u8>)> = (0..HOME_LIST_LIMIT + 2)
+        .map(|index| (format!("C:\\docs\\<b>{index}</b>.md"), Some(40)))
+        .collect();
+    let favorites = vec!["\\\\server\\share\\Guide.md".to_owned()];
+    let markdown = home_markdown(&recent, &favorites);
+    for theme in [AppTheme::Light, AppTheme::Dark] {
+        let page = build_shell_page(1, WELCOME_TITLE, &markdown, theme, fixed_identity)
+            .expect("home page renders");
+        let html = String::from_utf8_lossy(page.html()).into_owned();
+        assert!(html.contains("Read. Explore. Understand."));
+        // One heading: the outline of the start page does not change.
+        assert_eq!(html.matches("<h1").count(), 1);
+        assert!(!html.contains("<h2"));
+        for link in [
+            HomeLink::OpenFile,
+            HomeLink::OpenFolder,
+            HomeLink::Library,
+            HomeLink::Favorites,
+            HomeLink::Recent(0),
+            HomeLink::Recent(HOME_LIST_LIMIT - 1),
+            HomeLink::Favorite(0),
+        ] {
+            assert!(
+                html.contains(&format!("href=\"#{}\"", link.fragment())),
+                "{link:?}"
+            );
+        }
+        assert!(!html.contains(&format!(
+            "#{}\"",
+            HomeLink::Recent(HOME_LIST_LIMIT).fragment()
+        )));
+        // File names are text, never markup.
+        assert!(!html.contains("<b>0</b>"));
+        assert!(html.contains("40% read"));
+    }
+    assert_eq!(document_label("C:\\docs\\Guide.md"), "Guide.md (C:\\docs)");
+    for link in [
+        HomeLink::OpenFile,
+        HomeLink::OpenFolder,
+        HomeLink::Library,
+        HomeLink::Favorites,
+        HomeLink::Recent(3),
+        HomeLink::Favorite(7),
+    ] {
+        assert_eq!(
+            HomeLink::parse(&format!("#{}", link.fragment())),
+            Some(link)
+        );
+    }
+    for href in [
+        "mx-home-collections",
+        "#mx-home-",
+        "#mx-home-recent-",
+        "#mx-home-recent-08",
+        "#mx-home-recent-8",
+        "#mx-home-recent-+1",
+        "#mx-home-favorite-1x",
+        "#MX-HOME-COLLECTIONS",
+        "#guide",
+        "https://example.com/#mx-home-collections",
+    ] {
+        assert_eq!(HomeLink::parse(href), None, "{href}");
+    }
+}
+
 fn fixed_identity() -> Result<PageIdentity, String> {
     PageIdentity::new([7; 16], [8; 16]).map_err(|error| error.to_string())
 }

@@ -333,6 +333,27 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             super::chrome::MENU_DETAILS,
             w!("Document &details\u{2026}\tCtrl+I"),
         );
+        // Rust edition only (COL-1): the check mark follows the active
+        // document; both document items are grayed without one.
+        let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            file,
+            MF_STRING,
+            super::chrome::MENU_FAVORITE,
+            w!("Fa&vorite document\tCtrl+D"),
+        );
+        let _ = AppendMenuW(
+            file,
+            MF_STRING,
+            super::chrome::MENU_BOOKMARK,
+            w!("&Bookmark this section\tCtrl+Shift+D"),
+        );
+        let _ = AppendMenuW(
+            file,
+            MF_STRING,
+            super::chrome::MENU_COLLECTIONS,
+            w!("Collection&s\u{2026}\tCtrl+L"),
+        );
         let view = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(view, MF_STRING, MENU_TOGGLE_SIDEBAR, w!("Toggle &sidebar"));
         let _ = AppendMenuW(view, MF_STRING, MENU_FIND, w!("&Find in document\tCtrl+F"));

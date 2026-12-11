@@ -102,7 +102,14 @@ struct Shell {
     startup_paths: Vec<PathBuf>,
     /// The existence check's answer: one flag per saved tab.
     restore_result: Option<mpsc::Receiver<Vec<bool>>>,
+    /// A bookmark to show once its document opens (COL-4), by document
+    /// key, with the time of the request.
+    anchors: BTreeMap<String, (String, Instant)>,
 }
+
+/// A bookmark request older than this is not applied: its document did not
+/// open (missing file, failed render).
+const ANCHOR_REQUEST_LIFETIME: Duration = Duration::from_secs(30);
 
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
@@ -153,6 +160,7 @@ pub(super) fn install(hwnd: HWND, health: bool, startup_paths: &[PathBuf]) {
         health,
         startup_paths: startup_paths.to_vec(),
         restore_result: None,
+        anchors: BTreeMap::new(),
     };
     SHELL.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
@@ -374,6 +382,17 @@ pub(super) fn document_shown(tab: u64, path: &Path, open: bool) {
         let Some(key) = document_key(&text) else {
             return;
         };
+        // A bookmark the reader chose comes first (COL-4).
+        let bookmark = shell
+            .anchors
+            .remove(&key)
+            .filter(|(_, requested)| requested.elapsed() < ANCHOR_REQUEST_LIFETIME)
+            .map(|(anchor, _)| ReadingPosition::new(0, 0, Some(&anchor), 0));
+        if let Some(position) = bookmark {
+            shell.session_positions.remove(&key);
+            shell.resume.insert(tab, position);
+            return;
+        }
         let position = shell
             .session_positions
             .remove(&key)
@@ -399,6 +418,91 @@ pub(super) fn scrolled(tab: u64, path: &Path, position: ReadingPosition) {
             changed(shell);
         }
     });
+}
+
+/// The library (COL-3, COL-5): up to `limit` documents, the most recently
+/// opened first, as (path, share read).
+pub(super) fn recent_documents(limit: usize) -> Vec<(String, Option<u8>)> {
+    with_shell(|shell| {
+        shell
+            .state
+            .recent_documents(limit)
+            .into_iter()
+            .map(|record| (record.path().to_owned(), record.progress()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The library (COL-5): every document with a reading position, the most
+/// recently read first, as (path, share read).
+pub(super) fn reading_progress() -> Vec<(String, u8)> {
+    with_shell(|shell| {
+        let mut records: Vec<_> = shell
+            .state
+            .documents()
+            .iter()
+            .filter_map(|record| Some((record.last_read(), record.path(), record.progress()?)))
+            .collect();
+        records.sort_by_key(|(read, _, _)| std::cmp::Reverse(*read));
+        records
+            .into_iter()
+            .map(|(_, path, progress)| (path.to_owned(), progress))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The library's Remove (COL-5): forgets the record of `path` (its recent
+/// entry and its reading position). Returns whether there was one.
+pub(super) fn forget(path: &str) -> bool {
+    with_shell(|shell| {
+        let forgotten = shell.state.forget(path);
+        if forgotten {
+            changed(shell);
+        }
+        forgotten
+    })
+    .unwrap_or(false)
+}
+
+/// The heading the reader is in, in `tab` showing `path` (COL-4): the
+/// anchor of the newest scroll report, else of the saved position.
+pub(super) fn current_anchor(tab: u64, path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let key = document_key(&text)?;
+    with_shell(|shell| {
+        shell
+            .tabs
+            .get(&tab)
+            .filter(|(tab_key, _)| *tab_key == key)
+            .map(|(_, position)| position.clone())
+            .or_else(|| shell.state.position(&text).cloned())
+            .and_then(|position| position.anchor().map(str::to_owned))
+    })
+    .flatten()
+}
+
+/// A bookmark jump (COL-4): when `path` next opens in a tab (within
+/// [`ANCHOR_REQUEST_LIFETIME`]), it shows `anchor` instead of its saved
+/// position, through the same restore as the saved positions.
+pub(super) fn request_anchor(path: &Path, anchor: &str) {
+    let Some(key) = document_key(&path.to_string_lossy()) else {
+        return;
+    };
+    with_shell(|shell| {
+        shell
+            .anchors
+            .insert(key, (anchor.to_owned(), Instant::now()));
+    });
+}
+
+/// The request of [`request_anchor`] is not needed: the document was
+/// already open and scrolled.
+pub(super) fn cancel_anchor(path: &Path) {
+    if let Some(key) = document_key(&path.to_string_lossy()) {
+        with_shell(|shell| shell.anchors.remove(&key));
+    }
 }
 
 /// Restores the saved positions of the documents that have loaded.
