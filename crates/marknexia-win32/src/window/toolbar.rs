@@ -320,6 +320,10 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             MENU_OPEN_FOLDER,
             w!("Open &repository\tCtrl+Shift+O"),
         );
+        // Rust edition only (LIB-1): the library folders.
+        let library = CreatePopupMenu().ok()?;
+        super::chrome::append_library_items(library);
+        let _ = AppendMenuW(file, MF_POPUP, library.0 as usize, w!("&Library folders"));
         let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(file, MF_STRING, MENU_CLOSE_TAB, w!("&Close tab\tCtrl+W"));
         let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
@@ -329,7 +333,7 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             super::chrome::MENU_DETAILS,
             w!("Document &details\u{2026}\tCtrl+I"),
         );
-        // Rust edition only (LIB-1): the check mark follows the active
+        // Rust edition only (COL-1): the check mark follows the active
         // document; both document items are grayed without one.
         let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
@@ -347,8 +351,8 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
         let _ = AppendMenuW(
             file,
             MF_STRING,
-            super::chrome::MENU_LIBRARY,
-            w!("&Library\u{2026}\tCtrl+L"),
+            super::chrome::MENU_COLLECTIONS,
+            w!("Collection&s\u{2026}\tCtrl+L"),
         );
         let view = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(view, MF_STRING, MENU_TOGGLE_SIDEBAR, w!("Toggle &sidebar"));
@@ -362,6 +366,47 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             MENU_TEXT_DIAGRAMS,
             w!("Render &text diagrams"),
         );
+        // Rust edition only (ZOOM-1): the interface zoom steps.
+        let zoom = CreatePopupMenu().ok()?;
+        let _ = AppendMenuW(
+            zoom,
+            MF_STRING,
+            super::chrome::MENU_ZOOM_IN,
+            w!("Zoom &in\tCtrl+Shift+Plus"),
+        );
+        let _ = AppendMenuW(
+            zoom,
+            MF_STRING,
+            super::chrome::MENU_ZOOM_OUT,
+            w!("Zoom &out\tCtrl+Shift+Minus"),
+        );
+        let _ = AppendMenuW(
+            zoom,
+            MF_STRING,
+            super::chrome::MENU_ZOOM_RESET,
+            w!("&Reset to 100%\tCtrl+Shift+0"),
+        );
+        let _ = AppendMenuW(zoom, MF_SEPARATOR, 0, PCWSTR::null());
+        for (position, text) in [
+            w!("90%"),
+            w!("100%"),
+            w!("110%"),
+            w!("125%"),
+            w!("150%"),
+            w!("175%"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = AppendMenuW(
+                zoom,
+                MF_STRING,
+                super::chrome::MENU_ZOOM_STEP_FIRST + position,
+                text,
+            );
+        }
+        let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(view, MF_POPUP, zoom.0 as usize, w!("Interface &zoom"));
         let settings = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(
             settings,

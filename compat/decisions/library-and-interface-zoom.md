@@ -1,0 +1,36 @@
+# Library folders and interface zoom (Rust edition only)
+
+Status: **proposed — requires Task 8 approval**
+
+Scope: `crates/marknexia-files/src/shell_store.rs` (new), `crates/marknexia-win32/src/zoom.rs` (new), `src/window/chrome/library.rs` (new), the library tree in `src/chrome_model.rs`, the filter in `src/tree_filter.rs`, the path row in `src/breadcrumb.rs`, the menus in `src/window/toolbar.rs`, the DPI composition in `src/window.rs`, and the zoom chords in `crates/marknexia-webview/src/host.rs`. Owner request: several library folders and a scale for the app chrome, of our own design. The .NET edition has neither. No .NET source and no frozen fixture is changed.
+
+Evidence class: unit-tested (the shell file, the combined tree, the filter, the path row, the zoom steps and chords) and covered by native UI Automation tests in CI. **Not run locally:** the native gates with a real desktop, a screen reader, other DPI scales.
+
+## Library folders
+
+| ID | Condition | Rust edition |
+| --- | --- | --- |
+| LIB-1 | Managing folders | **File > Library folders** holds Add folder..., Remove folder (Del), Move up (Alt+Up), Move down (Alt+Down) and Retry unavailable folders. The tree has the same commands in its context menu (right click, Shift+F10, the menu key). Items that do not apply are grayed. Del, Alt+Up and Alt+Down work in the tree. The commands act on the library folder that holds the selected row. Remove never touches files on disk. |
+| LIB-2 | Storage | A new file `rust-shell.json` next to `settings.json` (it follows `MARKNEXIA_SETTINGS_PATH`). Properties: `version` (1), `interfaceZoom` and `libraryRoots` (strings). The .NET settings file and its schema do not change, and the .NET edition never reads the new file. |
+| LIB-3 | Bounds | At most 32 folders. A folder must pass the lexical path gate (drive or UNC share path, no `..`, no device path). A repeat of a folder (ASCII case folding, as the sandbox compares) is refused. The file is at most 256 KiB. |
+| LIB-4 | Failure | Writes are atomic (`write_atomically`). A corrupt file (not JSON, not an object, too large, wrong property type) is moved to an unused `rust-shell.json.corrupt-<id>`, the defaults are used and the diagnostics bar says so. If the move fails, or the file cannot be read, or a newer build wrote it, the store is read-only, so the file is never overwritten. Single bad entries (not a string, fails the gate, repeated, over the bound) are dropped; an unknown zoom snaps to the nearest step. No folder is ever guessed or scanned from a corrupt file. |
+| LIB-5 | Scanning | Each folder is scanned on its own worker thread with the repository scan limits and its own cancel flag. The check that the folder exists runs on the worker, so an offline share never blocks the window or start-up. A folder that is missing, is not a folder or cannot be read shows as `<name> (unavailable)`; a folder still being scanned shows as `<name> (scanning...)`. Retry scans the unavailable folders again. After the last scan ends, one diagnostics message counts the unavailable folders. |
+| LIB-6 | Empty list | With no library folder, everything stays as it is: one repository root, saved-root restore, root detection, the "Repository" header. With one or more, the sidebar shows the folders as separate top-level roots under the header "Library", saved-root restore and root detection are skipped, and **Open repository** adds the folder to the library (its README still opens). Removing the last folder brings the single-repository sidebar back. |
+| LIB-7 | Combined tree | The tree arena gets a hidden container as node 0; its children are the library folders in list order. A name shared by two folders shows the whole path, so the rows stay apart. Reveal in Explorer works per row. |
+| LIB-8 | Filter | The filter box works across all folders. A file matches on its path **inside its folder** (the folder's own name is not part of the path), as in a single repository. Matching folders keep their parents, so each folder's row shows in the result. |
+| LIB-9 | Path row | The first crumb is the name of the library folder that holds the document (not "Repository"). Its folder crumbs reveal in the tree below that folder. A document outside every folder shows only its file name, as before. |
+| LIB-10 | Link security | **No sandbox is widened.** The link resolver keeps its per-document rule: the root it uses is the one that holds the document, else the detected repository root. In library mode that root is the deepest library folder that holds the document, the same rule as an open repository today. The resolver discards a root that does not hold the document. A library folder never reaches the web view: `marknexia-webview` has no root concept (documents are served from memory, assets are relative to the document under a per-tab origin), and the protocol handler and `marknexia-security` are unchanged. A library folder is therefore not a virtual root. |
+| LIB-11 | Accessibility | The tree keeps its name; each root row is a tree item whose name says its state ("unavailable", "scanning..."). Notices go through the diagnostics bar, which announces them. All commands have access keys, a keyboard path and standard menus (system colors, high contrast included). The main window gains no tab stop, so the keyboard gate's control set is unchanged. |
+| LIB-12 | Limits | A tree item's lParam keeps the arena index in 32 bits. The combined arena holds at most 32 scans, each bounded by the scan limits. |
+
+## Interface zoom
+
+| ID | Condition | Rust edition |
+| --- | --- | --- |
+| ZOOM-1 | Steps | 90, 100, 110, 125, 150 and 175 percent. The default is 100. A stored value snaps to the nearest step. |
+| ZOOM-2 | Scope | The toolbar, the tab strip, the sidebar, the find bar, the breadcrumb row, the diagnostics bar, the status bar, the brand and the owner-drawn menu bar scale, and so do the fonts and the dialog boxes that the shell builds. It is separate from the document text size (Reading preferences). Menu popups, `MessageBoxW` boxes and the common file dialogs use the system font and do not scale. |
+| ZOOM-3 | Composition | The chrome DPI is the window DPI scaled by the zoom: 150 percent monitor scale and 125 percent zoom give 180 DPI. `WM_DPICHANGED` still updates the window DPI and the zoom stays. UI Automation rectangles and the tab strip hit tests use the same chrome DPI. |
+| ZOOM-4 | Commands | View > **Interface zoom** with Zoom in (Ctrl+Shift+Plus), Zoom out (Ctrl+Shift+Minus), Reset to 100% (Ctrl+Shift+0) and one checked item per step. The chords also work on the number pad. No existing chord uses them: Ctrl+Plus and Ctrl+Minus without Shift stay with the document. Pressing a chord inside the document is claimed by the shell (`ShellAccelerator::is_command_chord`), so the page is not zoomed as well. |
+| ZOOM-5 | Applying | A change applies at once through the same layout path as a DPI change: fonts are rebuilt, controls move, and the diagnostics bar says "Interface zoom is N%.". |
+| ZOOM-6 | Storage | `interfaceZoom` in `rust-shell.json` (LIB-2, LIB-4). |
+| ZOOM-7 | Dialogs | The dialog templates use a font of 9 points times the zoom (8 to 16), so dialog units, and so the whole dialog, scale. A dialog that is open keeps its size until it closes. |

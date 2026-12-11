@@ -602,12 +602,12 @@ Open a file or folder to begin:
 Your recent files are in the sidebar, under **Recent files**.
 ";
 
-/// The most recent documents and favorites the home page lists (LIB-6).
+/// The most recent documents and favorites the home page lists (COL-6).
 pub const HOME_LIST_LIMIT: usize = 8;
 
 /// The fragment prefix of the home page's actions. The page is the shell's
 /// own Markdown: its links are same-page anchors that no heading uses, and
-/// the shell runs the action instead of scrolling (LIB-6).
+/// the shell runs the action instead of scrolling (COL-6).
 const HOME_LINK_PREFIX: &str = "mx-home-";
 
 /// An action link of the home page.
@@ -615,9 +615,9 @@ const HOME_LINK_PREFIX: &str = "mx-home-";
 pub enum HomeLink {
     OpenFile,
     OpenFolder,
-    /// The library, showing all recent documents.
+    /// Collections, showing all recent documents.
     Library,
-    /// The library, showing the favorites.
+    /// Collections, showing the favorites.
     Favorites,
     /// The recent document at this position of the page's list.
     Recent(usize),
@@ -632,7 +632,7 @@ impl HomeLink {
         match self {
             Self::OpenFile => format!("{HOME_LINK_PREFIX}open-file"),
             Self::OpenFolder => format!("{HOME_LINK_PREFIX}open-folder"),
-            Self::Library => format!("{HOME_LINK_PREFIX}library"),
+            Self::Library => format!("{HOME_LINK_PREFIX}collections"),
             Self::Favorites => format!("{HOME_LINK_PREFIX}favorites"),
             Self::Recent(index) => format!("{HOME_LINK_PREFIX}recent-{index}"),
             Self::Favorite(index) => format!("{HOME_LINK_PREFIX}favorite-{index}"),
@@ -657,7 +657,7 @@ impl HomeLink {
         match name {
             "open-file" => Some(Self::OpenFile),
             "open-folder" => Some(Self::OpenFolder),
-            "library" => Some(Self::Library),
+            "collections" => Some(Self::Library),
             "favorites" => Some(Self::Favorites),
             _ => {
                 if let Some(rest) = name.strip_prefix("recent-") {
@@ -686,7 +686,7 @@ pub fn document_label(path: &str) -> String {
     }
 }
 
-/// The home page (LIB-6): the start page shown while no document is open,
+/// The home page (COL-6): the start page shown while no document is open,
 /// with its action links, the recent documents (path and share read) and
 /// the favorites. At most [`HOME_LIST_LIMIT`] of each are listed; link
 /// `n` of a list is entry `n`. Paths are escaped ([`markdown_text`]).
@@ -710,7 +710,7 @@ GitHub-style Markdown. Native on Windows.
     for (link, text, hint) in [
         (HomeLink::OpenFile, "Open a Markdown file", "Ctrl+O"),
         (HomeLink::OpenFolder, "Open a folder", "Ctrl+Shift+O"),
-        (HomeLink::Library, "Open the library", "Ctrl+L"),
+        (HomeLink::Library, "Open collections", "Ctrl+L"),
     ] {
         page.push_str(&format!("- [{text}](#{}) ({hint})\n", link.fragment()));
     }

@@ -414,7 +414,7 @@ pub mod native {
                 .position(|tab| tab.id == id)
                 .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))?;
             let host = self.host_rect()?;
-            let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+            let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(self.hwnd) }.max(96));
             let extent = tabs_extent(
                 host.right - host.left,
                 tabs.len(),
@@ -436,7 +436,7 @@ pub mod native {
             let tab = self.tab_rect(tabs, id)?;
             let left = tab.left as i32;
             let right = left + tab.width as i32;
-            let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+            let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(self.hwnd) }.max(96));
             let minimum = Dip::INTERACTION_TARGET.to_pixels(dpi) as i32;
             Ok(
                 match close_button_slot(left, right, tab.height as i32, minimum) {

@@ -1,7 +1,7 @@
 #![cfg(windows)]
 
 //! Native gate for favorites, section bookmarks, the library and the home
-//! page (LIB-1 to LIB-6 in `compat/decisions/library-and-home.md`):
+//! page (COL-1 to COL-6 in `compat/decisions/library-and-home.md`):
 //!
 //! * File > Favorite document and File > Bookmark this section save to the
 //!   isolated `library.json`;
@@ -9,7 +9,7 @@
 //!   Automation, lists the open document, has full-size rows and buttons,
 //!   and closes through its Close button;
 //! * the home page (the start tab without files) has action links and the
-//!   favorites: "Open the library" shows the dialog and a favorite opens
+//!   favorites: "Open collections" shows the dialog and a favorite opens
 //!   its document in place of the start page.
 //!
 //! Ignored by default: it needs `MARKNEXIA_SHELL_EXE` and an interactive
@@ -303,7 +303,7 @@ impl Launched {
         });
         invoke(&close);
         until_ready("the library to close", || {
-            self.find_dialog("Library").is_none().then_some(())
+            self.find_dialog("Collections").is_none().then_some(())
         });
     }
 }
@@ -335,7 +335,7 @@ fn favorites_and_bookmarks_are_saved_and_the_library_lists_documents() {
     assert_eq!(bookmark.title(), Some("Guide"));
 
     shell.post_command(MENU_LIBRARY);
-    let dialog = until_ready("the Library dialog", || shell.find_dialog("Library"));
+    let dialog = until_ready("the Library dialog", || shell.find_dialog("Collections"));
 
     // Every control is named: the "Show" list by its label, the item list
     // by the name of the list shown, the buttons by their texts.
@@ -394,7 +394,7 @@ fn the_home_page_opens_the_library_and_a_favorite() {
 
     // The home page: the action links and the favorite.
     let open_library = until_ready("the Open the library link", || {
-        shell.find_in(&shell.root, UIA_HyperlinkControlTypeId, "Open the library")
+        shell.find_in(&shell.root, UIA_HyperlinkControlTypeId, "Open collections")
     });
     for text in ["Open a Markdown file", "Open a folder"] {
         assert!(
@@ -415,7 +415,7 @@ fn the_home_page_opens_the_library_and_a_favorite() {
         });
 
     invoke(&open_library);
-    let dialog = until_ready("the Library dialog", || shell.find_dialog("Library"));
+    let dialog = until_ready("the Library dialog", || shell.find_dialog("Collections"));
     // Nothing was opened yet: the recent list is empty, Open and Remove are
     // unavailable, and the status line says what fills the list.
     let status = until_ready("the library status line", || {

@@ -215,12 +215,28 @@ pub enum ChromeCommand {
     ShowSbom,
     /// Help > Check for updates (.NET `CheckForUpdates_Click`).
     CheckForUpdates,
-    /// File > Favorite document (Ctrl+D; Rust edition only, LIB-1).
+    /// View > Interface zoom (Rust edition only): the next larger step.
+    ZoomIn,
+    /// The next smaller step.
+    ZoomOut,
+    /// Back to 100 percent.
+    ZoomReset,
+    /// One of the steps in `marknexia_files::shell_store::ZOOM_STEPS`.
+    SetZoom(u32),
+    /// File > Library folders > Add folder... (Rust edition only).
+    AddLibraryFolder,
+    /// Remove the library folder that holds the selected tree row.
+    RemoveLibraryFolder,
+    MoveLibraryFolderUp,
+    MoveLibraryFolderDown,
+    /// Scan the unavailable library folders again.
+    RetryLibraryFolders,
+    /// File > Favorite document (Ctrl+D; Rust edition only, COL-1).
     ToggleFavorite,
     /// File > Bookmark this section (Ctrl+Shift+D; Rust edition only,
-    /// LIB-3).
+    /// COL-3).
     BookmarkSection,
-    /// File > Library (Ctrl+L; Rust edition only, LIB-5).
+    /// File > Collections (Ctrl+L; Rust edition only, COL-5).
     ShowLibrary,
 }
 
@@ -233,11 +249,17 @@ const VK_O: u16 = 0x4F;
 const VK_R: u16 = 0x52;
 const VK_T: u16 = 0x54;
 const VK_F5: u16 = 0x74;
+const VK_0: u16 = 0x30;
+const VK_NUMPAD0: u16 = 0x60;
+const VK_ADD: u16 = 0x6B;
+const VK_SUBTRACT: u16 = 0x6D;
+const VK_OEM_PLUS: u16 = 0xBB;
+const VK_OEM_MINUS: u16 = 0xBD;
 
 /// The .NET accelerators: Ctrl+O and Ctrl+T open a file, Ctrl+Shift+O opens
 /// a folder, F5 and Ctrl+R reload, Alt+Left and Alt+Right go back and
 /// forward. Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab are routed by
-/// `keyboard::route_key`. Rust edition only (LIB-1): Ctrl+D marks or
+/// `keyboard::route_key`. Rust edition only (COL-1): Ctrl+D marks or
 /// unmarks a favorite, Ctrl+Shift+D bookmarks the current section and
 /// Ctrl+L opens the library.
 #[must_use]
@@ -257,6 +279,12 @@ pub fn route_chrome_key(
         (VK_F5, false, false, false) | (VK_R, true, false, false) => Some(ChromeCommand::Reload),
         (VK_LEFT, false, false, true) => Some(ChromeCommand::Back),
         (VK_RIGHT, false, false, true) => Some(ChromeCommand::Forward),
+        // Interface zoom (Rust edition only): Ctrl+Shift+Plus, Minus and 0,
+        // on the main row and on the number pad. Ctrl+Plus and Ctrl+Minus
+        // without Shift stay with the document.
+        (VK_OEM_PLUS | VK_ADD, true, true, false) => Some(ChromeCommand::ZoomIn),
+        (VK_OEM_MINUS | VK_SUBTRACT, true, true, false) => Some(ChromeCommand::ZoomOut),
+        (VK_0 | VK_NUMPAD0, true, true, false) => Some(ChromeCommand::ZoomReset),
         _ => None,
     }
 }
@@ -333,6 +361,51 @@ pub fn remote_assets_notice(enabled: bool) -> &'static str {
     }
 }
 
+/// The notice after an interface zoom change (Rust edition only).
+#[must_use]
+pub fn zoom_notice(percent: u32) -> String {
+    format!("Interface zoom is {percent}%.")
+}
+
+/// The library notices (Rust edition only). `name` is the folder's last name
+/// or its whole path.
+#[must_use]
+pub fn library_added_notice(name: &str) -> String {
+    format!("Added {name} to the library.")
+}
+
+#[must_use]
+pub fn library_removed_notice(name: &str) -> String {
+    format!("Removed {name} from the library. The files stay on disk.")
+}
+
+#[must_use]
+pub fn library_refused_notice(error: &marknexia_files::shell_store::LibraryError) -> String {
+    format!("The folder was not added: {error}.")
+}
+
+/// Shown when a library command needs a folder row and none is selected.
+pub const LIBRARY_SELECT_NOTICE: &str =
+    "Select a folder in the library tree first (Repository view).";
+
+/// Shown when the library cannot start work.
+pub const LIBRARY_SCAN_FAILED: &str = "A library folder could not be scanned.";
+
+/// Shown when no library folder is unavailable.
+pub const LIBRARY_NOTHING_TO_RETRY: &str = "All library folders are available.";
+
+#[must_use]
+pub fn library_unavailable_notice(count: usize) -> String {
+    if count == 1 {
+        "A library folder is unavailable. Use File > Library folders > Retry unavailable folders to try again."
+            .to_owned()
+    } else {
+        format!(
+            "{count} library folders are unavailable. Use File > Library folders > Retry unavailable folders to try again."
+        )
+    }
+}
+
 /// The notice after View > Render text diagrams (Rust edition only, TDG-8).
 #[must_use]
 pub fn text_diagrams_notice(enabled: bool) -> &'static str {
@@ -364,8 +437,9 @@ pub fn help_text() -> String {
         "Ctrl+I  Document details",
         "Ctrl+D  Add or remove a favorite",
         "Ctrl+Shift+D  Bookmark the current section",
-        "Ctrl+L  Library",
+        "Ctrl+L  Collections",
         "F5 / Ctrl+R  Reload",
+        "Ctrl+Shift+Plus / Ctrl+Shift+Minus / Ctrl+Shift+0  Interface zoom in / out / reset",
         "Esc  Close search",
         "",
         "Links stay inside the repository sandbox when enabled. External links require an explicit handoff to the system browser. Rendering assets are bundled locally.",
@@ -712,6 +786,50 @@ pub struct TreeNode {
 pub struct TreeArena {
     nodes: Vec<TreeNode>,
     incomplete: bool,
+    /// Library mode: node 0 is a hidden container and these are the arena
+    /// indices of the library folders' nodes, in list order. Empty for a
+    /// single-repository tree.
+    library_roots: Vec<usize>,
+}
+
+/// What the combined library tree knows about one library folder.
+#[derive(Clone, Copy, Debug)]
+pub enum LibraryRootState<'a> {
+    /// The scan has not finished.
+    Scanning,
+    /// The folder is missing, is not a folder, is not supported or could not
+    /// be read.
+    Unavailable,
+    Ready(&'a TreeArena),
+}
+
+/// One library folder for [`TreeArena::from_library`].
+#[derive(Clone, Copy, Debug)]
+pub struct LibraryRootView<'a> {
+    pub path: &'a Path,
+    pub state: LibraryRootState<'a>,
+}
+
+/// The name of the hidden container node of a library tree.
+const LIBRARY_CONTAINER_NAME: &str = "Library";
+
+/// The last name of `path`; the whole text for a drive or share root.
+#[must_use]
+pub fn root_folder_name(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(['\\', '/']);
+    let name = trimmed.rsplit(['\\', '/']).next().unwrap_or("");
+    let share_root = text.starts_with(r"\\")
+        && trimmed
+            .split(['\\', '/'])
+            .filter(|part| !part.is_empty())
+            .count()
+            <= 2;
+    if name.is_empty() || name.ends_with(':') || share_root {
+        text.into_owned()
+    } else {
+        name.to_owned()
+    }
 }
 
 impl TreeArena {
@@ -741,7 +859,128 @@ impl TreeArena {
             // Reverse so children are visited, and numbered, in order.
             stack.extend(children.into_iter().rev().map(|child| (child, Some(index))));
         }
-        Self { nodes, incomplete }
+        Self {
+            nodes,
+            incomplete,
+            library_roots: Vec::new(),
+        }
+    }
+
+    /// The combined tree of several library folders. Node 0 is a hidden
+    /// container whose children are the folders' nodes, in list order. A
+    /// folder that is still scanning or unavailable is a folder node without
+    /// children and with the state in its name. A name shared by two folders
+    /// shows the whole path instead, so the rows stay apart.
+    #[must_use]
+    pub fn from_library(roots: &[LibraryRootView<'_>]) -> Self {
+        let mut nodes = vec![TreeNode {
+            name: LIBRARY_CONTAINER_NAME.to_owned(),
+            path: PathBuf::new(),
+            is_folder: true,
+            children: Vec::new(),
+        }];
+        let names: Vec<String> = roots
+            .iter()
+            .map(|root| root_folder_name(root.path))
+            .collect();
+        let mut library_roots = Vec::with_capacity(roots.len());
+        let mut incomplete = false;
+        for (position, root) in roots.iter().enumerate() {
+            let shared = names
+                .iter()
+                .enumerate()
+                .any(|(other, name)| other != position && eq_ignore_case(name, &names[position]));
+            let label = if shared {
+                root.path.to_string_lossy().into_owned()
+            } else {
+                names[position].clone()
+            };
+            let start = nodes.len();
+            library_roots.push(start);
+            nodes[0].children.push(start);
+            match root.state {
+                LibraryRootState::Ready(arena) if arena.root().is_some() => {
+                    incomplete |= arena.incomplete;
+                    nodes.extend(arena.nodes.iter().enumerate().map(|(index, node)| {
+                        let mut node = node.clone();
+                        for child in &mut node.children {
+                            *child += start;
+                        }
+                        if index == 0 {
+                            node.name.clone_from(&label);
+                            node.path = root.path.to_path_buf();
+                        }
+                        node
+                    }));
+                }
+                state => {
+                    let suffix = match state {
+                        LibraryRootState::Scanning => "scanning\u{2026}",
+                        _ => "unavailable",
+                    };
+                    nodes.push(TreeNode {
+                        name: format!("{label} ({suffix})"),
+                        path: root.path.to_path_buf(),
+                        is_folder: true,
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        Self {
+            nodes,
+            incomplete,
+            library_roots,
+        }
+    }
+
+    /// True for the combined tree of [`Self::from_library`].
+    #[must_use]
+    pub fn is_library(&self) -> bool {
+        !self.library_roots.is_empty()
+    }
+
+    /// The arena indices of the library folders' nodes, in list order.
+    #[must_use]
+    pub fn library_roots(&self) -> &[usize] {
+        &self.library_roots
+    }
+
+    /// The position in the library list of the folder whose subtree holds the
+    /// arena node `index`.
+    #[must_use]
+    pub fn library_position_of(&self, index: usize) -> Option<usize> {
+        if index == 0 || index >= self.nodes.len() {
+            return None;
+        }
+        self.library_roots
+            .partition_point(|start| *start <= index)
+            .checked_sub(1)
+    }
+
+    /// Like [`Self::folder_chain`] for a library tree: the chain starts at
+    /// the node of the library folder `root`.
+    #[must_use]
+    pub fn library_folder_chain(&self, root: &Path, components: &[String]) -> Option<Vec<usize>> {
+        let start = self.library_roots.iter().copied().find(|index| {
+            self.node(*index).is_some_and(|node| {
+                marknexia_files::shell_store::same_root(
+                    &node.path.to_string_lossy(),
+                    &root.to_string_lossy(),
+                )
+            })
+        })?;
+        let mut chain = vec![start];
+        for component in components {
+            let wanted = component.to_lowercase();
+            let current = self.node(*chain.last()?)?;
+            let next = current.children.iter().copied().find(|child| {
+                self.node(*child)
+                    .is_some_and(|node| node.is_folder && node.name.to_lowercase() == wanted)
+            })?;
+            chain.push(next);
+        }
+        Some(chain)
     }
 
     #[must_use]
@@ -794,6 +1033,16 @@ pub fn repository_header(incomplete: bool) -> &'static str {
         "Repository (incomplete)"
     } else {
         "Repository"
+    }
+}
+
+/// The header above the combined library tree.
+#[must_use]
+pub fn library_header(incomplete: bool) -> &'static str {
+    if incomplete {
+        "Library (incomplete)"
+    } else {
+        "Library"
     }
 }
 

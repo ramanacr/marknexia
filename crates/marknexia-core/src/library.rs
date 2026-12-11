@@ -1,5 +1,5 @@
 //! Favorites, section bookmarks and the search history (Rust edition only,
-//! LIB-1 to LIB-9 in `compat/decisions/library-and-home.md`).
+//! COL-1 to COL-9 in `compat/decisions/library-and-home.md`).
 //!
 //! This module is pure: it holds the model, its limits and the JSON format.
 //! `marknexia_files::library_store` owns the file (`library.json`, next to

@@ -1,4 +1,4 @@
-//! The library file (`library.json`, Rust edition only, LIB-2 in
+//! The library file (`library.json`, Rust edition only, COL-2 in
 //! `compat/decisions/library-and-home.md`): favorites, section bookmarks and
 //! the search history. Load and atomic save, with the same rules as
 //! `reading_state_store`:

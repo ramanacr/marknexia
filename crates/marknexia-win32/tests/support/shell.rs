@@ -36,8 +36,9 @@ use windows::{
             },
             WindowsAndMessaging::{
                 BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-                GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE,
-                SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, WM_CLOSE,
+                GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+                PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+                SwitchToThisWindow, WM_CLOSE,
             },
         },
     },
@@ -123,6 +124,25 @@ impl ShellProcess {
         Self::launch_with_options(executable, args, settings, &unique_instance_key())
     }
 
+    /// Like [`Self::launch_with_settings`], with `shell_file` written to the
+    /// isolated Rust-only shell file (`rust-shell.json`, library folders and
+    /// interface zoom) before the shell starts.
+    pub fn launch_with_shell_file(
+        executable: &OsStr,
+        args: &[&OsStr],
+        settings: Option<&[u8]>,
+        shell_file: &[u8],
+    ) -> Self {
+        Self::launch_inner(
+            executable,
+            args,
+            settings,
+            &unique_instance_key(),
+            None,
+            &[("rust-shell.json", shell_file)],
+        )
+    }
+
     /// Launches a shell that owns, or hands off to, `instance_key`.
     pub fn launch_with_key(executable: &OsStr, args: &[&OsStr], instance_key: &str) -> Self {
         Self::launch_with_options(executable, args, None, instance_key)
@@ -143,8 +163,7 @@ impl ShellProcess {
             None,
             &unique_instance_key(),
             Some(browser_folder),
-            None,
-            None,
+            &[],
         )
     }
 
@@ -162,13 +181,12 @@ impl ShellProcess {
             None,
             &unique_instance_key(),
             None,
-            Some(reading_state),
-            None,
+            &[("reading-state.json", reading_state)],
         )
     }
 
     /// Like [`Self::launch`], with `library` written to the isolated
-    /// `library.json` (beside the settings file, LIB-2) before the shell
+    /// `library.json` (beside the settings file, COL-2) before the shell
     /// starts.
     pub fn launch_with_library(executable: &OsStr, args: &[&OsStr], library: &[u8]) -> Self {
         Self::launch_inner(
@@ -177,8 +195,7 @@ impl ShellProcess {
             None,
             &unique_instance_key(),
             None,
-            None,
-            Some(library),
+            &[("library.json", library)],
         )
     }
 
@@ -188,17 +205,18 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         instance_key: &str,
     ) -> Self {
-        Self::launch_inner(executable, args, settings, instance_key, None, None, None)
+        Self::launch_inner(executable, args, settings, instance_key, None, &[])
     }
 
+    /// `files` are written to the isolated profile folder, beside the
+    /// settings file, before the shell starts.
     fn launch_inner(
         executable: &OsStr,
         args: &[&OsStr],
         settings: Option<&[u8]>,
         instance_key: &str,
         browser_folder: Option<&str>,
-        reading_state: Option<&[u8]>,
-        library: Option<&[u8]>,
+        files: &[(&str, &[u8])],
     ) -> Self {
         let profile =
             std::env::temp_dir().join(format!("marknexia-native-test-{}", unique_suffix()));
@@ -210,12 +228,9 @@ impl ShellProcess {
         if let Some(settings) = settings {
             std::fs::write(&settings_path, settings).expect("write test settings");
         }
-        if let Some(reading_state) = reading_state {
-            std::fs::write(profile.join("reading-state.json"), reading_state)
-                .expect("write test reading state");
-        }
-        if let Some(library) = library {
-            std::fs::write(profile.join("library.json"), library).expect("write test library");
+        for (name, contents) in files {
+            std::fs::write(profile.join(name), contents)
+                .unwrap_or_else(|error| panic!("write test {name}: {error}"));
         }
         let mut command = Command::new(executable);
         command
@@ -252,13 +267,18 @@ impl ShellProcess {
         self.profile.join("settings.json")
     }
 
+    /// The isolated Rust-only shell file (library folders, interface zoom).
+    pub fn shell_file_path(&self) -> PathBuf {
+        self.profile.join("rust-shell.json")
+    }
+
     /// The isolated reading-state file (RS-2); absent until the shell or a
     /// test writes it.
     pub fn reading_state_path(&self) -> PathBuf {
         self.profile.join("reading-state.json")
     }
 
-    /// The isolated library file (LIB-2); absent until the shell saves a
+    /// The isolated library file (COL-2); absent until the shell saves a
     /// favorite or a bookmark.
     pub fn library_path(&self) -> PathBuf {
         self.profile.join("library.json")
@@ -499,6 +519,12 @@ fn process_image(process_id: u32) -> String {
 
 /// The foreground window's class, title and owning process, for failure
 /// messages when activation is refused.
+fn foreground_owner_of(hwnd: HWND) -> u32 {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+    process
+}
+
 pub fn foreground_description() -> String {
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.is_invalid() {
@@ -537,6 +563,18 @@ pub fn on_github_actions() -> bool {
 /// No system setting (such as `SPI_SETFOREGROUNDLOCKTIMEOUT`) is changed.
 pub fn activate_attempt(hwnd: HWND, attempt: u32) {
     if on_github_actions() {
+        // Evidence for a lost foreground: is the shell window alive, shown
+        // and responsive while another window holds the foreground?
+        if attempt < 3 && foreground_owner_of(hwnd) != foreground_owner() {
+            eprintln!(
+                "shell window not foreground (attempt {attempt}): exists {}, visible {},                  minimized {}, hung {}; foreground is {}",
+                unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+                unsafe { IsWindowVisible(hwnd) }.as_bool(),
+                unsafe { IsIconic(hwnd) }.as_bool(),
+                unsafe { IsHungAppWindow(hwnd) }.as_bool(),
+                foreground_description()
+            );
+        }
         close_runner_sign_in_prompt();
         send_chord(&[VK_MENU]);
     }

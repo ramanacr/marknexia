@@ -141,6 +141,7 @@ pub fn filter_tree(arena: &TreeArena, query: &str, limit: usize) -> FilterView {
     let query = normalize_query(query);
     let folded_query = fold_query(&query);
     let nodes = arena.nodes();
+    let library = arena.is_library();
     let mut view = FilterView {
         query,
         ..FilterView::default()
@@ -165,12 +166,16 @@ pub fn filter_tree(arena: &TreeArena, query: &str, limit: usize) -> FilterView {
         path.truncate(prefix);
         order.push(index);
         parents[index] = parent;
-        if index != 0 {
+        // The root names no part of the relative path; in a library tree
+        // neither does a library folder's own node, so the filter sees the
+        // path inside its folder, as it does inside a single repository.
+        let nameless = index == 0 || (library && parent == 0);
+        if !nameless {
             path.push_str(&node.name);
         }
         if node.is_folder {
             // The root's children start the relative path.
-            let child_prefix = if index == 0 {
+            let child_prefix = if nameless {
                 0
             } else {
                 path.push('/');

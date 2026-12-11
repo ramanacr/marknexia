@@ -89,7 +89,7 @@ fn dotnet_accelerators_route_to_chrome_commands() {
     assert_eq!(route(0x4F, true, false, true), None);
 }
 
-/// LIB-1: the library chords (Rust edition only), and the WebView hands
+/// COL-1: the library chords (Rust edition only), and the WebView hands
 /// each of them back to the shell.
 #[test]
 fn library_chords_route_to_chrome_commands() {
@@ -112,7 +112,7 @@ fn library_chords_route_to_chrome_commands() {
     for line in [
         "Ctrl+D  Add or remove a favorite",
         "Ctrl+Shift+D  Bookmark the current section",
-        "Ctrl+L  Library",
+        "Ctrl+L  Collections",
     ] {
         assert!(help.lines().any(|candidate| candidate == line), "{line}");
     }

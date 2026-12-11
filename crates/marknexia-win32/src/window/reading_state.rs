@@ -102,7 +102,7 @@ struct Shell {
     startup_paths: Vec<PathBuf>,
     /// The existence check's answer: one flag per saved tab.
     restore_result: Option<mpsc::Receiver<Vec<bool>>>,
-    /// A bookmark to show once its document opens (LIB-4), by document
+    /// A bookmark to show once its document opens (COL-4), by document
     /// key, with the time of the request.
     anchors: BTreeMap<String, (String, Instant)>,
 }
@@ -382,7 +382,7 @@ pub(super) fn document_shown(tab: u64, path: &Path, open: bool) {
         let Some(key) = document_key(&text) else {
             return;
         };
-        // A bookmark the reader chose comes first (LIB-4).
+        // A bookmark the reader chose comes first (COL-4).
         let bookmark = shell
             .anchors
             .remove(&key)
@@ -420,7 +420,7 @@ pub(super) fn scrolled(tab: u64, path: &Path, position: ReadingPosition) {
     });
 }
 
-/// The library (LIB-3, LIB-5): up to `limit` documents, the most recently
+/// The library (COL-3, COL-5): up to `limit` documents, the most recently
 /// opened first, as (path, share read).
 pub(super) fn recent_documents(limit: usize) -> Vec<(String, Option<u8>)> {
     with_shell(|shell| {
@@ -434,7 +434,7 @@ pub(super) fn recent_documents(limit: usize) -> Vec<(String, Option<u8>)> {
     .unwrap_or_default()
 }
 
-/// The library (LIB-5): every document with a reading position, the most
+/// The library (COL-5): every document with a reading position, the most
 /// recently read first, as (path, share read).
 pub(super) fn reading_progress() -> Vec<(String, u8)> {
     with_shell(|shell| {
@@ -453,7 +453,7 @@ pub(super) fn reading_progress() -> Vec<(String, u8)> {
     .unwrap_or_default()
 }
 
-/// The library's Remove (LIB-5): forgets the record of `path` (its recent
+/// The library's Remove (COL-5): forgets the record of `path` (its recent
 /// entry and its reading position). Returns whether there was one.
 pub(super) fn forget(path: &str) -> bool {
     with_shell(|shell| {
@@ -466,7 +466,7 @@ pub(super) fn forget(path: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// The heading the reader is in, in `tab` showing `path` (LIB-4): the
+/// The heading the reader is in, in `tab` showing `path` (COL-4): the
 /// anchor of the newest scroll report, else of the saved position.
 pub(super) fn current_anchor(tab: u64, path: &Path) -> Option<String> {
     let text = path.to_string_lossy();
@@ -483,7 +483,7 @@ pub(super) fn current_anchor(tab: u64, path: &Path) -> Option<String> {
     .flatten()
 }
 
-/// A bookmark jump (LIB-4): when `path` next opens in a tab (within
+/// A bookmark jump (COL-4): when `path` next opens in a tab (within
 /// [`ANCHOR_REQUEST_LIFETIME`]), it shows `anchor` instead of its saved
 /// position, through the same restore as the saved positions.
 pub(super) fn request_anchor(path: &Path, anchor: &str) {

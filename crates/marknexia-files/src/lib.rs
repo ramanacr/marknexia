@@ -8,5 +8,6 @@ pub mod path;
 pub mod reading_state_store;
 pub mod repository;
 pub mod settings_store;
+pub mod shell_store;
 pub mod startup_probe;
 pub mod virtual_fs;

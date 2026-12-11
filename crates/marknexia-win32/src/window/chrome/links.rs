@@ -289,14 +289,14 @@ fn open_link(hwnd: HWND, tab: u64, epoch: u64, href: String) {
     {
         return;
     }
-    // The home page's action links (LIB-6): only on the start page, which
+    // The home page's action links (COL-6): only on the start page, which
     // has no file and is the shell's own Markdown.
     if let Some(link) = crate::documents::HomeLink::parse(&href) {
         let home = state.try_borrow().is_ok_and(|state| {
             state.welcome_tab == Some(tab) && !state.chrome.locations.contains_key(&tab)
         });
         if home {
-            super::library::home_link_followed(link);
+            super::bookmarks::home_link_followed(link);
             return;
         }
     }
@@ -314,7 +314,14 @@ fn open_link(hwnd: HWND, tab: u64, epoch: u64, href: String) {
             .get(&tab)
             .map(|location| location.path().to_path_buf())
             .unwrap_or_default(),
-        active_root: chrome.repository_root.clone(),
+        // The library folder that holds the document, else the open
+        // repository; the resolver keeps it only when it holds the document.
+        active_root: chrome.link_root(
+            chrome
+                .locations
+                .get(&tab)
+                .map_or(std::path::Path::new(""), |location| location.path()),
+        ),
         allow_external_links: settings.allow_external_links,
         enforce_repository_sandbox: settings.enforce_repository_sandbox,
     };
@@ -615,8 +622,7 @@ fn hover(hwnd: HWND, tab: u64, epoch: u64, href: Option<&str>) {
             .map(|location| location.path().to_path_buf())
             .unwrap_or_default();
         let root = chrome
-            .repository_root
-            .clone()
+            .link_root(&current)
             .filter(|root| reveal_allowed(&current, Some(root)));
         link_status_text(
             href,

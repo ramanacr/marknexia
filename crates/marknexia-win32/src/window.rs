@@ -180,7 +180,10 @@ struct AppState {
     link_hover: Option<String>,
     /// Per-document open/render failures, by tab.
     tab_errors: BTreeMap<u64, String>,
+    /// The chrome DPI: the window DPI scaled by the interface zoom.
     dpi: u32,
+    /// The DPI of the window's monitor, before the interface zoom.
+    window_dpi: u32,
     theme: EffectiveTheme,
     destroyed: bool,
     /// Renders in flight, by tab; stale results are discarded.
@@ -240,6 +243,7 @@ impl AppState {
             link_hover: None,
             tab_errors: BTreeMap::new(),
             dpi: 96,
+            window_dpi: 96,
             theme: EffectiveTheme::Light,
             destroyed: false,
         }
@@ -329,7 +333,7 @@ pub fn run() -> Result<(), WindowError> {
     size_for_dpi(hwnd);
     // reading: load the reading state before startup renders arrive.
     reading_state::install(hwnd, health.is_some(), &paths);
-    // library: favorites, bookmarks and search history (LIB-2), before
+    // library: favorites, bookmarks and search history (COL-2), before
     // the home page renders.
     chrome::library_install();
     if let Err(error) = initialize(hwnd, instance, paths, health) {
@@ -524,7 +528,8 @@ fn initialize(
     let portable = {
         let mut state = state.borrow_mut();
         state.controls = Some(controls);
-        state.dpi = dpi;
+        state.window_dpi = dpi;
+        state.dpi = crate::zoom::chrome_dpi(dpi);
         state.readiness = Some(Readiness::create(health));
         Rc::clone(&state.portable)
     };
@@ -675,7 +680,7 @@ fn start_after_install(hwnd: HWND) {
         start_render(hwnd, &state, tab_id, path);
     }
     start_session(hwnd, &state, apartment);
-    let dpi = state.borrow().dpi;
+    let dpi = state.borrow().window_dpi;
     update_theme(hwnd);
     reflow(hwnd, dpi);
     refresh_status(&state);
@@ -807,7 +812,7 @@ fn app_theme(state: &Rc<RefCell<AppState>>) -> AppTheme {
 
 /// Renders (or re-renders, after a theme change or a change of the
 /// library lists) the start page in `tab` on the render pool, like a
-/// document but from the shell's own Markdown (the home page, LIB-6): no
+/// document but from the shell's own Markdown (the home page, COL-6): no
 /// file, no recent-file entry, no repository detection.
 fn render_welcome(hwnd: HWND, state: &Rc<RefCell<AppState>>, tab: u64) {
     queue_render(hwnd, state, tab, PathBuf::new(), Some(chrome::home_page()));
@@ -2173,8 +2178,14 @@ fn reflow(hwnd: HWND, dpi: u32) {
         let state = state.borrow();
         (Rc::clone(&state.portable), state.controls)
     };
-    let actual_dpi = dpi.max(96);
-    state.borrow_mut().dpi = actual_dpi;
+    let window_dpi = dpi.max(96);
+    // The chrome lays out at the window DPI scaled by the interface zoom.
+    let actual_dpi = crate::zoom::chrome_dpi(window_dpi);
+    {
+        let mut state = state.borrow_mut();
+        state.window_dpi = window_dpi;
+        state.dpi = actual_dpi;
+    }
     // chrome: the .NET compact layout below 720 DIPs (pane closed).
     chrome::update_compact(&state, client.right.max(0) as u32, actual_dpi);
     // chrome: persisted sidebar width and the diagnostics bar.

@@ -322,7 +322,7 @@ fn shell_pages_use_the_themed_document_template() {
     assert!(!String::from_utf8_lossy(page.html()).contains("<b>x</b>"));
 }
 
-/// The home page (LIB-6): the start page text, one heading, the action
+/// The home page (COL-6): the start page text, one heading, the action
 /// links as same-page anchors that survive the sanitizer, escaped paths,
 /// and only the exact link forms are actions.
 #[test]
@@ -383,16 +383,16 @@ fn the_home_page_lists_documents_with_action_links() {
         );
     }
     for href in [
-        "mx-home-library",
+        "mx-home-collections",
         "#mx-home-",
         "#mx-home-recent-",
         "#mx-home-recent-08",
         "#mx-home-recent-8",
         "#mx-home-recent-+1",
         "#mx-home-favorite-1x",
-        "#MX-HOME-LIBRARY",
+        "#MX-HOME-COLLECTIONS",
         "#guide",
-        "https://example.com/#mx-home-library",
+        "https://example.com/#mx-home-collections",
     ] {
         assert_eq!(HomeLink::parse(href), None, "{href}");
     }

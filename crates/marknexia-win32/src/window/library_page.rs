@@ -1,4 +1,4 @@
-//! File > Library (Rust edition only, LIB-5 in
+//! File > Collections (Rust edition only, COL-5 in
 //! `compat/decisions/library-and-home.md`): one dialog that lists the recent
 //! documents, the favorites, the section bookmarks, the reading progress and
 //! the search history.
@@ -32,7 +32,7 @@ use super::dialogs::{
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
-pub(super) const LIBRARY_TITLE: &str = "Library";
+pub(super) const LIBRARY_TITLE: &str = "Collections";
 
 /// Control ids; the AutomationId of a dialog control is its id.
 const ID_OPEN: u16 = 1;

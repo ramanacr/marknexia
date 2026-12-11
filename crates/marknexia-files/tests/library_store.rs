@@ -1,4 +1,4 @@
-//! The library file on disk (LIB-2): missing, round trip, corrupt,
+//! The library file on disk (COL-2): missing, round trip, corrupt,
 //! oversized and newer files.
 
 use std::fs;

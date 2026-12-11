@@ -67,6 +67,33 @@ fn dotnet_command_accelerators_leave_the_document() {
 }
 
 #[test]
+fn interface_zoom_chords_leave_the_document() {
+    const VK_0: u16 = 0x30;
+    const VK_NUMPAD0: u16 = 0x60;
+    const VK_ADD: u16 = 0x6B;
+    const VK_SUBTRACT: u16 = 0x6D;
+    const VK_OEM_PLUS: u16 = 0xBB;
+    const VK_OEM_MINUS: u16 = 0xBD;
+    for key in [
+        VK_OEM_PLUS,
+        VK_OEM_MINUS,
+        VK_ADD,
+        VK_SUBTRACT,
+        VK_0,
+        VK_NUMPAD0,
+    ] {
+        let chord = ShellAccelerator::from_key(key, true, true, false).expect("zoom chord");
+        assert_eq!((chord.ctrl, chord.shift, chord.alt), (true, true, false));
+        // Ctrl alone is the document's own browser zoom; Alt and a bare
+        // Shift are not ours either.
+        assert!(ShellAccelerator::from_key(key, true, false, false).is_none());
+        assert!(ShellAccelerator::from_key(key, false, true, false).is_none());
+        assert!(ShellAccelerator::from_key(key, true, true, true).is_none());
+        assert!(ShellAccelerator::from_key(key, false, false, false).is_none());
+    }
+}
+
+#[test]
 fn scroll_script_json_encodes_the_anchor() {
     assert_eq!(scroll_script(None), "window.marknexiaBridge?.scrollToTop()");
     assert_eq!(
