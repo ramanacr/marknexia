@@ -1,5 +1,6 @@
 //! Settings document parsing, normalization and serialization.
 
+use marknexia_core::reading::{ReadingFont, ReadingPreferences, ReadingWidth};
 use marknexia_core::settings::{
     AppSettings, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, MAX_SETTINGS_BYTES,
     SettingsParseError, ThemePreference, parse_settings, serialize_settings,
@@ -46,6 +47,7 @@ fn reads_the_dotnet_document_as_schema_version_1() {
             recent_files: vec!["C:\\docs\\README.md".into()],
             recent_folders: vec!["C:\\workspace".into()],
             render_text_diagrams: true,
+            reading: ReadingPreferences::default(),
         }
     );
 }
@@ -83,7 +85,7 @@ fn render_text_diagrams_is_a_lenient_rust_only_property() {
     };
     let text = String::from_utf8(serialize_settings(&settings)).unwrap();
     assert!(
-        text.ends_with("\"RecentFolders\": [],\n  \"RenderTextDiagrams\": false\n}"),
+        text.contains("\"RecentFolders\": [],\n  \"RenderTextDiagrams\": false,\n"),
         "{text}"
     );
     assert_eq!(parse(&text).unwrap(), settings);
@@ -435,4 +437,107 @@ fn every_duplicate_occurrence_is_validated() {
     // A newer schema reads leniently: the valid later value is used.
     let parsed = parse_settings(br#"{"SchemaVersion": 3, "Theme": "Dark", "Theme": 1}"#).unwrap();
     assert_eq!(parsed.settings.theme, ThemePreference::Light);
+}
+
+#[test]
+fn reading_preferences_default_when_absent_and_round_trip() {
+    // A schema-version-1 (.NET) document and an older Rust document have no
+    // reading properties: they load with the defaults.
+    let old = parse(DOTNET_DOCUMENT).unwrap();
+    assert_eq!(old.reading, ReadingPreferences::default());
+    assert_eq!(
+        parse(r#"{"SchemaVersion": 2, "Theme": 1, "RenderTextDiagrams": false}"#)
+            .unwrap()
+            .reading,
+        ReadingPreferences::default()
+    );
+
+    let settings = AppSettings {
+        theme: ThemePreference::Sepia,
+        reading: ReadingPreferences {
+            font: ReadingFont::Spaced,
+            text_size_percent: 125,
+            width: ReadingWidth::Narrow,
+            line_spacing: 175,
+            reduce_motion: true,
+        },
+        ..AppSettings::default()
+    };
+    let text = String::from_utf8(serialize_settings(&settings)).unwrap();
+    assert!(
+        text.ends_with(
+            "\"RenderTextDiagrams\": true,\n  \"ColorTheme\": \"Sepia\",\n  \"ReadingFont\": \"Spaced\",\n  \"TextSize\": 125,\n  \"ReadingWidth\": \"Narrow\",\n  \"LineSpacing\": 175,\n  \"ReduceMotion\": true\n}"
+        ),
+        "{text}"
+    );
+    // Sepia keeps a .NET-readable `Theme` (Light).
+    assert!(text.contains("\"Theme\": 1,"), "{text}");
+    assert_eq!(parse(&text).unwrap(), settings);
+}
+
+#[test]
+fn rust_only_themes_store_their_dotnet_fallback() {
+    assert_eq!(ThemePreference::Sepia.stored_value(), 1);
+    assert_eq!(ThemePreference::Dusk.stored_value(), 2);
+    assert_eq!(
+        parse(r#"{"Theme": 2, "ColorTheme": "Dusk"}"#)
+            .unwrap()
+            .theme,
+        ThemePreference::Dusk
+    );
+    // An edited `Theme` wins over a stale `ColorTheme`.
+    assert_eq!(
+        parse(r#"{"Theme": 2, "ColorTheme": "Sepia"}"#)
+            .unwrap()
+            .theme,
+        ThemePreference::Dark
+    );
+    // The .NET names and unknown names leave `Theme` in charge.
+    assert_eq!(
+        parse(r#"{"Theme": 1, "ColorTheme": "Dark"}"#)
+            .unwrap()
+            .theme,
+        ThemePreference::Light
+    );
+    assert_eq!(
+        parse(r#"{"Theme": 1, "ColorTheme": "Paper"}"#)
+            .unwrap()
+            .theme,
+        ThemePreference::Light
+    );
+    for theme in ThemePreference::ALL {
+        let settings = AppSettings {
+            theme,
+            ..AppSettings::default()
+        };
+        let bytes = serialize_settings(&settings);
+        assert_eq!(parse_settings(&bytes).unwrap().settings.theme, theme);
+    }
+}
+
+#[test]
+fn reading_properties_are_lenient_and_clamped() {
+    // Wrong types and unknown names never reject the document: .NET would
+    // accept it, so rejecting it here would replace settings .NET keeps.
+    let settings = parse(
+        r#"{"Theme": 2, "ColorTheme": 3, "ReadingFont": "Comic", "TextSize": "big",
+            "ReadingWidth": null, "LineSpacing": 1.5, "ReduceMotion": "yes"}"#,
+    )
+    .unwrap();
+    assert_eq!(settings.theme, ThemePreference::Dark);
+    assert_eq!(settings.reading, ReadingPreferences::default());
+    // Out-of-range numbers are clamped; the last valid occurrence wins.
+    let settings = parse(
+        r#"{"TextSize": 10, "LineSpacing": 9999, "ReadingFont": "Serif",
+            "ReadingFont": "Nope", "ReadingWidth": "Full", "ReduceMotion": true}"#,
+    )
+    .unwrap();
+    assert_eq!(settings.reading.text_size_percent, 75);
+    assert_eq!(settings.reading.line_spacing, 250);
+    assert_eq!(settings.reading.font, ReadingFont::Serif);
+    assert_eq!(settings.reading.width, ReadingWidth::Full);
+    assert!(settings.reading.reduce_motion);
+    let settings = parse(r#"{"TextSize": -5, "LineSpacing": 70000}"#).unwrap();
+    assert_eq!(settings.reading.text_size_percent, 75);
+    assert_eq!(settings.reading.line_spacing, 250);
 }

@@ -288,11 +288,11 @@ pub(super) fn show_details(owner: HWND, file_name: &str, text: &str) {
     let _ = template.run(owner, None);
 }
 
-const WS_CHILD: u32 = 0x4000_0000;
-const WS_VISIBLE: u32 = 0x1000_0000;
-const WS_TABSTOP: u32 = 0x0001_0000;
+pub(super) const WS_CHILD: u32 = 0x4000_0000;
+pub(super) const WS_VISIBLE: u32 = 0x1000_0000;
+pub(super) const WS_TABSTOP: u32 = 0x0001_0000;
 const WS_BORDER: u32 = 0x0080_0000;
-const WS_VSCROLL: u32 = 0x0020_0000;
+pub(super) const WS_VSCROLL: u32 = 0x0020_0000;
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_SYSMENU: u32 = 0x0008_0000;
@@ -309,8 +309,8 @@ const LB_ADDSTRING: u32 = 0x0180;
 const LB_SETITEMHEIGHT: u32 = 0x01A0;
 const LB_SETCURSEL: u32 = 0x0186;
 const STATIC: u32 = WS_CHILD | WS_VISIBLE | SS_NOPREFIX;
-const BUTTON: u32 = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
-const DEFAULT_BUTTON: u32 = BUTTON | BS_DEFPUSHBUTTON;
+pub(super) const BUTTON: u32 = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+pub(super) const DEFAULT_BUTTON: u32 = BUTTON | BS_DEFPUSHBUTTON;
 const LIST: u32 =
     WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOINTEGRALHEIGHT;
 const READ_ONLY_TEXT: u32 = WS_CHILD
@@ -321,23 +321,23 @@ const READ_ONLY_TEXT: u32 = WS_CHILD
     | ES_MULTILINE
     | ES_AUTOVSCROLL
     | ES_READONLY;
-const CLASS_BUTTON: u16 = 0x0080;
-const CLASS_STATIC: u16 = 0x0082;
+pub(super) const CLASS_BUTTON: u16 = 0x0080;
+pub(super) const CLASS_STATIC: u16 = 0x0082;
 const CLASS_LISTBOX: u16 = 0x0083;
 const CLASS_EDIT: u16 = 0x0081;
 /// Dialog units: with Segoe UI 9 pt a vertical unit is at least 1.875
 /// pixels at 96 DPI, so 25 units are at least 46 pixels (the 44-DIP
 /// target), and they scale with the dialog font at other DPIs.
-const BUTTON_HEIGHT: i16 = 25;
+pub(super) const BUTTON_HEIGHT: i16 = 25;
 
 /// An in-memory `DLGTEMPLATE` with its items (`DLGITEMTEMPLATE`).
-struct Template {
+pub(super) struct Template {
     words: Vec<u16>,
     count: u16,
 }
 
 impl Template {
-    fn new(title: &str, width: i16, height: i16) -> Self {
+    pub(super) fn new(title: &str, width: i16, height: i16) -> Self {
         let mut words = Vec::new();
         push_u32(
             &mut words,
@@ -359,7 +359,7 @@ impl Template {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn item(
+    pub(super) fn item(
         &mut self,
         style: u32,
         x: i16,
@@ -391,6 +391,29 @@ impl Template {
     /// Runs the dialog modally; the `EndDialog` value, or `None` when it
     /// could not be created.
     fn run(self, owner: HWND, list: Option<&[String]>) -> Option<isize> {
+        let list = list.map(<[String]>::to_vec);
+        let parameter = list
+            .as_ref()
+            .map_or(0, |list| std::ptr::from_ref(list) as isize);
+        // SAFETY: the list outlives the modal call; the dialog procedure only
+        // reads it during WM_INITDIALOG.
+        unsafe { self.run_with(owner, Some(dialog_proc), parameter) }
+    }
+
+    /// Runs the dialog modally with `procedure` and its `WM_INITDIALOG`
+    /// parameter; the `EndDialog` value, or `None` when it could not be
+    /// created.
+    ///
+    /// # Safety
+    ///
+    /// Whatever `parameter` points to must outlive the call and match what
+    /// `procedure` expects.
+    pub(super) unsafe fn run_with(
+        self,
+        owner: HWND,
+        procedure: windows::Win32::UI::WindowsAndMessaging::DLGPROC,
+        parameter: isize,
+    ) -> Option<isize> {
         // The template must be DWORD-aligned: copy it into u32 storage.
         let mut storage = vec![0_u32; self.words.len().div_ceil(2)];
         // SAFETY: `storage` holds at least as many bytes as `words`.
@@ -401,18 +424,14 @@ impl Template {
                 self.words.len(),
             );
         }
-        let list = list.map(<[String]>::to_vec);
-        let parameter = list
-            .as_ref()
-            .map_or(0, |list| std::ptr::from_ref(list) as isize);
-        // SAFETY: the template and the list outlive the modal call; the
-        // dialog procedure only reads the list during WM_INITDIALOG.
+        // SAFETY: the template outlives the modal call; the caller keeps the
+        // parameter alive (see `# Safety`).
         let result = unsafe {
             DialogBoxIndirectParamW(
                 None,
                 storage.as_ptr().cast::<DLGTEMPLATE>(),
                 Some(owner),
-                Some(dialog_proc),
+                procedure,
                 LPARAM(parameter),
             )
         };

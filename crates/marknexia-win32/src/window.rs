@@ -96,6 +96,8 @@ mod details;
 mod diagnostics;
 mod dialogs;
 mod menu_theme;
+// Settings > Reading preferences (Rust edition only, RP-7).
+mod preferences;
 mod settings_bridge;
 mod shell_ops;
 mod sidebar;
@@ -788,6 +790,15 @@ fn app_theme(state: &Rc<RefCell<AppState>>) -> AppTheme {
         crate::theme::ThemePreference::System => AppTheme::System,
         crate::theme::ThemePreference::Light => AppTheme::Light,
         crate::theme::ThemePreference::Dark => AppTheme::Dark,
+        // Windows high contrast replaces the reading themes (RP-1): the
+        // page follows the system, and forced colors apply.
+        crate::theme::ThemePreference::Sepia | crate::theme::ThemePreference::Dusk
+            if high_contrast() =>
+        {
+            AppTheme::System
+        }
+        crate::theme::ThemePreference::Sepia => AppTheme::Sepia,
+        crate::theme::ThemePreference::Dusk => AppTheme::Dusk,
     }
 }
 
@@ -885,6 +896,7 @@ fn queue_render(
     }
     let allow_remote_assets = state_ref.chrome.allow_remote_assets();
     let render_text_diagrams = state_ref.chrome.render_text_diagrams();
+    let reading = state_ref.chrome.reading();
     let pool = state_ref.render_pool.get_or_insert_with(|| {
         let window = hwnd.0 as isize;
         let notify: documents::Notify = Arc::new(move || {
@@ -915,6 +927,7 @@ fn queue_render(
         theme,
         allow_remote_assets,
         render_text_diagrams,
+        reading,
         builtin,
         cancelled,
     });
@@ -1314,6 +1327,11 @@ unsafe extern "system" fn window_proc(
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
             update_theme(hwnd);
             reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
+            // Windows "Animation effects" changed: open documents follow
+            // (RP-6).
+            if message == WM_SETTINGCHANGE && wparam.0 == SPI_SETCLIENTAREAANIMATION {
+                chrome::refresh_reading(hwnd);
+            }
             LRESULT(0)
         }
         WM_KEYDOWN if route_native_key(hwnd, wparam.0 as u16) => LRESULT(0),
@@ -2312,7 +2330,7 @@ struct ThemeBrushes {
 
 impl ThemeBrushes {
     fn for_theme(theme: EffectiveTheme) -> Option<Self> {
-        if theme != EffectiveTheme::Dark {
+        if !theme.paints_controls() {
             return None;
         }
         let colors = palette(theme);
@@ -2348,7 +2366,7 @@ impl Drop for ThemeBrushes {
 /// Visual styles for standard controls: dark variants in the dark theme,
 /// the default theme otherwise (high contrast uses system colors).
 fn apply_control_themes(c: ShellControls, theme: EffectiveTheme) {
-    let dark = theme == EffectiveTheme::Dark;
+    let dark = theme.is_dark();
     for (window, dark_class) in [
         (c.command, w!("DarkMode_Explorer")),
         (c.sidebar, w!("DarkMode_Explorer")),
@@ -2552,10 +2570,7 @@ fn apply_window_theme(hwnd: HWND, theme: EffectiveTheme) {
             )
         };
     };
-    set(
-        DWMWA_USE_IMMERSIVE_DARK_MODE,
-        u32::from(matches!(theme, EffectiveTheme::Dark)),
-    );
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(theme.is_dark()));
     let colors = palette(theme);
     let (caption, text, border) = if theme == EffectiveTheme::HighContrast {
         (COLOR_DEFAULT, COLOR_DEFAULT, COLOR_DEFAULT)
@@ -2754,6 +2769,26 @@ fn revert_to_webview_tab(state: &Rc<RefCell<AppState>>) {
         let _ = portable.borrow_mut().select_tab(target);
         refresh_tabs(state, Some(target));
     }
+}
+
+/// `SPI_SETCLIENTAREAANIMATION`, the `WM_SETTINGCHANGE` code for Windows
+/// "Animation effects".
+const SPI_SETCLIENTAREAANIMATION: usize = 0x1043;
+
+/// Windows "Animation effects" (`SPI_GETCLIENTAREAANIMATION`); on when the
+/// query fails, as Windows defaults.
+pub(super) fn animations_enabled() -> bool {
+    let mut enabled = windows::core::BOOL(1);
+    // SAFETY: the query writes one BOOL into `enabled`.
+    let queried = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut windows::core::BOOL).cast()),
+            windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    queried.is_err() || enabled.as_bool()
 }
 
 fn high_contrast() -> bool {

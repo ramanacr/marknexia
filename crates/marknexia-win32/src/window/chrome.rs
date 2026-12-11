@@ -33,7 +33,10 @@ use std::{
     },
 };
 
-use marknexia_core::{contracts::DiagnosticSeverity, settings::ThemePreference as StoredTheme};
+use marknexia_core::{
+    contracts::DiagnosticSeverity, reading::ReadingPreferences,
+    settings::ThemePreference as StoredTheme,
+};
 use marknexia_files::{
     path::GatedPath,
     repository::{ScanError, ScanLimits, build_repository_tree, detect_repository_root},
@@ -85,9 +88,9 @@ use super::{
     AppState, ShellControls, WM_OPEN_DIALOG, WindowError, app_state_handle,
     breadcrumb::{self as crumbs, BreadcrumbControls},
     diagnostics::{self, DiagnosticsControls},
-    dialogs, execute_command, menu_theme, move_child, native_color, open_document, palette, reflow,
-    refresh_status, restore_session, select_tab_id, settings_bridge, shell_ops, sidebar,
-    start_render, style, take_session,
+    dialogs, execute_command, menu_theme, move_child, native_color, open_document, palette,
+    preferences, reflow, refresh_status, restore_session, select_tab_id, settings_bridge,
+    shell_ops, sidebar, start_render, style, take_session,
     toolbar::{self, Toolbar},
     update_theme,
 };
@@ -150,6 +153,8 @@ pub(super) const MENU_FIND: usize = 2113;
 /// View > Render text diagrams (Rust edition only, TDG-8).
 pub(super) const MENU_TEXT_DIAGRAMS: usize = 2114;
 pub(super) const MENU_REMOTE_ASSETS: usize = 2121;
+/// Settings > Reading preferences (Rust edition only, RP-7).
+pub(super) const MENU_PREFERENCES: usize = 2122;
 pub(super) const MENU_HELP: usize = 2131;
 pub(super) const MENU_ABOUT: usize = 2132;
 pub(super) const MENU_TROUBLESHOOTING: usize = 2133;
@@ -484,6 +489,8 @@ pub(super) struct ChromeState {
     allow_remote_assets: bool,
     /// The "Render text diagrams" setting (TDG-8).
     render_text_diagrams: bool,
+    /// The stored reading preferences (RP-2 to RP-6).
+    reading: ReadingPreferences,
     mode: SidebarMode,
     sidebar_width: f64,
     dragging: bool,
@@ -560,6 +567,7 @@ impl ChromeState {
             store: None,
             allow_remote_assets: false,
             render_text_diagrams: true,
+            reading: ReadingPreferences::default(),
             mode: SidebarMode::Outline,
             sidebar_width: clamp_sidebar_width(f64::NAN),
             dragging: false,
@@ -639,6 +647,13 @@ impl ChromeState {
     /// `RenderContext::enable_text_diagrams` for new renders (TDG-8).
     pub(super) fn render_text_diagrams(&self) -> bool {
         self.render_text_diagrams
+    }
+
+    /// `RenderContext::reading` for new renders: the stored preferences,
+    /// with reduced motion forced on while Windows animations are off
+    /// (RP-6).
+    pub(super) fn reading(&self) -> ReadingPreferences {
+        self.reading.effective(super::animations_enabled())
     }
 
     /// Sidebar width and diagnostics state for `ShellLayout`. The compact
@@ -937,6 +952,8 @@ fn to_stored(theme: ThemePreference) -> StoredTheme {
         ThemePreference::System => StoredTheme::System,
         ThemePreference::Light => StoredTheme::Light,
         ThemePreference::Dark => StoredTheme::Dark,
+        ThemePreference::Sepia => StoredTheme::Sepia,
+        ThemePreference::Dusk => StoredTheme::Dusk,
     }
 }
 
@@ -945,15 +962,13 @@ fn from_stored(theme: StoredTheme) -> ThemePreference {
         StoredTheme::System => ThemePreference::System,
         StoredTheme::Light => ThemePreference::Light,
         StoredTheme::Dark => ThemePreference::Dark,
+        StoredTheme::Sepia => ThemePreference::Sepia,
+        StoredTheme::Dusk => ThemePreference::Dusk,
     }
 }
 
 fn theme_index(theme: ThemePreference) -> usize {
-    match theme {
-        ThemePreference::System => 0,
-        ThemePreference::Light => 1,
-        ThemePreference::Dark => 2,
-    }
+    theme.index()
 }
 
 fn post_action(_hwnd: HWND, action: ChromeAction) {
@@ -1044,6 +1059,7 @@ pub(super) fn install(
         ACTION_WINDOW.with(|window| window.set(hwnd.0 as isize));
         chrome.allow_remote_assets = settings.allow_remote_assets;
         chrome.render_text_diagrams = settings.render_text_diagrams;
+        chrome.reading = settings.reading;
         chrome.mode = mode;
         chrome.sidebar_width = clamp_sidebar_width(settings.sidebar_width);
         // Restored in `after_startup`; until then a startup document may
@@ -1619,11 +1635,11 @@ pub(super) fn theme_changed(state: &Rc<RefCell<AppState>>) {
         {
             menu_theme::apply(HWND(window as *mut c_void), menu, theme, dpi);
         }
-        let dark = theme == EffectiveTheme::Dark;
+        let dark = theme.is_dark();
         let tree = controls.sidebar.tree;
         let explorer = if dark {
             w!("DarkMode_Explorer")
-        } else if theme == EffectiveTheme::Light {
+        } else if theme != EffectiveTheme::HighContrast {
             w!("Explorer")
         } else {
             PCWSTR::null()
@@ -1698,6 +1714,7 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         MENU_CLOSE_TAB if clicked => ChromeAction::Command(ChromeCommand::CloseTab),
         MENU_DETAILS if clicked => ChromeAction::Command(ChromeCommand::ShowDetails),
         MENU_REMOTE_ASSETS if clicked => ChromeAction::Command(ChromeCommand::ToggleRemoteAssets),
+        MENU_PREFERENCES if clicked => ChromeAction::Command(ChromeCommand::ShowPreferences),
         MENU_TEXT_DIAGRAMS if clicked => ChromeAction::Command(ChromeCommand::ToggleTextDiagrams),
         MENU_HELP if clicked => ChromeAction::Command(ChromeCommand::ShowHelp),
         MENU_ABOUT if clicked => ChromeAction::Command(ChromeCommand::ShowAbout),
@@ -1715,11 +1732,7 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         ID_DIAGNOSTIC_CLOSE if clicked => ChromeAction::DismissDiagnostic,
         ID_THEME if code == CBN_SELCHANGE => {
             let selected = send(HWND(lparam.0 as *mut c_void), CB_GETCURSEL, 0, 0).0;
-            let theme = match selected {
-                1 => ThemePreference::Light,
-                2 => ThemePreference::Dark,
-                _ => ThemePreference::System,
-            };
+            let theme = ThemePreference::from_index(selected);
             ChromeAction::Command(ChromeCommand::SetTheme(theme))
         }
         ID_OUTLINE | ID_RECENT if code == LBN_DBLCLK || code == LBN_SELCHANGE => {
@@ -2407,6 +2420,7 @@ fn run_command(hwnd: HWND, command: ChromeCommand) {
         ChromeCommand::ToggleRemoteAssets => toggle_remote_assets(hwnd),
         ChromeCommand::ToggleTextDiagrams => toggle_text_diagrams(hwnd),
         ChromeCommand::SetTheme(theme) => set_theme(hwnd, theme),
+        ChromeCommand::ShowPreferences => show_preferences(hwnd),
         ChromeCommand::ShowHelp => dialogs::show_help(hwnd),
         ChromeCommand::ShowAbout => dialogs::show_about(hwnd),
         ChromeCommand::ShowTroubleshooting => request_troubleshooting(hwnd),
@@ -2925,6 +2939,73 @@ fn toggle_text_diagrams(hwnd: HWND) {
     }
     reload_active(hwnd);
     sync_ui(hwnd);
+}
+
+/// Settings > Reading preferences (RP-7), with no borrow held (a nested
+/// modal loop). OK saves the choices; the theme goes through
+/// [`set_theme`], the reading choices apply to the open documents at once.
+fn show_preferences(hwnd: HWND) {
+    let Some(current) = state_of(hwnd).map(|state| {
+        let state = state.borrow();
+        let theme = state.portable.borrow().theme();
+        preferences::Choices {
+            theme,
+            reading: state.chrome.reading,
+        }
+    }) else {
+        return;
+    };
+    if HELP_DIALOG_OPEN.with(|open| open.replace(true)) {
+        return;
+    }
+    // No state reference is held across the modal loop.
+    let chosen = preferences::show(hwnd, current);
+    HELP_DIALOG_OPEN.with(|open| open.set(false));
+    let (Some(chosen), Some(state)) = (chosen, state_of(hwnd)) else {
+        return;
+    };
+    if chosen.reading != current.reading {
+        {
+            let mut state = state.borrow_mut();
+            let chrome = &mut state.chrome;
+            chrome.reading = chosen.reading;
+            chrome.save(|settings| settings.reading = chosen.reading);
+        }
+        refresh_reading(hwnd);
+    }
+    if chosen.theme != current.theme {
+        set_theme(hwnd, chosen.theme);
+    }
+    sync_ui(hwnd);
+}
+
+/// Puts the current reading style into every loaded document (RP-8): no
+/// reload, so the scroll position and the find state stay. A document
+/// that is still loading was rendered with the preferences of its render
+/// start; the next render uses the new ones.
+pub(super) fn refresh_reading(hwnd: HWND) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    // Setting broadcasts may arrive inside a nested pump.
+    if !super::shell_free(&state) {
+        return;
+    }
+    let (tabs, reading) = {
+        let state = state.borrow();
+        (
+            state.chrome.locations.keys().copied().collect::<Vec<_>>(),
+            state.chrome.reading(),
+        )
+    };
+    if let Some(session) = take_session(&state) {
+        for tab in tabs {
+            if let Some(host) = session.host(tab) {
+                let _ = host.set_reading_style(&reading);
+            }
+        }
+        restore_session(&state, session);
+    }
 }
 
 /// .NET `ThemeSelector_SelectionChanged`.

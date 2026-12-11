@@ -205,6 +205,8 @@ pub enum ChromeCommand {
     /// View > Render text diagrams (Rust edition only, TDG-8).
     ToggleTextDiagrams,
     SetTheme(ThemePreference),
+    /// Settings > Reading preferences (Rust edition only, RP-7).
+    ShowPreferences,
     ShowHelp,
     ShowAbout,
     /// Help > Troubleshooting & diagnostics (.NET `ShowSelfHelp_Click`).
