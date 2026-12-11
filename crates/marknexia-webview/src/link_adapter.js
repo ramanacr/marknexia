@@ -48,13 +48,23 @@
   // is followed so the history entry keeps the offset the reader left.
   let scrollTimer = 0;
   let reportedTop = -1;
+  const clampOffset = value => Math.max(0, Math.min(4294967295, Math.round(value || 0)));
+  // The largest scroll offset: the document height minus the viewport
+  // height (0 when the document fits). The shell derives "% read" from it.
+  const scrollRange = () => {
+    const root = document.documentElement;
+    const body = document.body;
+    const height = Math.max(root ? root.scrollHeight : 0, body ? body.scrollHeight : 0);
+    const view = root && root.clientHeight ? root.clientHeight : window.innerHeight;
+    return clampOffset(height - (view || 0));
+  };
   const reportScroll = () => {
     if (!live()) return;
     if (scrollTimer) { clearTimeout(scrollTimer); scrollTimer = 0; }
-    const top = Math.max(0, Math.min(4294967295, Math.round(window.scrollY || 0)));
+    const top = clampOffset(window.scrollY);
     if (top !== reportedTop) {
       reportedTop = top;
-      post('scrollChanged', { top });
+      post('scrollChanged', { top, maxTop: scrollRange() });
     }
   };
   window.addEventListener('scroll', () => {
@@ -62,6 +72,39 @@
     if (scrollTimer) clearTimeout(scrollTimer);
     scrollTimer = setTimeout(reportScroll, 150);
   }, { passive: true });
+
+  // The scroll range, reported after the page loads, is resized or changes
+  // height (a diagram or an image finished). It never touches the history
+  // offset above; the shell only reads the reading progress from it.
+  let viewportTimer = 0;
+  let reportedRange = -1;
+  let reportedViewTop = -1;
+  const reportViewport = () => {
+    viewportTimer = 0;
+    if (!live()) return;
+    const top = clampOffset(window.scrollY);
+    const maxTop = scrollRange();
+    if (maxTop !== reportedRange || top !== reportedViewTop) {
+      reportedRange = maxTop;
+      reportedViewTop = top;
+      post('viewportChanged', { top, maxTop });
+    }
+  };
+  const scheduleViewport = () => {
+    if (!live() || viewportTimer) return;
+    viewportTimer = setTimeout(reportViewport, 150);
+  };
+  window.addEventListener('load', scheduleViewport);
+  window.addEventListener('resize', scheduleViewport, { passive: true });
+  // The adapter runs when the document is created; the root element may not
+  // exist yet.
+  const observeHeight = () => {
+    if (typeof ResizeObserver !== 'function' || !document.documentElement) return;
+    try { new ResizeObserver(scheduleViewport).observe(document.documentElement); } catch (_) { }
+  };
+  if (document.documentElement) observeHeight();
+  else document.addEventListener('DOMContentLoaded', observeHeight, { once: true });
+  scheduleViewport();
 
   // A primary click on a link, by mouse or by Enter on a focused link (the
   // browser raises a click for both). Ctrl, Shift and Alt clicks follow the

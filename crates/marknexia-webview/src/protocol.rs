@@ -230,11 +230,28 @@ pub enum PageToHost {
     },
     /// The link adapter: the document's vertical scroll offset in CSS
     /// pixels, reported after scrolling settles. Back and forward restore it.
+    /// `max_top` is the largest offset the page can scroll to (the document
+    /// height minus the viewport height; 0 when the document fits), which
+    /// the status bar uses for "% read". It is absent from adapters that do
+    /// not send it.
     ScrollChanged {
         protocol: u16,
         document_epoch: u64,
         tab_id: u64,
         top: u32,
+        #[serde(default)]
+        max_top: Option<u32>,
+    },
+    /// The link adapter: the scroll offset and the scroll range after the
+    /// page loaded, was resized or changed height. It carries no history
+    /// meaning (unlike `ScrollChanged`); the shell only reads the reading
+    /// progress from it.
+    ViewportChanged {
+        protocol: u16,
+        document_epoch: u64,
+        tab_id: u64,
+        top: u32,
+        max_top: u32,
     },
     /// The link adapter: the mouse back (`back: true`) or forward button
     /// was released over the document.
@@ -290,6 +307,12 @@ impl PageToHost {
                 tab_id,
                 ..
             }
+            | Self::ViewportChanged {
+                protocol,
+                document_epoch,
+                tab_id,
+                ..
+            }
             | Self::ScrollChanged {
                 protocol,
                 document_epoch,
@@ -334,6 +357,7 @@ impl PageToHost {
             | Self::CopyText { .. }
             | Self::FocusChanged { .. }
             | Self::ScrollChanged { .. }
+            | Self::ViewportChanged { .. }
             | Self::HistoryStep { .. } => true,
         };
         if valid {

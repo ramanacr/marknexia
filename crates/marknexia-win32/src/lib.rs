@@ -3,6 +3,7 @@
 pub mod accessibility;
 pub mod app;
 pub mod chrome_model;
+pub mod doc_details;
 pub mod documents;
 pub mod dragdrop;
 pub mod find;
