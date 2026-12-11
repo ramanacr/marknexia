@@ -11,6 +11,13 @@ and `Local\Marknexia.FirstRender.<pid>` (active document navigation completed).
 After first render it records host private bytes and the summed working set of
 the WebView2 process tree separately, then closes the shell with WM_CLOSE.
 
+Every launch runs in its own Windows job object (kill-on-close). Cleanup ends
+only the processes in that job: the shell and the WebView2 processes it
+started. The collector never walks parent process IDs and never stops a
+process by name. After each run it logs the job's process count and peak
+memory, free system memory and system process counts, so a leak shows up as
+growth from run to run.
+
 Cold runs use a fresh WebView2 user-data folder per run (no profile cache).
 Warm runs share one profile that is primed by a discarded run. Neither phase
 flushes the OS file cache, so "cold" is a profile-cold approximation; the
@@ -47,6 +54,7 @@ $scenarioData = Get-Content -LiteralPath $Scenario -Raw | ConvertFrom-Json -AsHa
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $exe = [IO.Path]::GetFullPath((Join-Path $ArtifactsRoot $artifact.nativeArtifact.path))
 $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+$exeName = [IO.Path]::GetFileName($exe)
 $record = @($artifact.artifacts.files | Where-Object { $_.path -ceq $artifact.nativeArtifact.path })
 if ($record.Count -ne 1 -or $record[0].sha256 -cne $exeHash) {
     throw 'Native artifact on disk does not match the artifact measurement record.'
@@ -102,7 +110,136 @@ if ($fixtureDigest -cne $artifact.fixtureDigest) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
+// One job object per launch. The shell starts suspended, joins the job, then
+// resumes, so the shell and every process it starts (the WebView2 tree) are in
+// the job and nothing else is. Ending the job ends exactly those processes.
+public sealed class ShellJob : IDisposable {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimit {
+        public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit;
+        public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters { public ulong R, W, O, RB, WB, OB; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimit {
+        public BasicLimit Basic; public IoCounters Io; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicAccounting {
+        public long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo {
+        public int cb; public string lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation { public IntPtr hProcess, hThread; public uint dwProcessId, dwThreadId; }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "SetInformationJobObject")] private static extern bool SetLimit(IntPtr job, int infoClass, ref ExtendedLimit info, uint length);
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "QueryInformationJobObject")] private static extern bool QueryLimit(IntPtr job, int infoClass, out ExtendedLimit info, uint length, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "QueryInformationJobObject")] private static extern bool QueryAccounting(IntPtr job, int infoClass, out BasicAccounting info, uint length, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "QueryInformationJobObject")] private static extern bool QueryIdList(IntPtr job, int infoClass, IntPtr buffer, uint length, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation information);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    private IntPtr job;
+    private IntPtr shell;
+    public ShellJob() {
+        job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) { throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateJobObject failed"); }
+        var limit = new ExtendedLimit();
+        limit.Basic.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (!SetLimit(job, 9, ref limit, (uint)Marshal.SizeOf(typeof(ExtendedLimit)))) {
+            int error = Marshal.GetLastWin32Error();
+            CloseHandle(job); job = IntPtr.Zero;
+            throw new Win32Exception(error, "SetInformationJobObject failed");
+        }
+    }
+    // Starts the shell inside the job and returns its process ID. The process
+    // handle stays open until Dispose, so the ID cannot be reused meanwhile.
+    public int Launch(string exe, string argument) {
+        var command = new StringBuilder("\"" + exe + "\"" + (string.IsNullOrEmpty(argument) ? "" : " \"" + argument + "\""));
+        var startup = new StartupInfo(); startup.cb = Marshal.SizeOf(typeof(StartupInfo));
+        ProcessInformation information;
+        // CREATE_SUSPENDED: the shell cannot start a child before it is in the job.
+        if (!CreateProcessW(exe, command, IntPtr.Zero, IntPtr.Zero, false, 0x4, IntPtr.Zero, null, ref startup, out information)) {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcess failed for " + exe);
+        }
+        if (!AssignProcessToJobObject(job, information.hProcess)) {
+            int error = Marshal.GetLastWin32Error();
+            TerminateProcess(information.hProcess, 1);
+            CloseHandle(information.hThread); CloseHandle(information.hProcess);
+            throw new Win32Exception(error, "AssignProcessToJobObject failed");
+        }
+        shell = information.hProcess;
+        ResumeThread(information.hThread);
+        CloseHandle(information.hThread);
+        return (int)information.dwProcessId;
+    }
+    public long ShellExitCode {
+        get {
+            uint code;
+            if (shell == IntPtr.Zero || !GetExitCodeProcess(shell, out code)) { return -1L; }
+            return (long)code;
+        }
+    }
+    private BasicAccounting Accounting() {
+        BasicAccounting info;
+        if (!QueryAccounting(job, 1, out info, (uint)Marshal.SizeOf(typeof(BasicAccounting)), IntPtr.Zero)) { return new BasicAccounting(); }
+        return info;
+    }
+    public int ActiveProcesses { get { return (int)Accounting().ActiveProcesses; } }
+    public int TotalProcesses { get { return (int)Accounting().TotalProcesses; } }
+    public long PeakJobMemoryBytes {
+        get {
+            ExtendedLimit info;
+            if (!QueryLimit(job, 9, out info, (uint)Marshal.SizeOf(typeof(ExtendedLimit)), IntPtr.Zero)) { return -1; }
+            return (long)info.PeakJobMemoryUsed.ToUInt64();
+        }
+    }
+    // IDs of the processes in the job now (the shell included while it runs).
+    public int[] ProcessIds() {
+        const int capacity = 1024;
+        int size = 8 + IntPtr.Size * capacity;
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try {
+            if (!QueryIdList(job, 3, buffer, (uint)size, IntPtr.Zero)) { return new int[0]; }
+            int count = Marshal.ReadInt32(buffer, 4);
+            var ids = new int[count];
+            for (int index = 0; index < count; index++) { ids[index] = (int)Marshal.ReadIntPtr(buffer, 8 + index * IntPtr.Size).ToInt64(); }
+            return ids;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+    // True when no process of the job runs any more; polls, never blocks longer.
+    public bool WaitForEmpty(int milliseconds) {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (ActiveProcesses > 0) {
+            if (clock.ElapsedMilliseconds >= milliseconds) { return false; }
+            System.Threading.Thread.Sleep(50);
+        }
+        return true;
+    }
+    public void Terminate() { TerminateJobObject(job, 1); }
+    public void Dispose() {
+        if (shell != IntPtr.Zero) { CloseHandle(shell); shell = IntPtr.Zero; }
+        // Kill-on-close: closing the last handle ends anything still in the job.
+        if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; }
+    }
+}
 public static class PerfWindowProbe {
     private delegate bool EnumWindowsProc(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr data);
@@ -157,6 +294,18 @@ public static class PerfWindowProbe {
         finally { CloseHandle(snapshot); }
         return result.ToArray();
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatus {
+        public uint dwLength; public uint dwMemoryLoad; public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile,
+            ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+    public static string SystemMemory() {
+        var status = new MemoryStatus { dwLength = (uint)Marshal.SizeOf(typeof(MemoryStatus)) };
+        if (!GlobalMemoryStatusEx(ref status)) { return "memory unavailable"; }
+        return string.Format("memory load {0}%, {1:N0} MB physical free, {2:N0} MB commit free",
+            status.dwMemoryLoad, status.ullAvailPhys >> 20, status.ullAvailPageFile >> 20);
+    }
     private static System.Threading.Timer watchdog;
     // What the collector was doing last, named in the watchdog message.
     public static volatile string Phase = "starting";
@@ -184,22 +333,16 @@ public static class PerfWindowProbe {
 }
 '@
 
-function Get-DescendantProcesses([int]$RootId) {
-    $all = @([PerfWindowProbe]::Processes() | ForEach-Object {
-            $fields = $_.Split('|', 3)
-            [pscustomobject]@{ ProcessId = [int]$fields[0]; ParentProcessId = [int]$fields[1]; Name = $fields[2] }
-        })
-    $result = [System.Collections.Generic.List[object]]::new()
-    $frontier = [System.Collections.Generic.Queue[int]]::new()
-    $frontier.Enqueue($RootId)
-    while ($frontier.Count -gt 0) {
-        $parent = $frontier.Dequeue()
-        foreach ($child in $all | Where-Object { $_.ParentProcessId -eq $parent }) {
-            $result.Add($child)
-            $frontier.Enqueue([int]$child.ProcessId)
-        }
-    }
-    return $result
+# One line per run, so a leak or memory pressure shows as growth across runs:
+# this run's job, the whole system, and the collector process itself.
+function Get-RunHealth([ShellJob]$Job) {
+    $names = @([PerfWindowProbe]::Processes() | ForEach-Object { $_.Split('|', 3)[2] })
+    $webViews = @($names | Where-Object { $_ -ieq 'msedgewebview2.exe' }).Count
+    $shells = @($names | Where-Object { $_ -ieq $exeName }).Count
+    $self = Get-Process -Id $PID
+    $jobPart = if ($Job) { "job $($Job.TotalProcesses) processes, peak $([math]::Round($Job.PeakJobMemoryBytes / 1MB)) MB; " } else { '' }
+    return ('{0}system {1}, {2} processes ({3} msedgewebview2, {4} shell); collector {5:N0} MB, {6} handles' -f
+        $jobPart, [PerfWindowProbe]::SystemMemory(), $names.Count, $webViews, $shells, ($self.WorkingSet64 / 1MB), $self.HandleCount)
 }
 
 function Test-EventSignaled([string]$Name) {
@@ -227,19 +370,19 @@ function Invoke-Run([string]$UserData) {
     $env:MARKNEXIA_SETTINGS_PATH = Join-Path $UserData 'settings.json'
     # Own single-instance key: never hand off to another running shell.
     $env:MARKNEXIA_INSTANCE_KEY = "mnx-perf-$PID-$([Guid]::NewGuid().ToString('N'))"
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+    [PerfWindowProbe]::Phase = "$script:runLabel launch"
     # CreateProcess directly: no ShellExecuteEx (Start-Process), which depends
     # on the desktop shell and can wait without a timeout. The environment
-    # variables above are inherited.
-    $start = [Diagnostics.ProcessStartInfo]::new($exe)
-    $start.UseShellExecute = $false
-    if ($documentPath) { $start.ArgumentList.Add($documentPath) }
-    [PerfWindowProbe]::Phase = "$script:runLabel launch"
-    $process = [Diagnostics.Process]::Start($start)
+    # variables above are inherited. The shell runs in its own job object.
+    $job = [ShellJob]::new()
+    $process = $null
     $sample = [ordered]@{}
     $window = [IntPtr]::Zero
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $id = $process.Id
+        $id = $job.Launch($exe, $documentPath)
+        try { $process = [Diagnostics.Process]::GetProcessById($id) }
+        catch { throw "Shell exited early with code $($job.ShellExitCode)." }
         while (-not $sample.Contains('firstRenderMs')) {
             if ($clock.ElapsedMilliseconds -gt $TimeoutMs) {
                 throw "Run timed out; reached: $($sample.Keys -join ', ')`n$(Get-ShellDiagnostic $process)"
@@ -265,29 +408,37 @@ function Invoke-Run([string]$UserData) {
         Start-Sleep -Milliseconds 1500
         $process.Refresh()
         $sample.hostPrivateBytes = [double]$process.PrivateMemorySize64
+        # The WebView2 processes are the job's members other than the shell. No
+        # parent process ID walk: a stale parent ID can match a reused PID.
         $webViewSet = 0.0
-        foreach ($child in Get-DescendantProcesses $id | Where-Object { $_.Name -ieq 'msedgewebview2.exe' }) {
-            $live = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-            if ($live) { $webViewSet += [double]$live.WorkingSet64 }
+        foreach ($memberId in $job.ProcessIds()) {
+            if ($memberId -eq $id) { continue }
+            $live = Get-Process -Id $memberId -ErrorAction SilentlyContinue
+            if ($live -and $live.ProcessName -ieq 'msedgewebview2') { $webViewSet += [double]$live.WorkingSet64 }
         }
-        if ($webViewSet -le 0) { throw 'No WebView2 process tree found under the shell.' }
+        if ($webViewSet -le 0) { throw 'No WebView2 process found in the job of the shell.' }
         $sample.webView2WorkingSetBytes = $webViewSet
         return $sample
     }
     finally {
         [PerfWindowProbe]::Phase = "$script:runLabel close"
-        $children = @(Get-DescendantProcesses $process.Id)
         if ($window -ne [IntPtr]::Zero) { [void][PerfWindowProbe]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-        if (-not $process.WaitForExit(10000)) {
-            Write-Host "The shell did not exit within 10 s of WM_CLOSE; ending it.`n$(Get-ShellDiagnostic $process)"
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-            [void]$process.WaitForExit(10000)
+        if ($process -and -not $process.WaitForExit(10000)) {
+            Write-Host "The shell did not exit within 10 s of WM_CLOSE; ending its job.`n$(Get-ShellDiagnostic $process)"
         }
-        foreach ($child in $children) {
-            $live = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-            if ($live -and -not $live.WaitForExit(10000)) { Stop-Process -Id $child.ProcessId -Force -ErrorAction SilentlyContinue }
+        elseif (-not $job.WaitForEmpty(10000)) {
+            # WebView2 normally exits within a few seconds of its host.
+            $left = @($job.ProcessIds() | ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName })
+            Write-Host "$($left.Count) process(es) of the run's job still running 10 s after the shell closed ($($left -join ', ')); ending the job."
         }
-        $process.Dispose()
+        # Ends only this run's job: the shell and the processes it started.
+        $job.Terminate()
+        if (-not $job.WaitForEmpty(10000)) {
+            Write-Host "::warning::$($job.ActiveProcesses) process(es) of the run's job still running 10 s after TerminateJobObject."
+        }
+        $script:runHealth = Get-RunHealth $job
+        if ($process) { $process.Dispose() }
+        $job.Dispose()
         Remove-Item Env:\MARKNEXIA_WEBVIEW2_USER_DATA -ErrorAction SilentlyContinue
         Remove-Item Env:\MARKNEXIA_SETTINGS_PATH -ErrorAction SilentlyContinue
         Remove-Item Env:\MARKNEXIA_INSTANCE_KEY -ErrorAction SilentlyContinue
@@ -299,6 +450,8 @@ function Invoke-Run([string]$UserData) {
 # every retry is recorded in the samples so nothing is hidden.
 $script:retries = [System.Collections.Generic.List[object]]::new()
 $script:collection = [Diagnostics.Stopwatch]::StartNew()
+$script:runHealth = ''
+Write-Host "Before the first run: $(Get-RunHealth $null)"
 # Hard backstop: if any call blocks past the overall deadline, end the
 # collector with a clear error instead of running into the CI step timeout.
 [PerfWindowProbe]::StartWatchdog($TotalTimeoutMinutes + 1)
@@ -312,10 +465,11 @@ function Invoke-MeasuredRun([string]$UserData, [string]$Label) {
             [PerfWindowProbe]::Phase = "$script:runLabel wait for first render"
             $run = [Diagnostics.Stopwatch]::StartNew()
             $sample = Invoke-Run $UserData
-            Write-Host ("{0}: first render {1:N0} ms, run {2:N1} s" -f $Label, $sample.firstRenderMs, $run.Elapsed.TotalSeconds)
+            Write-Host ("{0}: first render {1:N0} ms, run {2:N1} s; {3}" -f $Label, $sample.firstRenderMs, $run.Elapsed.TotalSeconds, $script:runHealth)
             return $sample
         }
         catch {
+            Write-Host "$Label attempt $attempt failed: $_`n  $script:runHealth"
             if ($attempt -ge 4 -or "$_" -notmatch 'Shell exited early') { throw }
             $script:retries.Add([ordered]@{ run = $Label; attempt = $attempt; reason = "$_" })
             # Back off: on hosted runners the 0xC0000142 launch failures came
