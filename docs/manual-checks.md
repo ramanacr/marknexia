@@ -79,3 +79,19 @@ note N/A for D2–D6.)
 | B. Mixed scaling | | |
 | C. Narrator | | |
 | D. Clean machine | | |
+
+## F. Document statistics and details (Narrator)
+
+Setup: Narrator on (**Ctrl+Win+Enter**), a Markdown file that has front matter, a few headings, a
+relative link, a web link and an image. Record the Narrator wording in the Result column.
+
+| # | Step | Expected | Result |
+|---|---|---|---|
+| F1 | Open the file. Look at the status bar. | Words, reading time, percent read and the modified date, for example `1,234 words · 6 min read · 0% read · Modified 12/1/2026`. | |
+| F2 | Scroll to the end of the document. | The percent read rises to 100 %. Narrator does not speak on every change. | |
+| F3 | Press Tab repeatedly through the window. | Focus never stops on the status bar text. | |
+| F4 | Press **Ctrl+I** (with the document focused). | The Document details dialog opens. Narrator says "Document details" and then "Details for <file>". | |
+| F5 | Move through the text with the arrow keys. | Each fact is read on its own line, with its name, for example `Words: 1,234`, `title (front matter): ...`. | |
+| F6 | Press Tab, then Enter on **Close**. Open it again and press **Escape**. | Both close the dialog. Focus returns to the document or the control that had it. | |
+| F7 | Open File > Document details…. | The same dialog opens. | |
+| F8 | Switch to the Welcome tab (no file) and press Ctrl+I. | The status bar shows "Document details are not available for this tab." No dialog opens. | |

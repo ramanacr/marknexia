@@ -198,6 +198,8 @@ pub enum ChromeCommand {
     Back,
     Forward,
     CloseTab,
+    /// File > Document details (Ctrl+I): statistics and file facts.
+    ShowDetails,
     ToggleSidebar,
     ToggleRemoteAssets,
     /// View > Render text diagrams (Rust edition only, TDG-8).
@@ -215,6 +217,7 @@ pub enum ChromeCommand {
 
 const VK_LEFT: u16 = 0x25;
 const VK_RIGHT: u16 = 0x27;
+const VK_I: u16 = 0x49;
 const VK_O: u16 = 0x4F;
 const VK_R: u16 = 0x52;
 const VK_T: u16 = 0x54;
@@ -234,6 +237,7 @@ pub fn route_chrome_key(
     match (virtual_key, ctrl, shift, alt) {
         (VK_O, true, false, false) | (VK_T, true, false, false) => Some(ChromeCommand::OpenFile),
         (VK_O, true, true, false) => Some(ChromeCommand::OpenFolder),
+        (VK_I, true, false, false) => Some(ChromeCommand::ShowDetails),
         (VK_F5, false, false, false) | (VK_R, true, false, false) => Some(ChromeCommand::Reload),
         (VK_LEFT, false, false, true) => Some(ChromeCommand::Back),
         (VK_RIGHT, false, false, true) => Some(ChromeCommand::Forward),
@@ -341,6 +345,7 @@ pub fn help_text() -> String {
         "Alt+Left / Alt+Right  Back / forward",
         "Ctrl+Tab / Ctrl+Shift+Tab  Next / previous tab",
         "Ctrl+W  Close tab",
+        "Ctrl+I  Document details",
         "F5 / Ctrl+R  Reload",
         "Esc  Close search",
         "",

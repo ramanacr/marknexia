@@ -23,7 +23,7 @@ use marknexia_files::{
 use marknexia_rendering::{PageIdentity, RenderContext, RenderError, Renderer};
 use marknexia_webview::policy::HostDocument;
 
-use crate::{chrome_model::OutlineEntry, tabs::TabId};
+use crate::{chrome_model::OutlineEntry, doc_details::DocumentDetails, tabs::TabId};
 
 /// Paths to open from the command line (arguments after the program name).
 /// Every non-empty argument is a path; one leading `--` separator is dropped.
@@ -359,6 +359,23 @@ pub fn read_source(
     check_size: impl Fn(u64) -> Result<(), RenderError>,
     limit: u64,
 ) -> Result<String, OpenError> {
+    read_source_with_facts(path, check_size, limit).map(|(text, _)| text)
+}
+
+/// What the opened file said about itself while it was read: its size and
+/// its last-modified time, from the same handle the bytes came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceFacts {
+    pub size_bytes: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// [`read_source`] with the file's [`SourceFacts`].
+pub fn read_source_with_facts(
+    path: &Path,
+    check_size: impl Fn(u64) -> Result<(), RenderError>,
+    limit: u64,
+) -> Result<(String, SourceFacts), OpenError> {
     let text = path.to_str().ok_or(OpenError::UnsupportedPath)?;
     check_document_path(text)?;
     let mut options = fs::OpenOptions::new();
@@ -404,7 +421,11 @@ pub fn read_source(
             }
             BoundedReadError::Io => OpenError::Io("read failed".to_owned()),
         })?;
-    Ok(decode_source(&bytes).0)
+    let facts = SourceFacts {
+        size_bytes: metadata.len(),
+        modified: metadata.modified().ok(),
+    };
+    Ok((decode_source(&bytes).0, facts))
 }
 
 #[cfg(windows)]
@@ -481,15 +502,38 @@ pub fn build_document_with_outline(
     job: &RenderJob,
     identity: impl FnOnce() -> Result<PageIdentity, String>,
 ) -> Result<(HostDocument, Vec<OutlineEntry>), OpenError> {
+    build_document_full(job, identity).map(|built| (built.document, built.outline))
+}
+
+/// A rendered file: the hosted page, the headings for the sidebar outline,
+/// and the facts for the status bar and the Document details dialog (none
+/// for a page the shell wrote itself).
+pub struct BuiltDocument {
+    pub document: HostDocument,
+    pub outline: Vec<OutlineEntry>,
+    pub details: Option<DocumentDetails>,
+}
+
+/// [`build_document_with_outline`] plus the document's [`DocumentDetails`].
+/// The statistics are one more pass over the source on this worker, after
+/// the render and before the source is dropped; they stop when the job is
+/// cancelled.
+pub fn build_document_full(
+    job: &RenderJob,
+    identity: impl FnOnce() -> Result<PageIdentity, String>,
+) -> Result<BuiltDocument, OpenError> {
     let identity = identity().map_err(OpenError::Identity)?;
     let renderer = Renderer::new();
-    let source = match &job.builtin {
-        Some(markdown) => markdown.clone(),
-        None => read_source(
-            &job.path,
-            |size| renderer.check_source_size(size),
-            renderer.limits().max_source_bytes,
-        )?,
+    let (source, facts) = match &job.builtin {
+        Some(markdown) => (markdown.clone(), None),
+        None => {
+            let (source, facts) = read_source_with_facts(
+                &job.path,
+                |size| renderer.check_source_size(size),
+                renderer.limits().max_source_bytes,
+            )?;
+            (source, Some(facts))
+        }
     };
     let mut context = RenderContext::new(job.theme, identity);
     // The .NET `AllowRemoteAssets` setting selects the sanitizer's
@@ -504,6 +548,10 @@ pub fn build_document_with_outline(
     let rendered = renderer
         .render_cancellable(&source, &context, &cancelled)
         .map_err(OpenError::Render)?;
+    let details = facts.and_then(|facts| {
+        marknexia_markdown::stats::analyze_cancellable(&source, &cancelled)
+            .map(|stats| DocumentDetails::new(&job.path, facts.size_bytes, facts.modified, stats))
+    });
     drop(source);
     let outline = rendered
         .headings()
@@ -522,7 +570,11 @@ pub fn build_document_with_outline(
         &identity,
         job.allow_remote_assets,
     )
-    .map(|document| (document, outline))
+    .map(|document| BuiltDocument {
+        document,
+        outline,
+        details,
+    })
     .map_err(|error| OpenError::Display(format!("{error:?}")))
 }
 
@@ -774,6 +826,9 @@ pub struct RenderOutcome {
     pub result: Result<HostDocument, OpenError>,
     /// The document's headings; empty when the render failed.
     pub outline: Vec<OutlineEntry>,
+    /// The file's facts for the status bar and the details dialog; none
+    /// when the render failed or for a page the shell wrote itself.
+    pub details: Option<DocumentDetails>,
 }
 
 const _: () = {
@@ -874,10 +929,9 @@ impl RenderPool {
                         notify: &notify,
                         done: false,
                     };
-                    let result = catch_unwind(AssertUnwindSafe(|| {
-                        build_document_with_outline(&job, identity)
-                    }))
-                    .unwrap_or(Err(OpenError::Panicked));
+                    let result =
+                        catch_unwind(AssertUnwindSafe(|| build_document_full(&job, identity)))
+                            .unwrap_or(Err(OpenError::Panicked));
                     if job.cancelled.load(Ordering::Acquire) {
                         reply.done = true;
                     } else {
@@ -901,17 +955,18 @@ struct Reply<'a> {
 }
 
 impl Reply<'_> {
-    fn send(&mut self, result: Result<(HostDocument, Vec<OutlineEntry>), OpenError>) {
+    fn send(&mut self, result: Result<BuiltDocument, OpenError>) {
         self.done = true;
-        let (result, outline) = match result {
-            Ok((document, outline)) => (Ok(document), outline),
-            Err(error) => (Err(error), Vec::new()),
+        let (result, outline, details) = match result {
+            Ok(built) => (Ok(built.document), built.outline, built.details),
+            Err(error) => (Err(error), Vec::new(), None),
         };
         let outcome = RenderOutcome {
             tab_id: self.tab_id,
             ticket: self.ticket,
             result,
             outline,
+            details,
         };
         if self.results.send(outcome).is_ok() {
             (self.notify)();

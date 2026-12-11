@@ -39,6 +39,7 @@ fn only_shell_owned_chords_leave_the_document() {
 fn dotnet_command_accelerators_leave_the_document() {
     const VK_LEFT: u16 = 0x25;
     const VK_RIGHT: u16 = 0x27;
+    const VK_I: u16 = 0x49;
     const VK_O: u16 = 0x4F;
     const VK_R: u16 = 0x52;
     const VK_T: u16 = 0x54;
@@ -47,6 +48,7 @@ fn dotnet_command_accelerators_leave_the_document() {
         (VK_O, true, false, false),
         (VK_O, true, true, false),
         (VK_T, true, false, false),
+        (VK_I, true, false, false),
         (VK_R, true, false, false),
         (VK_F5, false, false, false),
         (VK_LEFT, false, false, true),
@@ -59,6 +61,8 @@ fn dotnet_command_accelerators_leave_the_document() {
     assert!(ShellAccelerator::from_key(VK_LEFT, false, false, false).is_none());
     assert!(ShellAccelerator::from_key(VK_R, true, true, false).is_none());
     assert!(ShellAccelerator::from_key(VK_F5, false, true, false).is_none());
+    assert!(ShellAccelerator::from_key(VK_I, true, true, false).is_none());
+    assert!(ShellAccelerator::from_key(VK_I, false, false, false).is_none());
     assert!(ShellAccelerator::from_key(VK_LEFT, true, false, true).is_none());
 }
 

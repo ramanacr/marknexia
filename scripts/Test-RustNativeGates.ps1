@@ -155,6 +155,15 @@ Invoke-Gate 'uia-native-keyboard' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_keyboard -- --ignored --test-threads=1 --nocapture
 } -Attempts 2
+# Document statistics: the status bar facts (and that the status text stays
+# out of the tab order), then File > Document details posted as the menu bar
+# would send it: the dialog's labelled read-only text holds every fact, Close
+# is a full-size target, and Escape closes it (the one key sent, only while
+# the launched shell owns the foreground).
+Invoke-Gate 'uia-native-details' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_details -- --ignored --test-threads=1 --nocapture
+} -Attempts 2
 Invoke-Gate 'shell-visible-contract' {
     pwsh -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-RustNativeShell.ps1') -ExePath $exe
 }

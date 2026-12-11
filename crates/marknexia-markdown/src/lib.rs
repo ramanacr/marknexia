@@ -17,3 +17,6 @@ pub use engine::{Anchor, Diagram, Heading, MarkdownEngine, MarkdownOptions, Pars
 
 mod pulldown_adapter;
 pub use pulldown_adapter::PulldownAdapter;
+
+pub mod front_matter;
+pub mod stats;
