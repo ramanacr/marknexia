@@ -6,5 +6,6 @@ pub mod bounded_read;
 pub mod path;
 pub mod repository;
 pub mod settings_store;
+pub mod shell_store;
 pub mod startup_probe;
 pub mod virtual_fs;

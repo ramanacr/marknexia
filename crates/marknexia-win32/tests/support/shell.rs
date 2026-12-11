@@ -123,6 +123,25 @@ impl ShellProcess {
         Self::launch_with_options(executable, args, settings, &unique_instance_key())
     }
 
+    /// Like [`Self::launch_with_settings`], with `shell_file` written to the
+    /// isolated Rust-only shell file (`rust-shell.json`, library folders and
+    /// interface zoom) before the shell starts.
+    pub fn launch_with_shell_file(
+        executable: &OsStr,
+        args: &[&OsStr],
+        settings: Option<&[u8]>,
+        shell_file: &[u8],
+    ) -> Self {
+        Self::launch_inner_with_shell_file(
+            executable,
+            args,
+            settings,
+            &unique_instance_key(),
+            None,
+            Some(shell_file),
+        )
+    }
+
     /// Launches a shell that owns, or hands off to, `instance_key`.
     pub fn launch_with_key(executable: &OsStr, args: &[&OsStr], instance_key: &str) -> Self {
         Self::launch_with_options(executable, args, None, instance_key)
@@ -162,6 +181,24 @@ impl ShellProcess {
         instance_key: &str,
         browser_folder: Option<&str>,
     ) -> Self {
+        Self::launch_inner_with_shell_file(
+            executable,
+            args,
+            settings,
+            instance_key,
+            browser_folder,
+            None,
+        )
+    }
+
+    fn launch_inner_with_shell_file(
+        executable: &OsStr,
+        args: &[&OsStr],
+        settings: Option<&[u8]>,
+        instance_key: &str,
+        browser_folder: Option<&str>,
+        shell_file: Option<&[u8]>,
+    ) -> Self {
         let profile =
             std::env::temp_dir().join(format!("marknexia-native-test-{}", unique_suffix()));
         let profile = std::path::absolute(&profile).expect("absolute profile path");
@@ -171,6 +208,10 @@ impl ShellProcess {
         let settings_path = profile.join("settings.json");
         if let Some(settings) = settings {
             std::fs::write(&settings_path, settings).expect("write test settings");
+        }
+        if let Some(shell_file) = shell_file {
+            std::fs::write(profile.join("rust-shell.json"), shell_file)
+                .expect("write test shell file");
         }
         let mut command = Command::new(executable);
         command
@@ -205,6 +246,11 @@ impl ShellProcess {
     /// The isolated settings file the shell reads and writes.
     pub fn settings_path(&self) -> PathBuf {
         self.profile.join("settings.json")
+    }
+
+    /// The isolated Rust-only shell file (library folders, interface zoom).
+    pub fn shell_file_path(&self) -> PathBuf {
+        self.profile.join("rust-shell.json")
     }
 
     /// The isolated SBOM path (`MARKNEXIA_SBOM_PATH`); absent until a test

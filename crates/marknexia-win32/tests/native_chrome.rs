@@ -130,9 +130,24 @@ struct Launched {
 }
 
 fn launch(args: &[&std::ffi::OsStr], settings: Option<&[u8]>) -> Launched {
+    launch_with_shell_file(args, settings, None)
+}
+
+/// Like [`launch`], with the Rust-only shell file (library folders and
+/// interface zoom) written first.
+fn launch_with_shell_file(
+    args: &[&std::ffi::OsStr],
+    settings: Option<&[u8]>,
+    shell_file: Option<&[u8]>,
+) -> Launched {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let executable = std::env::var_os("MARKNEXIA_SHELL_EXE").expect("MARKNEXIA_SHELL_EXE");
-    let shell = ShellProcess::launch_with_settings(&executable, args, settings);
+    let shell = match shell_file {
+        Some(shell_file) => {
+            ShellProcess::launch_with_shell_file(&executable, args, settings, shell_file)
+        }
+        None => ShellProcess::launch_with_settings(&executable, args, settings),
+    };
     let hwnd = wait_for("the launched shell HWND", || find_shell_window(shell.id()));
     let apartment = Apartment::enter();
     let automation: IUIAutomation =
@@ -1247,6 +1262,181 @@ fn the_help_menu_lists_troubleshooting_sbom_and_updates() {
             "{wanted} in {items:?}"
         );
     }
+}
+
+/// Opens the menu `menu_name` and returns the names of the menu items of
+/// the shell once `sentinel` is among them.
+fn open_menu_items(shell: &Launched, menu_name: &str, sentinel: &str) -> Vec<String> {
+    let menu = shell.until("the menu", || {
+        shell.find(
+            windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId,
+            menu_name,
+        )
+    });
+    assert!(
+        shell.activate(),
+        "the shell must own the foreground to open its menu"
+    );
+    let expand: IUIAutomationExpandCollapsePattern =
+        unsafe { menu.GetCurrentPattern(UIA_ExpandCollapsePatternId) }
+            .expect("ExpandCollapse pattern")
+            .cast()
+            .expect("ExpandCollapse interface");
+    unsafe { expand.Expand() }.expect("Expand the menu");
+    let root = unsafe { shell.automation.GetRootElement() }.expect("desktop root");
+    let mut attempts = 0_u32;
+    let items = shell.until("the menu items", || {
+        attempts += 1;
+        if attempts.is_multiple_of(20) {
+            let _ = unsafe { expand.Expand() };
+        }
+        let names: Vec<String> = shell
+            .find_all(
+                &root,
+                windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId,
+                false,
+            )
+            .iter()
+            .filter(|item| {
+                unsafe { item.CurrentProcessId() }.is_ok_and(|id| id as u32 == shell.shell.id())
+            })
+            .map(name)
+            .collect();
+        names.iter().any(|item| item == sentinel).then_some(names)
+    });
+    let _ = unsafe { expand.Collapse() };
+    items
+}
+
+// LIB-5: two library folders are separate top-level roots; a missing folder
+// shows as unavailable and never blocks start-up. LIB-8: the filter works
+// across the folders.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn library_folders_are_separate_roots_and_a_missing_one_is_unavailable() {
+    let first = TempFolder::new("library-a");
+    std::fs::write(first.0.join("README.md"), "# First\n").unwrap();
+    std::fs::create_dir(first.0.join("docs")).unwrap();
+    std::fs::write(first.0.join("docs").join("guide.md"), "# Guide\n").unwrap();
+    let second = TempFolder::new("library-b");
+    std::fs::write(second.0.join("plan.md"), "# Plan\n").unwrap();
+    let missing = second.0.join("not-there");
+    let shell_file = format!(
+        "{{\"version\":1,\"libraryRoots\":[{},{},{}]}}",
+        json_string(&first.0.to_string_lossy()),
+        json_string(&missing.to_string_lossy()),
+        json_string(&second.0.to_string_lossy()),
+    );
+    let shell = launch_with_shell_file(
+        &[],
+        Some(b"{\"SidebarMode\": 1}"),
+        Some(shell_file.as_bytes()),
+    );
+    let tree = shell.wait_id("2012", UIA_TreeControlTypeId, "Repository files");
+    let first_name = first.0.file_name().unwrap().to_string_lossy().into_owned();
+    let second_name = second.0.file_name().unwrap().to_string_lossy().into_owned();
+    let tops = shell.until("three library roots", || {
+        let names: Vec<String> = shell
+            .find_all(&tree, UIA_TreeItemControlTypeId, true)
+            .iter()
+            .map(name)
+            .collect();
+        (names.len() == 3
+            && !names
+                .iter()
+                .any(|item| item.ends_with("(scanning\u{2026})")))
+        .then_some(names)
+    });
+    assert_eq!(
+        tops,
+        [
+            first_name.clone(),
+            "not-there (unavailable)".to_owned(),
+            second_name
+        ]
+    );
+    // One filter query reaches the files of both available folders.
+    let filter = shell.wait_id("2050", UIA_EditControlTypeId, "Filter repository files");
+    set_value(&filter, ".md");
+    shell.until("matches in both folders", || {
+        let names = tree_item_names(&shell, &tree);
+        ["guide.md", "README.md", "plan.md"]
+            .iter()
+            .all(|wanted| names.iter().any(|item| item == wanted))
+            .then_some(())
+    });
+    // The folder's own name is not part of the matched path.
+    set_value(&filter, &first_name);
+    shell.until("no match on a folder name", || {
+        tree_item_names(&shell, &tree)
+            .iter()
+            .all(|item| item != "README.md")
+            .then_some(())
+    });
+}
+
+// LIB-4: a corrupt shell file is kept aside and the defaults load.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn a_corrupt_shell_file_is_kept_aside() {
+    let shell = launch_with_shell_file(&[], None, Some(b"{ not json"));
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    let aside = shell.until("the corrupt file to move aside", || {
+        let folder = shell
+            .shell
+            .shell_file_path()
+            .parent()
+            .map(std::path::Path::to_path_buf)?;
+        std::fs::read_dir(folder)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .find(|file| file.starts_with("rust-shell.json.corrupt-"))
+    });
+    assert!(aside.starts_with("rust-shell.json.corrupt-"));
+    assert!(!shell.shell.shell_file_path().exists());
+}
+
+// ZOOM-2, ZOOM-3 and ZOOM-6: a 150 percent zoom scales the chrome (a 44-DIP
+// target becomes 66 DIPs); Reset brings the 100 percent size back and stores
+// it.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn the_interface_zoom_scales_the_chrome() {
+    let shell = launch_with_shell_file(&[], None, Some(b"{\"version\":1,\"interfaceZoom\":150}"));
+    let toggle = shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    let expected = shell.minimum_pixels() * 1.5;
+    shell.until("the zoomed toggle button", || {
+        ((width_of(&toggle) - expected).abs() <= 3.0).then_some(())
+    });
+    shell.post_command(2142);
+    let minimum = shell.minimum_pixels();
+    shell.until("the reset toggle button", || {
+        ((width_of(&toggle) - minimum).abs() <= 3.0).then_some(())
+    });
+    shell.until("the stored zoom", || {
+        std::fs::read_to_string(shell.shell.shell_file_path())
+            .ok()
+            .filter(|text| text.contains("\"interfaceZoom\": 100"))
+            .map(|_| ())
+    });
+}
+
+// LIB-1 and ZOOM-4: the Library folders and Interface zoom submenus.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn the_file_and_view_menus_offer_the_library_and_the_interface_zoom() {
+    let shell = launch(&[], None);
+    let file = open_menu_items(&shell, "File", "Library folders");
+    assert!(
+        file.iter().any(|item| item == "Open repository"),
+        "{file:?}"
+    );
+    let view = open_menu_items(&shell, "View", "Interface zoom");
+    assert!(
+        view.iter().any(|item| item == "Render text diagrams"),
+        "{view:?}"
+    );
 }
 
 #[test]

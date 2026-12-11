@@ -356,7 +356,7 @@ impl Template {
         words.extend([0, 0]);
         push_text(&mut words, title);
         // DS_SETFONT: point size and typeface.
-        words.push(9);
+        words.push(crate::zoom::dialog_point_size());
         push_text(&mut words, "Segoe UI");
         Self { words, count: 0 }
     }
@@ -466,7 +466,7 @@ unsafe extern "system" fn dialog_proc(
                 && let Ok(control) = unsafe { GetDlgItem(Some(dialog), i32::from(ID_COMPONENTS)) }
             {
                 // SAFETY: plain query for this dialog.
-                let dpi = unsafe { GetDpiForWindow(dialog) }.max(96);
+                let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(dialog) }.max(96));
                 let height = crate::layout::Dip::INTERACTION_TARGET.to_pixels(dpi);
                 for entry in list {
                     let text: Vec<u16> = entry.encode_utf16().chain(std::iter::once(0)).collect();

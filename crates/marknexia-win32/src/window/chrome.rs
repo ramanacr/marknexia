@@ -15,8 +15,11 @@
 //!   and post `WM_CHROME_ACTION`; the action runs from the message loop, as
 //!   the Open dialog does (`WM_OPEN_DIALOG`).
 
+mod library;
 mod links;
 mod updater;
+
+pub(super) use library::append_library_items;
 
 pub(super) use links::{page_messages as link_page_messages, timing_step as link_timing_step};
 
@@ -41,6 +44,7 @@ use marknexia_files::{
     path::GatedPath,
     repository::{ScanError, ScanLimits, build_repository_tree, detect_repository_root},
     settings_store::SettingsStore,
+    shell_store::ShellStore,
 };
 use marknexia_webview::host::ShellAccelerator;
 use windows::Win32::{
@@ -75,9 +79,9 @@ use windows::{
                 GetWindowThreadProcessId, HMENU, HWND_TOP, IsChild, IsWindow, KillTimer,
                 MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED, MSG, PostMessageW, SW_HIDE, SW_SHOWNA,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetTimer, SetWindowPos,
-                SetWindowTextW, ShowWindow, WM_APP, WM_COMMAND, WM_CTLCOLOREDIT,
-                WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN, WM_MEASUREITEM,
-                WM_MENUCHAR, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN, WM_TIMER,
+                SetWindowTextW, ShowWindow, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT,
+                WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_INITMENUPOPUP, WM_KEYDOWN,
+                WM_MEASUREITEM, WM_MENUCHAR, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN, WM_TIMER,
             },
         },
     },
@@ -160,6 +164,18 @@ pub(super) const MENU_ABOUT: usize = 2132;
 pub(super) const MENU_TROUBLESHOOTING: usize = 2133;
 pub(super) const MENU_SBOM: usize = 2134;
 pub(super) const MENU_CHECK_UPDATES: usize = 2135;
+/// View > Interface zoom (Rust edition only): in, out, reset and one radio
+/// item per step (`marknexia_files::shell_store::ZOOM_STEPS`).
+pub(super) const MENU_ZOOM_IN: usize = 2140;
+pub(super) const MENU_ZOOM_OUT: usize = 2141;
+pub(super) const MENU_ZOOM_RESET: usize = 2142;
+pub(super) const MENU_ZOOM_STEP_FIRST: usize = 2150;
+/// File > Library folders (Rust edition only).
+pub(super) const MENU_LIBRARY_ADD: usize = 2170;
+pub(super) const MENU_LIBRARY_REMOVE: usize = 2171;
+pub(super) const MENU_LIBRARY_UP: usize = 2172;
+pub(super) const MENU_LIBRARY_DOWN: usize = 2173;
+pub(super) const MENU_LIBRARY_RETRY: usize = 2174;
 /// The row buttons (CHROME-3): "Copy heading anchor" for the selected
 /// outline row, "Reveal in File Explorer" for the selected tree row.
 pub(super) const ID_COPY_ANCHOR: usize = 2018;
@@ -329,6 +345,9 @@ enum ChromeAction {
     FilterChanged,
     /// A breadcrumb folder button: reveal its folder in the tree.
     RevealCrumb(usize),
+    /// The context menu of the tree: the screen point of a right click, or
+    /// `None` for the keyboard (Shift+F10, the menu key).
+    TreeMenu(Option<(i32, i32)>),
     Sync,
 }
 
@@ -354,6 +373,11 @@ enum WorkerResult {
         view: FilterView,
     },
     DetectedRoot(Option<PathBuf>),
+    /// One library folder scanned: its tree, or `None` when it is unavailable.
+    LibraryRoot {
+        id: u64,
+        tree: Option<TreeArena>,
+    },
     /// The visible recent files (gated, existing), for one listing request.
     Recent {
         generation: u64,
@@ -486,6 +510,12 @@ pub(super) struct ChromeState {
     worker_results: mpsc::Receiver<WorkerResult>,
     controls: Option<ChromeControls>,
     store: Option<SettingsStore>,
+    /// The Rust-only file next to the settings: library folders and zoom.
+    shell: Option<ShellStore>,
+    /// The library folders, in display order; empty: the single-repository
+    /// sidebar.
+    library: Vec<library::LibrarySlot>,
+    library_ids: u64,
     allow_remote_assets: bool,
     /// The "Render text diagrams" setting (TDG-8).
     render_text_diagrams: bool,
@@ -565,6 +595,9 @@ impl ChromeState {
             worker_results,
             controls: None,
             store: None,
+            shell: None,
+            library: Vec::new(),
+            library_ids: 0,
             allow_remote_assets: false,
             render_text_diagrams: true,
             reading: ReadingPreferences::default(),
@@ -743,7 +776,7 @@ impl ChromeState {
         self.locations
             .insert(tab_id, TabLocation::new(path.to_path_buf()));
         self.recent_pending.insert(tab_id);
-        if self.repository_root.is_none() && !self.detecting_root {
+        if self.repository_root.is_none() && !self.detecting_root && !self.library_active() {
             self.spawn_root_detection(path.to_string_lossy().into_owned());
         }
         self.post(ChromeAction::Sync);
@@ -853,6 +886,25 @@ impl ChromeState {
         if !started {
             self.diagnostic(REPOSITORY_LOAD_FAILED, DiagnosticSeverity::Warning);
         }
+    }
+
+    /// Makes `arena` the sidebar tree (the caller bumped `tree_generation`).
+    /// With a filter the new tree shows once it is filtered.
+    fn install_tree(&mut self, arena: TreeArena) {
+        self.tree = Arc::new(arena);
+        self.tree_populated.clear();
+        self.tree_populated.insert(0);
+        self.filter_view = None;
+        if self.filter_query.is_empty() {
+            self.tree_dirty = true;
+        } else {
+            // Until then the items in the control belong to the old tree:
+            // none matches the shown generation.
+            self.tree_shown = 0;
+            self.filter_generation = self.filter_generation.wrapping_add(1);
+            self.start_filter();
+        }
+        self.post(ChromeAction::Sync);
     }
 
     /// Lists the recent files that pass the document path gate and exist,
@@ -1011,8 +1063,15 @@ pub(super) fn install(
         None => (None, None),
     };
     let settings = settings_bridge::current(store.as_ref());
+    // The library and the interface zoom (Rust edition only): the zoom is
+    // known before the first fonts and layout.
+    let shell_notice = state
+        .borrow_mut()
+        .chrome
+        .open_shell_store(store.as_ref().map(SettingsStore::path));
     let (portable, shell, dpi) = {
-        let state = state.borrow();
+        let mut state = state.borrow_mut();
+        state.dpi = crate::zoom::chrome_dpi(state.window_dpi);
         (Rc::clone(&state.portable), state.controls, state.dpi)
     };
     {
@@ -1073,6 +1132,11 @@ pub(super) fn install(
                 .diagnostics
                 .show(notice.to_string(), DiagnosticSeverity::Warning);
         }
+        if let Some(notice) = shell_notice {
+            chrome
+                .diagnostics
+                .show(notice.to_string(), DiagnosticSeverity::Warning);
+        }
     }
     Ok(())
 }
@@ -1096,9 +1160,17 @@ pub(super) fn after_startup(hwnd: HWND, state: &Rc<RefCell<AppState>>, document_
     {
         let mut state = state.borrow_mut();
         let chrome = &mut state.chrome;
+        // The library replaces the single repository: its folders scan now.
+        chrome.start_library_scans();
         // With a startup document .NET resolves the root from that document
         // instead (see `note_render`).
-        if let (false, Some(root)) = (document_mode, chrome.saved_root.take()) {
+        let saved_root = if chrome.library_active() {
+            chrome.saved_root.take();
+            None
+        } else {
+            chrome.saved_root.take()
+        };
+        if let (false, Some(root)) = (document_mode, saved_root) {
             if GatedPath::new(&root.to_string_lossy()).is_ok() {
                 // The existence check can block on an offline share.
                 let started = chrome.link.spawn("marknexia-repository-restore", move || {
@@ -1139,6 +1211,20 @@ pub(super) fn handle_message(
             .is_some_and(|item| measure_theme(hwnd, item) || menu_theme::measure(hwnd, item))
             .then_some(LRESULT(1)),
         WM_MENUCHAR => menu_theme::menu_char(menu_handle(hwnd), wparam, lparam),
+        // File > Library folders: gray out what does not apply. Not
+        // consumed; the window procedure carries on.
+        WM_INITMENUPOPUP => {
+            library::update_menu(hwnd, HMENU(wparam.0 as *mut c_void));
+            None
+        }
+        // The tree's context menu (right click, Shift+F10, the menu key).
+        WM_CONTEXTMENU if tree_window(hwnd) == Some(HWND(wparam.0 as *mut c_void)) => {
+            let x = (lparam.0 & 0xffff) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+            let point = (lparam.0 != -1 && !(x == -1 && y == -1)).then_some((x, y));
+            queue_action(ChromeAction::TreeMenu(point));
+            Some(LRESULT(0))
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
             control_color(hwnd, message, HDC(wparam.0 as *mut c_void), lparam)
         }
@@ -1174,6 +1260,11 @@ pub(super) fn handle_message(
         }
         _ => None,
     }
+}
+
+/// The tree control, read from the window (no borrow kept).
+fn tree_window(hwnd: HWND) -> Option<HWND> {
+    filter_controls(hwnd).map(|(_, tree)| tree)
 }
 
 /// The text of a control of this thread.
@@ -1274,6 +1365,28 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
     if let Some(command) = route_chrome_key(key, ctrl, shift, alt) {
         run_command(hwnd, command);
         return true;
+    }
+    // The library folders: Delete removes the folder of the selected row,
+    // Alt+Up and Alt+Down move it. Only in the tree.
+    if !ctrl
+        && !shift
+        && tree_window(hwnd) == Some(msg.hwnd)
+        && state_of(hwnd).is_some_and(|state| {
+            state
+                .try_borrow()
+                .is_ok_and(|state| state.chrome.library_active())
+        })
+    {
+        let library = match (key, alt) {
+            (0x2E, false) => Some(ChromeCommand::RemoveLibraryFolder),
+            (0x26, true) => Some(ChromeCommand::MoveLibraryFolderUp),
+            (0x28, true) => Some(ChromeCommand::MoveLibraryFolderDown),
+            _ => None,
+        };
+        if let Some(command) = library {
+            run_command(hwnd, command);
+            return true;
+        }
     }
     if msg.message != WM_KEYDOWN || ctrl || alt {
         return false;
@@ -1727,6 +1840,22 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         }
         MENU_SBOM if clicked => ChromeAction::Command(ChromeCommand::ShowSbom),
         MENU_CHECK_UPDATES if clicked => ChromeAction::Command(ChromeCommand::CheckForUpdates),
+        MENU_ZOOM_IN if clicked => ChromeAction::Command(ChromeCommand::ZoomIn),
+        MENU_ZOOM_OUT if clicked => ChromeAction::Command(ChromeCommand::ZoomOut),
+        MENU_ZOOM_RESET if clicked => ChromeAction::Command(ChromeCommand::ZoomReset),
+        MENU_LIBRARY_ADD if clicked => ChromeAction::Command(ChromeCommand::AddLibraryFolder),
+        MENU_LIBRARY_REMOVE if clicked => ChromeAction::Command(ChromeCommand::RemoveLibraryFolder),
+        MENU_LIBRARY_UP if clicked => ChromeAction::Command(ChromeCommand::MoveLibraryFolderUp),
+        MENU_LIBRARY_DOWN if clicked => ChromeAction::Command(ChromeCommand::MoveLibraryFolderDown),
+        MENU_LIBRARY_RETRY if clicked => ChromeAction::Command(ChromeCommand::RetryLibraryFolders),
+        _ if clicked
+            && id >= MENU_ZOOM_STEP_FIRST
+            && id < MENU_ZOOM_STEP_FIRST + marknexia_files::shell_store::ZOOM_STEPS.len() =>
+        {
+            ChromeAction::Command(ChromeCommand::SetZoom(
+                marknexia_files::shell_store::ZOOM_STEPS[id - MENU_ZOOM_STEP_FIRST],
+            ))
+        }
         ID_COPY_ANCHOR if clicked => ChromeAction::CopyAnchor,
         ID_REVEAL if clicked => ChromeAction::Reveal,
         ID_FILTER if code == EN_CHANGE => ChromeAction::FilterChanged,
@@ -2121,6 +2250,7 @@ fn run_action(hwnd: HWND, action: ChromeAction) {
             let _ = unsafe { SetTimer(Some(hwnd), FILTER_TIMER, FILTER_DELAY_MS, None) };
         }
         ChromeAction::RevealCrumb(slot) => reveal_crumb(hwnd, slot),
+        ChromeAction::TreeMenu(point) => library::show_tree_menu(hwnd, point),
         ChromeAction::Sync => sync_ui(hwnd),
     }
 }
@@ -2132,15 +2262,14 @@ fn reveal_crumb(hwnd: HWND, slot: usize) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
-    let folder = state.try_borrow().ok().and_then(|state| {
-        state
-            .chrome
-            .breadcrumb
-            .as_ref()
-            .and_then(|path| path.crumbs.get(slot))
-            .map(|crumb| crumb.folder.clone())
+    let target = state.try_borrow().ok().and_then(|state| {
+        state.chrome.breadcrumb.as_ref().and_then(|path| {
+            path.crumbs
+                .get(slot)
+                .map(|crumb| (crumb.folder.clone(), path.root.clone()))
+        })
     });
-    let Some(folder) = folder else {
+    let Some((folder, crumb_root)) = target else {
         return;
     };
     // Any filter goes first: the folder may not match it.
@@ -2166,7 +2295,14 @@ fn reveal_crumb(hwnd: HWND, slot: usize) {
         (
             chrome.controls.map(|controls| controls.sidebar.tree),
             chrome.tree_shown,
-            chrome.tree.folder_chain(&folder),
+            if chrome.tree.is_library() {
+                // The first crumb of a library path is the library folder.
+                chrome
+                    .tree
+                    .library_folder_chain(Path::new(&crumb_root), &folder)
+            } else {
+                chrome.tree.folder_chain(&folder)
+            },
         )
     };
     let Some(tree) = tree else {
@@ -2248,7 +2384,7 @@ fn reveal_selected(hwnd: HWND) {
         let Some(path) = chrome.tree.node(index).map(|node| node.path.clone()) else {
             return;
         };
-        let Some(target) = shell_ops::RevealTarget::new(&path, chrome.repository_root.as_deref())
+        let Some(target) = shell_ops::RevealTarget::new(&path, chrome.link_root(&path).as_deref())
         else {
             chrome.diagnostic(
                 reveal_failed_notice("The path is not supported."),
@@ -2430,6 +2566,15 @@ fn run_command(hwnd: HWND, command: ChromeCommand) {
         ChromeCommand::ShowTroubleshooting => request_troubleshooting(hwnd),
         ChromeCommand::ShowSbom => request_sbom(hwnd),
         ChromeCommand::CheckForUpdates => updater::request_check(hwnd),
+        ChromeCommand::ZoomIn
+        | ChromeCommand::ZoomOut
+        | ChromeCommand::ZoomReset
+        | ChromeCommand::SetZoom(_)
+        | ChromeCommand::AddLibraryFolder
+        | ChromeCommand::RemoveLibraryFolder
+        | ChromeCommand::MoveLibraryFolderUp
+        | ChromeCommand::MoveLibraryFolderDown
+        | ChromeCommand::RetryLibraryFolders => library::run_command(hwnd, command),
     }
 }
 
@@ -2835,6 +2980,16 @@ fn finish_open_repository(hwnd: HWND, folder: &Path, exists: bool, readme: Optio
         );
         return;
     }
+    // With library folders, "Open repository" adds the folder to the
+    // library (LIB-6); the README still opens.
+    let library_mode = state.borrow().chrome.library_active();
+    if library_mode {
+        library::add_folder(hwnd, folder);
+        if let Some(readme) = readme {
+            finish_open(hwnd, readme, true);
+        }
+        return;
+    }
     let (selector, portable) = {
         let mut state = state.borrow_mut();
         let selector = state.controls.map(|c| c.sidebar);
@@ -2869,7 +3024,7 @@ fn finish_open_repository(hwnd: HWND, folder: &Path, exists: bool, readme: Optio
 }
 
 fn relayout(hwnd: HWND, state: &Rc<RefCell<AppState>>) {
-    let dpi = state.borrow().dpi;
+    let dpi = state.borrow().window_dpi;
     reflow(hwnd, dpi);
 }
 
@@ -3060,9 +3215,9 @@ pub(super) fn drag_sidebar(hwnd: HWND) {
     let Some(state) = state_of(hwnd).filter(|state| super::shell_free(state)) else {
         return;
     };
-    let (dragging, dpi) = {
+    let (dragging, dpi, window_dpi) = {
         let state = state.borrow();
-        (state.chrome.dragging, state.dpi)
+        (state.chrome.dragging, state.dpi, state.window_dpi)
     };
     if !dragging {
         return;
@@ -3084,7 +3239,7 @@ pub(super) fn drag_sidebar(hwnd: HWND) {
         changed
     };
     if changed {
-        reflow(hwnd, dpi);
+        reflow(hwnd, window_dpi);
     }
 }
 
@@ -3128,7 +3283,7 @@ pub(super) fn resize_sidebar_by_key(hwnd: HWND, step: SidebarResize) {
         let width = resize_sidebar(state.chrome.sidebar_width, step);
         state.chrome.sidebar_width = width;
         state.chrome.save(|settings| settings.sidebar_width = width);
-        state.dpi
+        state.window_dpi
     };
     reflow(hwnd, dpi);
 }
@@ -3185,7 +3340,9 @@ pub(super) fn apply_worker_results(hwnd: HWND) {
 
 fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
     match result {
-        WorkerResult::Tree { generation, result } if generation == chrome.tree_generation => {
+        WorkerResult::Tree { generation, result }
+            if generation == chrome.tree_generation && !chrome.library_active() =>
+        {
             chrome.tree_cancel = None;
             match result {
                 Ok(arena) => {
@@ -3194,20 +3351,7 @@ fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
                             .diagnostics
                             .show(REPOSITORY_INCOMPLETE_NOTICE, DiagnosticSeverity::Warning);
                     }
-                    chrome.tree = Arc::new(arena);
-                    chrome.tree_populated.clear();
-                    chrome.tree_populated.insert(0);
-                    chrome.filter_view = None;
-                    if chrome.filter_query.is_empty() {
-                        chrome.tree_dirty = true;
-                    } else {
-                        // The new tree shows once it is filtered. Until
-                        // then the items in the control belong to the
-                        // old tree: none matches the shown generation.
-                        chrome.tree_shown = 0;
-                        chrome.filter_generation = chrome.filter_generation.wrapping_add(1);
-                        chrome.start_filter();
-                    }
+                    chrome.install_tree(arena);
                 }
                 Err(ScanError::Cancelled) => {}
                 Err(_) => chrome
@@ -3229,12 +3373,15 @@ fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
             chrome.filter_view = Some(view);
             chrome.tree_dirty = true;
         }
+        WorkerResult::LibraryRoot { id, tree } => chrome.apply_library_root(id, tree),
         WorkerResult::DetectedRoot(root) => {
             chrome.detecting_root = false;
             chrome.root_cancel = None;
             // .NET: the first document with a repository sets the root
-            // when none is open, and saves it.
+            // when none is open, and saves it. The library replaces the
+            // single repository while it has folders.
             if chrome.repository_root.is_none()
+                && !chrome.library_active()
                 && let Some(root) = root
             {
                 let text = root.to_string_lossy().into_owned();
@@ -3248,7 +3395,7 @@ fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
         WorkerResult::RootChecked { root, exists } => {
             if !exists {
                 chrome.save(|settings| settings.repository_root = None);
-            } else if chrome.repository_root.is_none() {
+            } else if chrome.repository_root.is_none() && !chrome.library_active() {
                 chrome.repository_root = Some(root.clone());
                 chrome.start_tree(&root);
             }
@@ -3289,8 +3436,11 @@ type TreeSnapshot = (TreeNode, Vec<(usize, TreeNode)>);
 enum TreeFill {
     /// The unfiltered tree (`None`: no repository).
     Full(Option<TreeSnapshot>),
-    /// The tree reduced by the filter box, every folder filled.
-    Filtered(Vec<FilterEntry>),
+    /// The tree reduced by the filter box, every folder filled. The flag
+    /// is true for a library tree (entry 0 is the hidden container).
+    Filtered(Vec<FilterEntry>, bool),
+    /// The library folders, as top-level items.
+    Library(Vec<(usize, TreeNode)>),
 }
 
 /// Gives the chrome controls their accessible names. List boxes, tree
@@ -3462,7 +3612,17 @@ fn sync_ui(hwnd: HWND) {
             // Only the low 32 bits travel in item lParams.
             chrome.tree_shown = chrome.tree_generation as u32;
             if let Some(view) = &chrome.filter_view {
-                return TreeFill::Filtered(view.entries.clone());
+                return TreeFill::Filtered(view.entries.clone(), chrome.tree.is_library());
+            }
+            if chrome.tree.is_library() {
+                return TreeFill::Library(
+                    chrome
+                        .tree
+                        .library_roots()
+                        .iter()
+                        .filter_map(|index| chrome.tree.node(*index).map(|n| (*index, n.clone())))
+                        .collect(),
+                );
             }
             TreeFill::Full(chrome.tree.root().map(|root| {
                 let children = root
@@ -3473,23 +3633,34 @@ fn sync_ui(hwnd: HWND) {
                 (root.clone(), children)
             }))
         });
+        let tree_header = if chrome.tree.is_library() {
+            crate::chrome_model::library_header(chrome.tree.incomplete())
+        } else {
+            repository_header(chrome.tree.incomplete())
+        };
         let header = match (chrome.mode, &chrome.filter_view) {
-            (SidebarMode::Repository, Some(view)) => {
-                view.heading(repository_header(chrome.tree.incomplete()))
-            }
-            (SidebarMode::Repository, None) => {
-                repository_header(chrome.tree.incomplete()).to_owned()
-            }
+            (SidebarMode::Repository, Some(view)) => view.heading(tree_header),
+            (SidebarMode::Repository, None) => tree_header.to_owned(),
             (mode, _) => mode.header().to_owned(),
         };
         // The path row of the active document: inside the repository it
         // shows the folders, outside only the file name.
-        let root = chrome
-            .repository_root
-            .as_ref()
-            .map(|root| root.to_string_lossy().into_owned());
+        let library_mode = chrome.library_active();
         let breadcrumb = chrome.active_location(active).map(|location| {
-            crate::breadcrumb::breadcrumb(root.as_deref(), &location.path().to_string_lossy())
+            // The library folder (or the open repository) that holds the
+            // document; the first crumb names it in library mode.
+            let root = chrome
+                .link_root(location.path())
+                .map(|root| root.to_string_lossy().into_owned());
+            let label = root
+                .as_deref()
+                .filter(|_| library_mode)
+                .map(|root| crate::chrome_model::root_folder_name(Path::new(root)));
+            crate::breadcrumb::breadcrumb_labelled(
+                root.as_deref(),
+                &location.path().to_string_lossy(),
+                label.as_deref().unwrap_or(crate::breadcrumb::ROOT_LABEL),
+            )
         });
         let breadcrumb_update = (breadcrumb != chrome.breadcrumb).then(|| breadcrumb.clone());
         if let Some(changed) = &breadcrumb_update {
@@ -3561,9 +3732,19 @@ fn sync_ui(hwnd: HWND) {
                 )
             }),
         ),
-        Some(TreeFill::Filtered(entries)) => {
-            sidebar::fill_filtered_tree(controls.sidebar.tree, snapshot.tree_generation, &entries);
+        Some(TreeFill::Filtered(entries, library)) => {
+            sidebar::fill_filtered_tree(
+                controls.sidebar.tree,
+                snapshot.tree_generation,
+                &entries,
+                library,
+            );
         }
+        Some(TreeFill::Library(roots)) => sidebar::fill_library_tree(
+            controls.sidebar.tree,
+            snapshot.tree_generation,
+            roots.iter().map(|(index, node)| (*index, node)).collect(),
+        ),
         None => {}
     }
     // SAFETY: enable state, menu check and combo selection of this thread's
@@ -3587,6 +3768,19 @@ fn sync_ui(hwnd: HWND) {
                 MF_UNCHECKED
             };
             CheckMenuItem(menu, MENU_TEXT_DIAGRAMS as u32, (MF_BYCOMMAND | check).0);
+            let zoom = crate::zoom::percent();
+            for (position, step) in marknexia_files::shell_store::ZOOM_STEPS.iter().enumerate() {
+                let check = if *step == zoom {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+                CheckMenuItem(
+                    menu,
+                    (MENU_ZOOM_STEP_FIRST + position) as u32,
+                    (MF_BYCOMMAND | check).0,
+                );
+            }
         }
     }
     send(controls.toolbar.theme, CB_SETCURSEL, theme_index(theme), 0);

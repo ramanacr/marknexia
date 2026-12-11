@@ -35,6 +35,9 @@ pub struct Breadcrumb {
     pub crumbs: Vec<Crumb>,
     /// The document's file name.
     pub document: String,
+    /// The root the folders are below (the library folder, or the open
+    /// repository). Empty when `crumbs` is empty.
+    pub root: String,
 }
 
 /// The names of the folders and the file of `path` below `root`, or `None`
@@ -74,15 +77,24 @@ fn crumb(label: &str, folder: Vec<String>, what: &str) -> Crumb {
 /// The path row for `document` when `root` is the open repository.
 #[must_use]
 pub fn breadcrumb(root: Option<&str>, document: &str) -> Breadcrumb {
+    breadcrumb_labelled(root, document, ROOT_LABEL)
+}
+
+/// Like [`breadcrumb`], with `root_label` on the first segment. The library
+/// uses the library folder's name, so the row shows which folder holds the
+/// document.
+#[must_use]
+pub fn breadcrumb_labelled(root: Option<&str>, document: &str, root_label: &str) -> Breadcrumb {
     let file_name = split(document).last().unwrap_or(document).to_owned();
     let Some(parts) = root.and_then(|root| relative_components(root, document)) else {
         return Breadcrumb {
             crumbs: Vec::new(),
             document: file_name,
+            root: String::new(),
         };
     };
     let folders = &parts[..parts.len() - 1];
-    let mut crumbs = vec![crumb(ROOT_LABEL, Vec::new(), "reveal in tree")];
+    let mut crumbs = vec![crumb(root_label, Vec::new(), "reveal in tree")];
     let first_shown = folders.len().saturating_sub(MAX_FOLDERS);
     if first_shown > 0 {
         // The ellipsis reveals the nearest folder that has no button.
@@ -102,6 +114,7 @@ pub fn breadcrumb(root: Option<&str>, document: &str) -> Breadcrumb {
     Breadcrumb {
         crumbs,
         document: file_name,
+        root: root.unwrap_or_default().to_owned(),
     }
 }
 

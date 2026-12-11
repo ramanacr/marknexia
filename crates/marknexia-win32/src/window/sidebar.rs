@@ -10,10 +10,10 @@ use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, DT_BOTTOM, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-            DT_SINGLELINE, DT_TOP, DT_VCENTER, DrawFocusRect, EndPaint, HFONT, HGDIOBJ,
-            InvalidateRect, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode, SetTextColor,
-            TRANSPARENT,
+            BeginPaint, ClientToScreen, DT_BOTTOM, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+            DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, DrawFocusRect, EndPaint,
+            HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode,
+            SetTextColor, TRANSPARENT,
         },
         UI::{
             Controls::{
@@ -84,6 +84,7 @@ const TVM_GETNEXTITEM: u32 = 0x110A;
 const TVM_GETITEMW: u32 = 0x113E;
 const TVM_HITTEST: u32 = 0x1111;
 const TVM_SELECTITEM: u32 = 0x110B;
+const TVM_GETITEMRECT: u32 = 0x1104;
 const TVM_ENSUREVISIBLE: u32 = 0x1114;
 const TVE_EXPAND: usize = 0x2;
 const TVGN_ROOT: usize = 0x0;
@@ -509,14 +510,47 @@ pub(super) fn fill_tree(
     send(tree, TVM_EXPAND, TVE_EXPAND, root_item.0);
 }
 
+/// Clears the tree and inserts the library folders as separate top-level
+/// items, each expanded. The hidden container (arena node 0) has no item.
+/// Deeper folders are filled on expansion ([`insert_children`]).
+pub(super) fn fill_library_tree(tree: HWND, generation: u32, roots: Vec<(usize, &TreeNode)>) {
+    send(tree, WM_SETREDRAW, 0, 0);
+    send(tree, TVM_DELETEITEM, 0, TVI_ROOT.0);
+    let items: Vec<HTREEITEM> = roots
+        .into_iter()
+        .map(|(index, node)| insert_node(tree, TVI_ROOT, generation, index, node))
+        .collect();
+    for item in items.iter().filter(|item| item.0 != 0) {
+        send(tree, TVM_EXPAND, TVE_EXPAND, item.0);
+    }
+    if let Some(first) = items.first().filter(|item| item.0 != 0) {
+        send(tree, TVM_ENSUREVISIBLE, 0, first.0);
+    }
+    send(tree, WM_SETREDRAW, 1, 0);
+    // SAFETY: repaint request for a control of this thread.
+    let _ = unsafe { InvalidateRect(Some(tree), None, true) };
+}
+
 /// Replaces the tree with a filtered one: the entries, already in tree
 /// order, all inserted with their folders expanded. Redrawing stays off
 /// while the items go in, so a few thousand items cost one repaint.
-pub(super) fn fill_filtered_tree(tree: HWND, generation: u32, entries: &[FilterEntry]) {
+/// `hide_root` leaves out entry 0, the hidden container of a library tree:
+/// its children become top-level items.
+pub(super) fn fill_filtered_tree(
+    tree: HWND,
+    generation: u32,
+    entries: &[FilterEntry],
+    hide_root: bool,
+) {
     send(tree, WM_SETREDRAW, 0, 0);
     send(tree, TVM_DELETEITEM, 0, TVI_ROOT.0);
     let mut items: Vec<HTREEITEM> = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for (position, entry) in entries.iter().enumerate() {
+        if hide_root && position == 0 {
+            // Placeholder: children of the container sit at the top level.
+            items.push(TVI_ROOT);
+            continue;
+        }
         let parent = entry
             .parent
             .and_then(|position| items.get(position).copied())
@@ -530,13 +564,18 @@ pub(super) fn fill_filtered_tree(tree: HWND, generation: u32, entries: &[FilterE
             entry.has_children,
         ));
     }
-    for (entry, item) in entries.iter().zip(&items) {
-        if entry.has_children && item.0 != 0 {
+    for (position, (entry, item)) in entries.iter().zip(&items).enumerate() {
+        let hidden = hide_root && position == 0;
+        if entry.has_children && item.0 != 0 && !hidden {
             send(tree, TVM_EXPAND, TVE_EXPAND, item.0);
         }
     }
     // The view starts at the top.
-    if let Some(first) = items.first().filter(|item| item.0 != 0) {
+    if let Some(first) = items
+        .iter()
+        .skip(usize::from(hide_root))
+        .find(|item| item.0 != 0)
+    {
         send(tree, TVM_ENSUREVISIBLE, 0, first.0);
     }
     send(tree, WM_SETREDRAW, 1, 0);
@@ -544,14 +583,23 @@ pub(super) fn fill_filtered_tree(tree: HWND, generation: u32, entries: &[FilterE
     let _ = unsafe { InvalidateRect(Some(tree), None, true) };
 }
 
-/// Expands the folders along `chain` (arena indices from the root down) and
-/// selects the last one, so it shows in the tree. Folders fill on expansion
-/// through the control's own notification. `false` when an item of the chain
-/// is not in the control.
+/// Expands the folders along `chain` (arena indices from a top-level item
+/// down) and selects the last one, so it shows in the tree. Folders fill on
+/// expansion through the control's own notification. `false` when an item
+/// of the chain is not in the control. A library tree has several top-level
+/// items; the first of the chain is looked for among them.
 pub(super) fn reveal_chain(tree: HWND, generation: u32, chain: &[usize]) -> bool {
     let mut item = HTREEITEM(send(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0).0);
     if item.0 == 0 {
         return false;
+    }
+    if let Some(first) = chain.first() {
+        while item.0 != 0 && tree_item_index(tree, item) != Some((generation, *first)) {
+            item = HTREEITEM(send(tree, TVM_GETNEXTITEM, TVGN_NEXT, item.0).0);
+        }
+        if item.0 == 0 {
+            return false;
+        }
     }
     for (position, index) in chain.iter().enumerate() {
         if position > 0 {
@@ -666,6 +714,55 @@ pub(super) fn tree_item_index(tree: HWND, item: HTREEITEM) -> Option<(u32, usize
     )
     .0 != 0;
     found.then(|| decode_tree_item(query.lParam))
+}
+
+/// Selects the item at the screen point `x`, `y` (a right click) and
+/// returns it. `None` when the point is not on an item.
+pub(super) fn select_item_at_screen_point(tree: HWND, x: i32, y: i32) -> Option<HTREEITEM> {
+    #[repr(C)]
+    struct HitTest {
+        point: POINT,
+        flags: u32,
+        item: isize,
+    }
+    let mut point = POINT { x, y };
+    // SAFETY: plain point conversion for a window on this thread.
+    if !unsafe { ScreenToClient(tree, &mut point) }.as_bool() {
+        return None;
+    }
+    let mut hit = HitTest {
+        point,
+        flags: 0,
+        item: 0,
+    };
+    send(tree, TVM_HITTEST, 0, std::ptr::from_mut(&mut hit) as isize);
+    if hit.item == 0 || hit.flags & TVHT_ONITEM == 0 {
+        return None;
+    }
+    send(tree, TVM_SELECTITEM, TVGN_CARET, hit.item);
+    Some(HTREEITEM(hit.item))
+}
+
+/// Where the context menu of the keyboard opens: the lower left corner of the
+/// selected item's label, in screen coordinates.
+pub(super) fn selected_item_screen_point(tree: HWND) -> Option<(i32, i32)> {
+    let item = tree_selection(tree);
+    if item.0 == 0 {
+        return None;
+    }
+    // TVM_GETITEMRECT takes the item handle in the first bytes of the RECT.
+    let mut buffer = [0_isize; 2];
+    buffer[0] = item.0;
+    if send(tree, TVM_GETITEMRECT, 1, buffer.as_mut_ptr() as isize).0 == 0 {
+        return None;
+    }
+    let left = buffer[0] as i32;
+    let bottom = (buffer[1] >> 32) as i32;
+    let mut point = POINT { x: left, y: bottom };
+    // SAFETY: plain point conversion for a window on this thread.
+    unsafe { ClientToScreen(tree, &mut point) }
+        .as_bool()
+        .then_some((point.x, point.y))
 }
 
 pub(super) fn tree_selection(tree: HWND) -> HTREEITEM {
