@@ -75,9 +75,19 @@ impl DetailsState {
     }
 
     /// Replaces the facts of `tab` (a new document: no scroll report yet) or
-    /// removes them, and forgets tabs that are no longer open.
-    fn replace(&mut self, tab: u64, details: Option<DocumentDetails>, open: &BTreeSet<u64>) {
-        self.tabs.retain(|id, _| open.contains(id));
+    /// removes them, and forgets tabs that are no longer open. `open` is
+    /// `None` when the set of open tabs is not known: no tab is forgotten
+    /// then, because dropping the facts of a tab that is still open would be
+    /// worse than keeping those of a closed one until the next render.
+    fn replace(
+        &mut self,
+        tab: u64,
+        details: Option<DocumentDetails>,
+        open: Option<&BTreeSet<u64>>,
+    ) {
+        if let Some(open) = open {
+            self.tabs.retain(|id, _| open.contains(id));
+        }
         match details {
             Some(details) => {
                 let (modified_date, modified_date_time) =
@@ -119,19 +129,17 @@ impl DetailsState {
 /// `apply_render_outcome`: the render result of `tab`. `details` is `None`
 /// for a failed render or a page the shell wrote itself.
 pub(super) fn store(state: &Rc<RefCell<AppState>>, tab: u64, details: Option<DocumentDetails>) {
-    let open: BTreeSet<u64> = state
-        .try_borrow()
-        .ok()
-        .and_then(|state| {
-            state
-                .portable
-                .try_borrow()
-                .ok()
-                .map(|app| app.tabs().tabs().iter().map(|tab| tab.id().get()).collect())
-        })
-        .unwrap_or_else(|| BTreeSet::from([tab]));
+    // `None` when a borrow fails: the open tabs are then unknown and the
+    // other tabs' facts are kept.
+    let open: Option<BTreeSet<u64>> = state.try_borrow().ok().and_then(|state| {
+        state
+            .portable
+            .try_borrow()
+            .ok()
+            .map(|app| app.tabs().tabs().iter().map(|tab| tab.id().get()).collect())
+    });
     if let Ok(mut state) = state.try_borrow_mut() {
-        state.details.replace(tab, details, &open);
+        state.details.replace(tab, details, open.as_ref());
     }
 }
 
@@ -255,4 +263,55 @@ fn format_time(time: &SYSTEMTIME) -> Option<String> {
 fn text_of(buffer: &[u16], written: i32) -> Option<String> {
     let length = usize::try_from(written).ok()?.checked_sub(1)?;
     String::from_utf16(buffer.get(..length)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use marknexia_markdown::stats::analyze;
+
+    use super::*;
+
+    fn details(name: &str) -> DocumentDetails {
+        DocumentDetails::new(
+            Path::new(&format!(r"C:\notes\{name}")),
+            10,
+            None,
+            analyze("some words here\n"),
+        )
+    }
+
+    fn tabs(state: &DetailsState) -> Vec<u64> {
+        state.tabs.keys().copied().collect()
+    }
+
+    #[test]
+    fn a_known_open_set_forgets_closed_tabs() {
+        let mut state = DetailsState::default();
+        let all = BTreeSet::from([1, 2, 3]);
+        for tab in [1, 2, 3] {
+            state.replace(tab, Some(details("a.md")), Some(&all));
+        }
+        // Tab 2 closed; tab 3 renders again.
+        let open = BTreeSet::from([1, 3]);
+        state.replace(3, Some(details("b.md")), Some(&open));
+        assert_eq!(tabs(&state), [1, 3]);
+    }
+
+    #[test]
+    fn an_unknown_open_set_keeps_the_other_tabs() {
+        let mut state = DetailsState::default();
+        let all = BTreeSet::from([1, 2, 3]);
+        for tab in [1, 2, 3] {
+            state.replace(tab, Some(details("a.md")), Some(&all));
+        }
+        // A failed borrow: nothing is forgotten, the tab is still updated.
+        state.replace(2, Some(details("b.md")), None);
+        assert_eq!(tabs(&state), [1, 2, 3]);
+        assert_eq!(state.tabs[&2].details.file_name, "b.md");
+        // A failed render removes only its own tab.
+        state.replace(1, None, None);
+        assert_eq!(tabs(&state), [2, 3]);
+    }
 }

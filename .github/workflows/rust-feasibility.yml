@@ -351,6 +351,16 @@ jobs:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      # Start first, before any build or gate step, so the runner image's Windows Terminal
+      # (wsl.exe) cannot take the foreground during the key-sending UI gates (CI runs
+      # 47640757985, 47816472234, 48072773494). The hidden watcher ends with the job.
+      - name: Start the WSL watcher
+        if: runner.os == 'Windows'
+        run: |
+          $watcher = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-File', (Resolve-Path scripts/ci/Watch-RunnerWsl.ps1).Path,
+            '-LogPath', (Join-Path $env:RUNNER_TEMP 'wsl-watch.log'))
+          "WSL watcher started: pid $($watcher.Id)"
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
@@ -387,12 +397,6 @@ jobs:
             "stopping $($process.Id) $($process.ProcessName) '$($process.MainWindowTitle)'"
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
           }
-          # The image starts it again later in the job (CI runs 47640757985, 47816472234,
-          # 48072773494), so a hidden watcher keeps stopping it until the job ends.
-          $watcher = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList @(
-            '-NoProfile', '-NonInteractive', '-File', (Resolve-Path scripts/ci/Watch-RunnerWsl.ps1).Path,
-            '-LogPath', (Join-Path $env:RUNNER_TEMP 'wsl-watch.log'))
-          "WSL watcher started: pid $($watcher.Id)"
       - name: Native gates
         run: pwsh -NoProfile -NonInteractive -File scripts/Test-RustNativeGates.ps1 -Target ${{ matrix.target }} -OutputPath "$env:RUNNER_TEMP/native-evidence/native-gates.json"
       - name: Desktop performance (empty shell, 30 cold + 30 warm)
@@ -427,6 +431,11 @@ jobs:
             Write-Host "::warning::Desktop performance collector hung (watchdog); retrying once in a fresh process."
           }
           pwsh -NoProfile -NonInteractive -File scripts/Measure-RustDesktopPerf.ps1 -Scenario tests/perf/scenarios/empty-shell.json -SamplesPath "$evidence/empty-shell-samples.json" -ArtifactMeasurementPath "$evidence/artifacts.json" -OutputPath "$evidence/empty-shell-desktop.json"
+      - name: WSL watcher log
+        if: always() && runner.os == 'Windows'
+        run: |
+          $wslLog = Join-Path $env:RUNNER_TEMP 'wsl-watch.log'
+          if (Test-Path -LiteralPath $wslLog) { Get-Content -LiteralPath $wslLog | Write-Host } else { 'no WSL watcher log' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -105,6 +105,9 @@ enum Work {
     Reflow(u32),
     RenderResults,
     Theme,
+    /// A reading-style refresh (RP-8) that arrived while the state was
+    /// busy or the WebView session was checked out.
+    Reading,
     OpenDialog,
     ChromeActions,
     ChromeWorker,
@@ -125,6 +128,7 @@ impl Queued for Work {
             | Self::Reflow(_)
             | Self::RenderResults
             | Self::Theme
+            | Self::Reading
             | Self::OpenDialog
             | Self::ChromeActions
             | Self::ChromeWorker
@@ -300,6 +304,13 @@ pub(super) fn defer_theme() {
     defer(Work::Theme);
 }
 
+/// `chrome.rs`: a reading-style refresh (a Windows "Animation effects"
+/// change, RP-6) received while an outer frame held the state or the
+/// WebView session.
+pub(super) fn defer_reading() {
+    defer(Work::Reading);
+}
+
 /// Queues `work` and wakes the loop once per batch: one `WM_INPUT_WAKE`
 /// while none is outstanding. Dropped input is logged.
 fn defer(work: Work) {
@@ -402,6 +413,7 @@ pub(super) fn run_deferred(hwnd: HWND) {
                 // SAFETY: plain DPI query on this thread's window.
                 reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
             }
+            Work::Reading => super::chrome::refresh_reading(hwnd),
             Work::OpenDialog => open_from_dialog(hwnd),
             Work::ChromeActions => super::chrome::run_actions(hwnd),
             Work::ChromeWorker => super::chrome::apply_worker_results(hwnd),
@@ -1857,5 +1869,30 @@ fn on_activation_resolved(hwnd: HWND) {
             Ok(()) => super::chrome::open_or_select(hwnd, PathBuf::from(path)),
             Err(_) => show_notice(&state, dragdrop::REFUSED),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Deferred, Pushed, Queued, Work};
+    use crate::reentry::Admission;
+
+    #[test]
+    fn a_deferred_reading_refresh_is_kept_once_and_never_dropped() {
+        assert_eq!(Work::Reading.admission(), Admission::Coalesce);
+        assert!(Work::Reading.same(&Work::Reading));
+        assert!(!Work::Reading.same(&Work::Theme));
+
+        // A full queue of other input still takes the refresh, and repeated
+        // "Animation effects" broadcasts queue it only once.
+        let queue = Deferred::new(1);
+        assert_eq!(queue.push(Work::Repaint), Pushed::Queued);
+        assert_eq!(queue.push(Work::Reading), Pushed::Queued);
+        assert_eq!(queue.push(Work::Reading), Pushed::Coalesced);
+        assert_eq!(queue.push(Work::Theme), Pushed::Queued);
+        assert_eq!(
+            queue.take(),
+            vec![Work::Repaint, Work::Reading, Work::Theme]
+        );
     }
 }
