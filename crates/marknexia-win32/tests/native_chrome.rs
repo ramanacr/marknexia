@@ -30,13 +30,14 @@ use windows::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement,
                 IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
-                IUIAutomationSelectionItemPattern, TreeScope_Children, TreeScope_Descendants,
-                UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
-                UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-                UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-                UIA_MenuBarControlTypeId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
-                UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TreeControlTypeId,
-                UIA_TreeItemControlTypeId,
+                IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Children,
+                TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
+                UIA_CONTROLTYPE_ID, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+                UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+                UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId,
+                UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TabControlTypeId,
+                UIA_TabItemControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
+                UIA_ValuePatternId,
             },
             HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
@@ -494,6 +495,158 @@ fn the_saved_repository_is_restored_as_a_lazily_filled_tree() {
         .map(|item| name(&item))
         .collect();
     assert_eq!(selected, ["Repository"]);
+}
+
+/// Sets the text of an edit control through the UIA Value pattern (what a
+/// screen reader or a switch device does).
+fn set_value(element: &IUIAutomationElement, text: &str) {
+    let pattern: IUIAutomationValuePattern =
+        unsafe { element.GetCurrentPattern(UIA_ValuePatternId) }
+            .expect("Value pattern")
+            .cast()
+            .expect("Value interface");
+    unsafe { pattern.SetValue(&BSTR::from(text)) }.expect("SetValue");
+}
+
+fn value_of(element: &IUIAutomationElement) -> String {
+    let Ok(pattern) = (unsafe { element.GetCurrentPattern(UIA_ValuePatternId) }) else {
+        return String::new();
+    };
+    pattern
+        .cast::<IUIAutomationValuePattern>()
+        .ok()
+        .and_then(|pattern| unsafe { pattern.CurrentValue() }.ok())
+        .map(|value| value.to_string())
+        .unwrap_or_default()
+}
+
+fn is_selected(element: &IUIAutomationElement) -> bool {
+    unsafe { element.GetCurrentPattern(UIA_SelectionItemPatternId) }
+        .ok()
+        .and_then(|pattern| pattern.cast::<IUIAutomationSelectionItemPattern>().ok())
+        .is_some_and(|pattern| {
+            unsafe { pattern.CurrentIsSelected() }.is_ok_and(|selected| selected.as_bool())
+        })
+}
+
+/// The names of every tree item under `tree`, nested items included.
+fn tree_item_names(shell: &Launched, tree: &IUIAutomationElement) -> Vec<String> {
+    shell
+        .find_all(tree, UIA_TreeItemControlTypeId, false)
+        .iter()
+        .map(name)
+        .collect()
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn the_filter_box_reduces_the_tree_and_the_breadcrumb_reveals_folders() {
+    let repository = TempFolder::new("filter");
+    let root_path = &repository.0;
+    // The `.git` marker makes the folder the repository of the document.
+    std::fs::create_dir(root_path.join(".git")).unwrap();
+    std::fs::write(root_path.join("README.md"), "# Readme\n").unwrap();
+    std::fs::create_dir_all(root_path.join("docs").join("api")).unwrap();
+    std::fs::write(root_path.join("docs").join("guide.md"), "# Guide\n").unwrap();
+    std::fs::write(
+        root_path.join("docs").join("api").join("Reference.md"),
+        "# Reference\n",
+    )
+    .unwrap();
+    std::fs::create_dir(root_path.join("other")).unwrap();
+    std::fs::write(root_path.join("other").join("notes.md"), "# Notes\n").unwrap();
+    let guide = root_path.join("docs").join("guide.md");
+    let shell = launch(&[guide.as_os_str()], Some(b"{\"SidebarMode\": 1}"));
+
+    // The breadcrumb: Repository > docs > guide.md. The root button appears
+    // once the repository is found.
+    let root_crumb = shell.wait_id(
+        "2060",
+        UIA_ButtonControlTypeId,
+        "Repository (reveal in tree)",
+    );
+    assert!(is_onscreen(&root_crumb));
+    shell.wait_id("2061", UIA_ButtonControlTypeId, "docs (reveal in tree)");
+    assert!(
+        shell
+            .find_id("2062")
+            .is_none_or(|crumb| !is_onscreen(&crumb)),
+        "a document directly in docs has two folder buttons"
+    );
+    let document = shell.until("the breadcrumb's document name", || {
+        shell
+            .find_id("2067")
+            .filter(|label| name(label) == "guide.md" && is_onscreen(label))
+    });
+    assert!(is_onscreen(&document));
+
+    // The filter box has a name and a Value.
+    let tree = shell.wait_id("2012", UIA_TreeControlTypeId, "Repository files");
+    let filter = shell.wait_id("2050", UIA_EditControlTypeId, "Filter repository files");
+    shell.until("the unfiltered tree", || {
+        let names = tree_item_names(&shell, &tree);
+        ["other", "README.md"]
+            .iter()
+            .all(|wanted| names.iter().any(|item| item == wanted))
+            .then_some(())
+    });
+
+    // A name match keeps the file and its parent folders, and hides the rest.
+    set_value(&filter, "REFERENCE");
+    shell.until("the filtered tree", || {
+        let names = tree_item_names(&shell, &tree);
+        let has = |wanted: &str| names.iter().any(|item| item == wanted);
+        (has("docs") && has("api") && has("Reference.md") && !has("other") && !has("README.md"))
+            .then_some(names)
+    });
+    let names = tree_item_names(&shell, &tree);
+    assert!(
+        !names
+            .iter()
+            .any(|item| item == "guide.md" || item == "notes.md"),
+        "files that do not match are hidden: {names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|item| item == root_path.file_name().unwrap().to_str().unwrap()),
+        "the repository root stays: {names:?}"
+    );
+
+    // A path match: text in a folder name matches the files below it.
+    set_value(&filter, "other/");
+    shell.until("the path filter", || {
+        let names = tree_item_names(&shell, &tree);
+        let has = |wanted: &str| names.iter().any(|item| item == wanted);
+        (has("other") && has("notes.md") && !has("docs")).then_some(())
+    });
+
+    // An empty box shows the full tree again.
+    set_value(&filter, "");
+    shell.until("the full tree", || {
+        let names = tree_item_names(&shell, &tree);
+        let has = |wanted: &str| names.iter().any(|item| item == wanted);
+        (has("docs") && has("other") && has("README.md")).then_some(())
+    });
+
+    // A folder button of the breadcrumb clears a filter that hides the
+    // folder, then selects the folder in the tree.
+    set_value(&filter, "notes");
+    shell.until("the filter to hide docs", || {
+        let names = tree_item_names(&shell, &tree);
+        (!names.iter().any(|item| item == "docs")).then_some(())
+    });
+    invoke(&shell.wait_id("2061", UIA_ButtonControlTypeId, "docs (reveal in tree)"));
+    shell.until("the filter to clear", || {
+        value_of(&filter).is_empty().then_some(())
+    });
+    let docs = shell.until("docs selected in the tree", || {
+        shell
+            .find_all(&tree, UIA_TreeItemControlTypeId, false)
+            .into_iter()
+            .find(|item| name(item) == "docs" && is_selected(item))
+    });
+    assert!(is_onscreen(&docs));
 }
 
 #[test]

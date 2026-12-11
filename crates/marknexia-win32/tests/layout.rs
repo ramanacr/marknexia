@@ -14,6 +14,7 @@ fn assert_rectangles_stay_in_client_and_do_not_overlap(
         layout.sidebar,
         layout.webview,
         layout.find_bar,
+        layout.breadcrumb,
         layout.status_bar,
     ];
 
@@ -80,6 +81,56 @@ fn the_find_bar_opens_at_the_top_of_the_document_column_at_every_scale() {
         assert_eq!(layout.sidebar.bottom(), layout.status_bar.y, "dpi={dpi}");
         assert_rectangles_stay_in_client_and_do_not_overlap(layout, 1600, 1200);
     }
+}
+
+/// The breadcrumb row sits under the find bar and above the diagnostics bar
+/// and the document, and is 32 DIPs high at every scale. It is absent
+/// unless the active tab has a document.
+#[test]
+fn the_breadcrumb_row_sits_between_the_find_bar_and_the_diagnostics_bar() {
+    for (dpi, expected_pixels) in [(96, 32), (144, 48), (192, 64)] {
+        let layout = ShellLayout::compute(
+            ShellLayoutRequest::new(1600, 1200, dpi)
+                .with_sidebar_visible(true)
+                .with_find_bar_visible(true)
+                .with_breadcrumb_visible(true)
+                .with_diagnostics_visible(true),
+        );
+        assert_eq!(layout.breadcrumb.height, expected_pixels, "dpi={dpi}");
+        assert_eq!(layout.breadcrumb.y, layout.find_bar.bottom(), "dpi={dpi}");
+        assert_eq!(layout.breadcrumb.x, layout.sidebar.right(), "dpi={dpi}");
+        assert_eq!(layout.breadcrumb.right(), 1600, "dpi={dpi}");
+        assert_eq!(
+            layout.diagnostics.y,
+            layout.breadcrumb.bottom(),
+            "dpi={dpi}"
+        );
+        assert_eq!(layout.webview.y, layout.diagnostics.bottom(), "dpi={dpi}");
+        assert_rectangles_stay_in_client_and_do_not_overlap(layout, 1600, 1200);
+    }
+
+    // Without the row the document column is as before.
+    let without =
+        ShellLayout::compute(ShellLayoutRequest::new(1600, 1200, 96).with_sidebar_visible(true));
+    assert_eq!(without.breadcrumb.height, 0);
+    let with = ShellLayout::compute(
+        ShellLayoutRequest::new(1600, 1200, 96)
+            .with_sidebar_visible(true)
+            .with_breadcrumb_visible(true),
+    );
+    assert_eq!(with.webview.y, without.webview.y + 32);
+    assert_eq!(with.webview.bottom(), without.webview.bottom());
+}
+
+#[test]
+fn the_breadcrumb_row_gives_way_in_a_tiny_client() {
+    let tiny = ShellLayout::compute(
+        ShellLayoutRequest::new(500, 100, 96)
+            .with_sidebar_visible(true)
+            .with_breadcrumb_visible(true),
+    );
+    assert_rectangles_stay_in_client_and_do_not_overlap(tiny, 500, 100);
+    assert!(tiny.webview.bottom() <= 100);
 }
 
 #[test]
