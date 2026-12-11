@@ -36,8 +36,9 @@ use windows::{
             },
             WindowsAndMessaging::{
                 BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-                GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE,
-                SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, WM_CLOSE,
+                GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+                PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+                SwitchToThisWindow, WM_CLOSE,
             },
         },
     },
@@ -521,6 +522,12 @@ fn process_image(process_id: u32) -> String {
 
 /// The foreground window's class, title and owning process, for failure
 /// messages when activation is refused.
+fn foreground_owner_of(hwnd: HWND) -> u32 {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+    process
+}
+
 pub fn foreground_description() -> String {
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.is_invalid() {
@@ -559,6 +566,18 @@ pub fn on_github_actions() -> bool {
 /// No system setting (such as `SPI_SETFOREGROUNDLOCKTIMEOUT`) is changed.
 pub fn activate_attempt(hwnd: HWND, attempt: u32) {
     if on_github_actions() {
+        // Evidence for a lost foreground: is the shell window alive, shown
+        // and responsive while another window holds the foreground?
+        if attempt < 3 && foreground_owner_of(hwnd) != foreground_owner() {
+            eprintln!(
+                "shell window not foreground (attempt {attempt}): exists {}, visible {},                  minimized {}, hung {}; foreground is {}",
+                unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+                unsafe { IsWindowVisible(hwnd) }.as_bool(),
+                unsafe { IsIconic(hwnd) }.as_bool(),
+                unsafe { IsHungAppWindow(hwnd) }.as_bool(),
+                foreground_description()
+            );
+        }
         close_runner_sign_in_prompt();
         send_chord(&[VK_MENU]);
     }
