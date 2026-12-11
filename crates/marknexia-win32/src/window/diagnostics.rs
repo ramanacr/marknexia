@@ -149,7 +149,7 @@ fn severity_glyph(severity: DiagnosticSeverity) -> char {
 /// The bar's background: the message static's (the dark control color,
 /// otherwise the system button face, which is also the high-contrast pair).
 pub(super) fn background(theme: EffectiveTheme, colors: Palette) -> ColorSpec {
-    if theme == EffectiveTheme::Dark {
+    if theme.paints_controls() {
         colors.surface
     } else {
         ColorSpec::System(SystemColorRole::ButtonFace)

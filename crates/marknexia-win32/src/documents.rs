@@ -16,6 +16,7 @@ use std::{
 };
 
 use marknexia_core::contracts::AppTheme;
+use marknexia_core::reading::ReadingPreferences;
 use marknexia_files::{
     bounded_read::{BoundedReadError, BoundedReader},
     path::GatedPath,
@@ -541,6 +542,8 @@ pub fn build_document_full(
     context.allow_remote_assets = job.allow_remote_assets;
     // Rust edition only: the "Render text diagrams" setting (TDG-8).
     context.enable_text_diagrams = job.render_text_diagrams;
+    // Rust edition only: the reading preferences (RP-2 to RP-6).
+    context.reading = job.reading;
     // Closing the tab or starting a newer render for it sets the job's flag;
     // the render then stops at its next poll (between stages, inside the
     // sanitizer and inside highlighting) instead of finishing for nothing.
@@ -653,6 +656,7 @@ pub fn build_shell_page(
         theme,
         allow_remote_assets: false,
         render_text_diagrams: false,
+        reading: ReadingPreferences::default(),
         builtin: Some(markdown.to_owned()),
         cancelled: Arc::new(AtomicBool::new(false)),
     };
@@ -813,6 +817,9 @@ pub struct RenderJob {
     /// `RenderContext::enable_text_diagrams` (the persisted
     /// `RenderTextDiagrams` setting, Rust edition only).
     pub render_text_diagrams: bool,
+    /// `RenderContext::reading`: the stored reading preferences, with
+    /// reduced motion forced on when Windows animations are off (RP-6).
+    pub reading: ReadingPreferences,
     /// Shell-generated Markdown (the start page) rendered instead of the
     /// file at `path`, through the same renderer, template and theme.
     pub builtin: Option<String>,

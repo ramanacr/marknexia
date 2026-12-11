@@ -203,6 +203,7 @@ fn job_for(path: PathBuf, builtin: Option<String>) -> RenderJob {
         theme: AppTheme::System,
         allow_remote_assets: false,
         render_text_diagrams: false,
+        reading: marknexia_core::reading::ReadingPreferences::default(),
         builtin,
         cancelled: Arc::new(AtomicBool::new(false)),
     }

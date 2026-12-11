@@ -5,6 +5,7 @@
 //! revision, plus entity-encoded context values.
 
 use marknexia_core::contracts::AppTheme;
+use marknexia_core::reading::ReadingPreferences;
 
 use crate::text::{escape_data_string, html_encode};
 
@@ -134,6 +135,9 @@ pub(crate) struct PageHead {
     mermaid_script: bool,
     /// Append the text-diagram stylesheet (Rust edition, TDG-7).
     text_diagram_css: bool,
+    /// The reading style sheet (Rust edition, RP-2 to RP-6); empty for the
+    /// defaults, which leaves the .NET page unchanged.
+    reading_css: String,
 }
 
 impl PageHead {
@@ -144,10 +148,14 @@ impl PageHead {
         identity: &PageIdentity,
         mermaid_script: bool,
         text_diagram_css: bool,
+        reading: &ReadingPreferences,
     ) -> Self {
         let theme = match theme {
             AppTheme::Dark => "dark",
             AppTheme::Light => "light",
+            // Rust edition only (RP-1).
+            AppTheme::Sepia => "sepia",
+            AppTheme::Dusk => "dusk",
             AppTheme::System | AppTheme::HighContrast => "system",
         };
         let origin = identity.origin();
@@ -187,6 +195,7 @@ impl PageHead {
             nonce,
             mermaid_script,
             text_diagram_css,
+            reading_css: crate::reading::reading_css(reading),
         }
     }
 
@@ -201,6 +210,13 @@ impl PageHead {
         sink.put(GITHUB_MARKDOWN_CSS);
         if self.text_diagram_css {
             sink.put(crate::textdiagram::TEXT_DIAGRAM_CSS);
+        }
+        if !self.reading_css.is_empty() {
+            // Its own element, so the shell can replace it in an open page.
+            sink.put("\n  </style>\n  <style id=\"");
+            sink.put(crate::reading::READING_STYLE_ID);
+            sink.put("\">\n");
+            sink.put(&self.reading_css);
         }
         sink.put("\n  </style>\n</head>\n<body>\n  <div class=\"markdown-body\">\n");
         sink.put(body);
@@ -248,7 +264,16 @@ mod tests {
     #[test]
     fn counter_matches_written_length() {
         let identity = PageIdentity::new([1; 16], [2; 16]).unwrap();
-        for (mermaid, text_diagrams) in [(false, false), (true, false), (false, true)] {
+        let reading = ReadingPreferences {
+            text_size_percent: 150,
+            ..ReadingPreferences::default()
+        };
+        for (mermaid, text_diagrams, reading) in [
+            (false, false, ReadingPreferences::default()),
+            (true, false, ReadingPreferences::default()),
+            (false, true, ReadingPreferences::default()),
+            (true, true, reading),
+        ] {
             let head = PageHead::new(
                 AppTheme::Dark,
                 true,
@@ -256,6 +281,7 @@ mod tests {
                 &identity,
                 mermaid,
                 text_diagrams,
+                &reading,
             );
             let mut page = String::new();
             head.write("<p>x</p>", &mut page);
@@ -264,6 +290,44 @@ mod tests {
             assert_eq!(page.len(), counter.0);
             assert!(page.contains("<base href=\"https://document-"));
             assert!(page.contains(".marknexia.viewer/a%20b/c/\" />"));
+        }
+    }
+
+    #[test]
+    fn reading_styles_get_their_own_element_and_themes_their_names() {
+        let identity = PageIdentity::new([1; 16], [2; 16]).unwrap();
+        let default = PageHead::new(
+            AppTheme::Light,
+            false,
+            &[],
+            &identity,
+            false,
+            false,
+            &ReadingPreferences::default(),
+        );
+        let mut page = String::new();
+        default.write("<p>x</p>", &mut page);
+        // The bundled stylesheet reads the variables; nothing sets them.
+        assert!(!page.contains("id=\"marknexia-reading\""));
+        assert!(!page.contains(":root {\n  --marknexia-reading-"));
+
+        let serif = ReadingPreferences {
+            font: marknexia_core::reading::ReadingFont::Serif,
+            ..ReadingPreferences::default()
+        };
+        for (theme, name) in [(AppTheme::Sepia, "sepia"), (AppTheme::Dusk, "dusk")] {
+            let head = PageHead::new(theme, false, &[], &identity, false, false, &serif);
+            let mut page = String::new();
+            head.write("<p>x</p>", &mut page);
+            assert!(page.starts_with(&format!(
+                "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"{name}\">\n<head>\n"
+            )));
+            let style = "\n  </style>\n  <style id=\"marknexia-reading\">\n:root {\n  --marknexia-reading-font: Georgia";
+            assert_eq!(page.matches(style).count(), 1, "{page}");
+            // The head still ends with exactly one template head end, after
+            // the reading style.
+            let end = page.find("\n  </style>\n</head>\n<body>\n").unwrap();
+            assert!(end > page.find(style).unwrap());
         }
     }
 }

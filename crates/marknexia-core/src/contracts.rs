@@ -44,6 +44,10 @@ pub enum AppTheme {
     Light,
     Dark,
     HighContrast,
+    /// Warm paper (Rust edition only, RP-1).
+    Sepia,
+    /// A low-contrast dark theme (Rust edition only, RP-1).
+    Dusk,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]

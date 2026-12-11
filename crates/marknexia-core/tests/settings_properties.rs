@@ -4,6 +4,7 @@
 //! tests need no extra dependency and every failure reproduces from its
 //! case number.
 
+use marknexia_core::reading::{ReadingFont, ReadingPreferences, ReadingWidth};
 use marknexia_core::settings::{
     AppSettings, CURRENT_SCHEMA_VERSION, ThemePreference, parse_settings, serialize_settings,
 };
@@ -98,10 +99,16 @@ impl Rng {
     }
 
     fn settings(&mut self) -> AppSettings {
-        let theme = match self.below(3) {
-            0 => ThemePreference::System,
-            1 => ThemePreference::Light,
-            _ => ThemePreference::Dark,
+        let theme = ThemePreference::ALL
+            [usize::try_from(self.below(ThemePreference::ALL.len() as u64)).unwrap()];
+        let reading = ReadingPreferences {
+            font: ReadingFont::ALL
+                [usize::try_from(self.below(ReadingFont::ALL.len() as u64)).unwrap()],
+            text_size_percent: u16::try_from(self.below(400)).unwrap(),
+            width: ReadingWidth::ALL
+                [usize::try_from(self.below(ReadingWidth::ALL.len() as u64)).unwrap()],
+            line_spacing: u16::try_from(self.below(400)).unwrap(),
+            reduce_motion: self.bool(),
         };
         let sidebar_width = match self.below(8) {
             0 => f64::NAN,
@@ -122,6 +129,7 @@ impl Rng {
             recent_files: self.paths(),
             recent_folders: self.paths(),
             render_text_diagrams: self.bool(),
+            reading,
         }
     }
 }

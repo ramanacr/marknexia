@@ -32,6 +32,7 @@
 mod highlight;
 mod math;
 mod passes;
+pub mod reading;
 mod template;
 mod text;
 mod textdiagram;
@@ -39,6 +40,7 @@ mod textdiagram;
 use std::{error::Error, fmt};
 
 use marknexia_core::contracts::{AppTheme, Diagnostic};
+use marknexia_core::reading::ReadingPreferences;
 use marknexia_markdown::{MarkdownEngine, MarkdownOptions, ParsedDocument};
 use marknexia_security::{
     ContentPolicy, HtmlPolicy, PolicyLimits, RemoteImagePolicy, SanitizeError, SanitizedFragment,
@@ -204,6 +206,9 @@ pub struct RenderContext {
     /// path, one percent-encoded segment each.
     pub document_directory: String,
     pub identity: PageIdentity,
+    /// Font, size, width, spacing and motion (Rust edition only, RP-2 to
+    /// RP-6). The default adds nothing to the page.
+    pub reading: ReadingPreferences,
 }
 
 impl RenderContext {
@@ -219,6 +224,7 @@ impl RenderContext {
             enable_text_diagrams: true,
             document_directory: String::new(),
             identity,
+            reading: ReadingPreferences::default(),
         }
     }
 }
@@ -612,6 +618,7 @@ impl<E: MarkdownEngine> Renderer<E> {
             &context.identity,
             has_mermaid && context.enable_diagrams,
             text_diagrams > 0,
+            &context.reading,
         );
         let mut counter = template::Counter(0);
         head.write(body.as_str(), &mut counter);

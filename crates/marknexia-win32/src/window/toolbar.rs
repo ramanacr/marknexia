@@ -36,8 +36,8 @@ use super::{
         ChromeControls, ID_BACK, ID_BRAND_NAME, ID_BRAND_TAGLINE, ID_FIND, ID_FORWARD,
         ID_OPEN_FOLDER, ID_RELOAD, ID_THEME, ID_THEME_LABEL, ID_TOGGLE_SIDEBAR, MENU_ABOUT,
         MENU_CHECK_UPDATES, MENU_CLOSE_TAB, MENU_FIND, MENU_HELP, MENU_OPEN_FILE, MENU_OPEN_FOLDER,
-        MENU_RELOAD, MENU_REMOTE_ASSETS, MENU_SBOM, MENU_TEXT_DIAGRAMS, MENU_TOGGLE_SIDEBAR,
-        MENU_TROUBLESHOOTING, dip, send, set_bounds, show, wide,
+        MENU_PREFERENCES, MENU_RELOAD, MENU_REMOTE_ASSETS, MENU_SBOM, MENU_TEXT_DIAGRAMS,
+        MENU_TOGGLE_SIDEBAR, MENU_TROUBLESHOOTING, dip, send, set_bounds, show, wide,
     },
     create_child, fill, native_color,
 };
@@ -218,8 +218,11 @@ pub(super) fn create(parent: HWND, instance: HINSTANCE) -> Result<Toolbar, super
         child_style(CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL),
         ID_THEME as isize,
     )?;
-    for item in [w!("System"), w!("Light"), w!("Dark")] {
-        send(theme, CB_ADDSTRING, 0, item.as_ptr() as isize);
+    // .NET lists System, Light and Dark; Sepia and Dusk are Rust edition
+    // only (RP-1).
+    for item in crate::theme::ThemePreference::ALL {
+        let text = wide(item.label());
+        send(theme, CB_ADDSTRING, 0, text.as_ptr() as isize);
     }
     for button in &buttons {
         style::track_hover(*button, style::HoverKind::Button);
@@ -344,6 +347,13 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             MF_STRING,
             MENU_REMOTE_ASSETS,
             w!("Allow remote &images (network)"),
+        );
+        // Rust edition only (RP-7).
+        let _ = AppendMenuW(
+            settings,
+            MF_STRING,
+            MENU_PREFERENCES,
+            w!("Reading &preferences..."),
         );
         let help = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(help, MF_STRING, MENU_HELP, w!("&Keyboard shortcuts"));
@@ -538,8 +548,9 @@ pub(super) fn layout(
             x: theme_x,
             y: bar.y,
             width: theme_width,
-            // The drop-down list extends below the selection field.
-            height: height.saturating_mul(4),
+            // The drop-down list extends below the selection field: room
+            // for every theme (five with RP-1) without a scroll bar.
+            height: height.saturating_mul(6),
         },
     );
     // The prefix in the field replaces the separate label; the label stays
