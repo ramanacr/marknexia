@@ -198,3 +198,25 @@ fn reading_theme_text_keeps_readable_contrast() {
         )
     );
 }
+
+#[test]
+fn every_preference_keeps_its_page_theme_also_under_high_contrast() {
+    use marknexia_core::contracts::AppTheme;
+    // No high-contrast input: forced colors replace the page colors, and the
+    // chosen theme returns when high contrast turns off without a re-render.
+    let expected = [
+        (ThemePreference::System, AppTheme::System),
+        (ThemePreference::Light, AppTheme::Light),
+        (ThemePreference::Dark, AppTheme::Dark),
+        (ThemePreference::Sepia, AppTheme::Sepia),
+        (ThemePreference::Dusk, AppTheme::Dusk),
+    ];
+    for (preference, theme) in expected {
+        assert_eq!(preference.document_theme(), theme, "{preference:?}");
+        // The chrome still follows high contrast.
+        assert_eq!(
+            resolve_theme(preference, false, true),
+            EffectiveTheme::HighContrast
+        );
+    }
+}

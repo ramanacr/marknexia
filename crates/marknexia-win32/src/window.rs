@@ -782,20 +782,9 @@ fn app_theme(state: &Rc<RefCell<AppState>>) -> AppTheme {
     })
     .flatten()
     .unwrap_or(crate::theme::ThemePreference::System);
-    match preference {
-        crate::theme::ThemePreference::System => AppTheme::System,
-        crate::theme::ThemePreference::Light => AppTheme::Light,
-        crate::theme::ThemePreference::Dark => AppTheme::Dark,
-        // Windows high contrast replaces the reading themes (RP-1): the
-        // page follows the system, and forced colors apply.
-        crate::theme::ThemePreference::Sepia | crate::theme::ThemePreference::Dusk
-            if high_contrast() =>
-        {
-            AppTheme::System
-        }
-        crate::theme::ThemePreference::Sepia => AppTheme::Sepia,
-        crate::theme::ThemePreference::Dusk => AppTheme::Dusk,
-    }
+    // Windows high contrast needs no substitution here (RP-1): the
+    // browser's forced colors mode replaces every theme's colors.
+    preference.document_theme()
 }
 
 /// Renders (or re-renders, after a theme change) the start page in `tab`

@@ -50,6 +50,23 @@ impl ThemePreference {
             .and_then(|index| Self::ALL.get(index).copied())
             .unwrap_or(Self::System)
     }
+
+    /// The page theme (`data-theme`) for this preference. Windows high
+    /// contrast is not a factor: the browser's forced colors mode replaces
+    /// the colors of every theme, so a page rendered under high contrast
+    /// shows its chosen theme again once high contrast turns off, without a
+    /// re-render.
+    #[must_use]
+    pub fn document_theme(self) -> marknexia_core::contracts::AppTheme {
+        use marknexia_core::contracts::AppTheme;
+        match self {
+            Self::System => AppTheme::System,
+            Self::Light => AppTheme::Light,
+            Self::Dark => AppTheme::Dark,
+            Self::Sepia => AppTheme::Sepia,
+            Self::Dusk => AppTheme::Dusk,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
