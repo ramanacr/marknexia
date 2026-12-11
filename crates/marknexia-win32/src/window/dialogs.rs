@@ -127,6 +127,7 @@ pub(super) const ID_PRIMARY: u16 = 1;
 pub(super) const ID_CLOSE: u16 = 2;
 pub(super) const ID_SECONDARY: u16 = 100;
 const ID_COMPONENTS: u16 = 101;
+const ID_DETAILS: u16 = 102;
 
 /// What the troubleshooting dialog's user chose (.NET
 /// `ContentDialogResult`).
@@ -244,6 +245,49 @@ pub(super) fn show_sbom(owner: HWND, components: &[String]) -> Option<bool> {
         .map(|result| result == 1)
 }
 
+/// The Document details dialog: one read-only, selectable text with one
+/// fact per line (`doc_details::detail_text`) and a Close button.
+///
+/// It is a system dialog box: Tab moves between the text and Close, Escape
+/// and Enter close it, and system colors apply. The text control takes its
+/// accessible name from the label before it, so a screen reader announces
+/// "Details for <file>" and then reads the lines with the caret. Nothing in
+/// it edits the document or the file.
+pub(super) fn show_details(owner: HWND, file_name: &str, text: &str) {
+    let mut template = Template::new("Document details", 320, 250);
+    template.item(
+        STATIC,
+        7,
+        7,
+        306,
+        10,
+        0xFFFF,
+        CLASS_STATIC,
+        &format!("Details for {file_name}"),
+    );
+    template.item(
+        READ_ONLY_TEXT,
+        7,
+        20,
+        306,
+        190,
+        ID_DETAILS,
+        CLASS_EDIT,
+        text,
+    );
+    template.item(
+        DEFAULT_BUTTON,
+        233,
+        216,
+        80,
+        BUTTON_HEIGHT,
+        ID_CLOSE,
+        CLASS_BUTTON,
+        "Close",
+    );
+    let _ = template.run(owner, None);
+}
+
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
@@ -258,6 +302,9 @@ const DS_CENTER: u32 = 0x800;
 const SS_NOPREFIX: u32 = 0x80;
 const BS_DEFPUSHBUTTON: u32 = 0x1;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x100;
+const ES_MULTILINE: u32 = 0x4;
+const ES_AUTOVSCROLL: u32 = 0x40;
+const ES_READONLY: u32 = 0x800;
 const LB_ADDSTRING: u32 = 0x0180;
 const LB_SETITEMHEIGHT: u32 = 0x01A0;
 const LB_SETCURSEL: u32 = 0x0186;
@@ -266,9 +313,18 @@ const BUTTON: u32 = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
 const DEFAULT_BUTTON: u32 = BUTTON | BS_DEFPUSHBUTTON;
 const LIST: u32 =
     WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOINTEGRALHEIGHT;
+const READ_ONLY_TEXT: u32 = WS_CHILD
+    | WS_VISIBLE
+    | WS_TABSTOP
+    | WS_BORDER
+    | WS_VSCROLL
+    | ES_MULTILINE
+    | ES_AUTOVSCROLL
+    | ES_READONLY;
 const CLASS_BUTTON: u16 = 0x0080;
 const CLASS_STATIC: u16 = 0x0082;
 const CLASS_LISTBOX: u16 = 0x0083;
+const CLASS_EDIT: u16 = 0x0081;
 /// Dialog units: with Segoe UI 9 pt a vertical unit is at least 1.875
 /// pixels at 96 DPI, so 25 units are at least 46 pixels (the 44-DIP
 /// target), and they scale with the dialog font at other DPIs.

@@ -482,6 +482,7 @@ fn the_link_adapter_is_bound_to_one_document_identity() {
         "'openLink'",
         "'linkHover'",
         "'scrollChanged'",
+        "'viewportChanged'",
         "'historyStep'",
     ] {
         assert!(LINK_ADAPTER_JS.contains(kind), "{kind}");

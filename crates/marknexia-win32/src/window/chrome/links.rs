@@ -224,8 +224,21 @@ pub(in crate::window) fn page_messages(hwnd: HWND, messages: Vec<PageToHost>) {
                 tab_id,
                 document_epoch,
                 top,
+                max_top,
                 ..
-            } => scrolled(hwnd, tab_id, document_epoch, top),
+            } => {
+                scrolled(hwnd, tab_id, document_epoch, top);
+                read_progress(hwnd, tab_id, document_epoch, top, max_top);
+            }
+            // The scroll range after a load, a resize or a height change:
+            // reading progress only, never the history offset.
+            PageToHost::ViewportChanged {
+                tab_id,
+                document_epoch,
+                top,
+                max_top,
+                ..
+            } => read_progress(hwnd, tab_id, document_epoch, top, Some(max_top)),
             PageToHost::HistoryStep {
                 tab_id,
                 document_epoch,
@@ -617,6 +630,18 @@ fn scrolled(hwnd: HWND, tab: u64, epoch: u64, top: u32) {
         && let Some(location) = state.borrow_mut().chrome.locations.get_mut(&tab)
     {
         location.set_scroll_top(top);
+    }
+}
+
+/// The page's scroll position and range, for "% read" in the status bar
+/// (`window::details`). Like `scrolled`, only a report of the tab's current
+/// document counts.
+fn read_progress(hwnd: HWND, tab: u64, epoch: u64, top: u32, max_top: Option<u32>) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    if !awaiting_document(&state, tab) && is_current(&state, tab, epoch, false) {
+        crate::window::details::set_progress(&state, tab, top, max_top);
     }
 }
 

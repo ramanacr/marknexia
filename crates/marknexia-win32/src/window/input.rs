@@ -1157,6 +1157,7 @@ pub(super) fn after_poll(hwnd: HWND) {
             message @ (PageToHost::OpenLink { .. }
             | PageToHost::LinkHover { .. }
             | PageToHost::ScrollChanged { .. }
+            | PageToHost::ViewportChanged { .. }
             | PageToHost::HistoryStep { .. }) => {
                 link_messages.push(message);
                 None

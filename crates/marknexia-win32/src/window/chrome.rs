@@ -142,6 +142,7 @@ pub(super) const ID_RECENT_LABEL: usize = 2017;
 pub(super) const MENU_OPEN_FILE: usize = 2101;
 pub(super) const MENU_OPEN_FOLDER: usize = 2102;
 pub(super) const MENU_CLOSE_TAB: usize = 2103;
+pub(super) const MENU_DETAILS: usize = 2104;
 pub(super) const MENU_TOGGLE_SIDEBAR: usize = 2111;
 pub(super) const MENU_RELOAD: usize = 2112;
 /// input: View > Find in document; handled by `input`.
@@ -1695,6 +1696,7 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         }
         MENU_OPEN_FILE if clicked => ChromeAction::Command(ChromeCommand::OpenFile),
         MENU_CLOSE_TAB if clicked => ChromeAction::Command(ChromeCommand::CloseTab),
+        MENU_DETAILS if clicked => ChromeAction::Command(ChromeCommand::ShowDetails),
         MENU_REMOTE_ASSETS if clicked => ChromeAction::Command(ChromeCommand::ToggleRemoteAssets),
         MENU_TEXT_DIAGRAMS if clicked => ChromeAction::Command(ChromeCommand::ToggleTextDiagrams),
         MENU_HELP if clicked => ChromeAction::Command(ChromeCommand::ShowHelp),
@@ -2400,6 +2402,7 @@ fn run_command(hwnd: HWND, command: ChromeCommand) {
         ChromeCommand::CloseTab => {
             let _ = execute_command(hwnd, ShellCommand::CloseTab);
         }
+        ChromeCommand::ShowDetails => super::details::show(hwnd),
         ChromeCommand::ToggleSidebar => toggle_sidebar(hwnd),
         ChromeCommand::ToggleRemoteAssets => toggle_remote_assets(hwnd),
         ChromeCommand::ToggleTextDiagrams => toggle_text_diagrams(hwnd),

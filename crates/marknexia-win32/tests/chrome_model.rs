@@ -149,6 +149,7 @@ fn dialog_and_notice_text_matches_dotnet() {
         "Alt+Left / Alt+Right  Back / forward",
         "F5 / Ctrl+R  Reload",
         "Ctrl+W  Close tab",
+        "Ctrl+I  Document details",
     ] {
         assert!(help.lines().any(|candidate| candidate == line), "{line}");
     }

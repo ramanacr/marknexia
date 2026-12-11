@@ -387,6 +387,12 @@ jobs:
             "stopping $($process.Id) $($process.ProcessName) '$($process.MainWindowTitle)'"
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
           }
+          # The image starts it again later in the job (CI runs 47640757985, 47816472234,
+          # 48072773494), so a hidden watcher keeps stopping it until the job ends.
+          $watcher = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-File', (Resolve-Path scripts/ci/Watch-RunnerWsl.ps1).Path,
+            '-LogPath', (Join-Path $env:RUNNER_TEMP 'wsl-watch.log'))
+          "WSL watcher started: pid $($watcher.Id)"
       - name: Native gates
         run: pwsh -NoProfile -NonInteractive -File scripts/Test-RustNativeGates.ps1 -Target ${{ matrix.target }} -OutputPath "$env:RUNNER_TEMP/native-evidence/native-gates.json"
       - name: Desktop performance (empty shell, 30 cold + 30 warm)
@@ -402,6 +408,8 @@ jobs:
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
           }
           Get-Process | Sort-Object CPU -Descending | Select-Object -First 8 Id, ProcessName, CPU, WorkingSet64 | Format-Table -AutoSize | Out-String | Write-Host
+          $wslLog = Join-Path $env:RUNNER_TEMP 'wsl-watch.log'
+          if (Test-Path -LiteralPath $wslLog) { Write-Host "WSL watcher log:"; Get-Content -LiteralPath $wslLog | Write-Host }
           $architecture = if ('${{ matrix.target }}' -like 'x86_64*') { 'x64' } else { 'ARM64' }
           $evidence = Join-Path $env:RUNNER_TEMP 'native-evidence'
           $artifacts = Join-Path $env:RUNNER_TEMP "artifacts-$architecture"
