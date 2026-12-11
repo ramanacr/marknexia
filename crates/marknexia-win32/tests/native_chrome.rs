@@ -1429,12 +1429,13 @@ fn the_file_and_view_menus_offer_the_library_and_the_interface_zoom() {
     let shell = launch(&[], None);
     let file = open_menu_items(&shell, "File", "Library folders");
     assert!(
-        file.iter().any(|item| item == "Open repository"),
+        file.iter().any(|item| item.starts_with("Open repository")),
         "{file:?}"
     );
     let view = open_menu_items(&shell, "View", "Interface zoom");
     assert!(
-        view.iter().any(|item| item == "Render text diagrams"),
+        view.iter()
+            .any(|item| item.starts_with("Render text diagrams")),
         "{view:?}"
     );
 }

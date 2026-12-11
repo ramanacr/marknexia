@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 use crate::atomic_write::{rename_no_replace, unique_suffix, write_atomically};
 use crate::path::{GatedPath, PathError};
 
-pub const SHELL_FILE_NAME: &str = "rust-shell.json";
+pub const SHELL_PREFS_FILE: &str = "rust-shell.json";
 /// The most library folders the list keeps.
 pub const MAX_LIBRARY_ROOTS: usize = 32;
 /// The interface zoom steps, in percent.
@@ -45,7 +45,7 @@ const UNIQUE_NAME_ATTEMPTS: u32 = 16;
 /// The shell file next to the settings file `settings_path`.
 #[must_use]
 pub fn shell_path_for(settings_path: &Path) -> PathBuf {
-    settings_path.with_file_name(SHELL_FILE_NAME)
+    settings_path.with_file_name(SHELL_PREFS_FILE)
 }
 
 /// The zoom step nearest to `percent`; the lower step wins a tie.
@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn a_missing_file_gives_defaults_and_the_first_save_creates_it() {
         let directory = scratch("missing");
-        let path = directory.join(SHELL_FILE_NAME);
+        let path = directory.join(SHELL_PREFS_FILE);
         let (mut store, notice) = ShellStore::open(&path);
         assert_eq!(notice, None);
         assert_eq!(store.current(), &ShellPrefs::default());
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn a_corrupt_file_is_kept_aside_and_the_defaults_apply() {
         let directory = scratch("corrupt");
-        let path = directory.join(SHELL_FILE_NAME);
+        let path = directory.join(SHELL_PREFS_FILE);
         fs::write(&path, b"{ not json").unwrap();
         let (mut store, notice) = ShellStore::open(&path);
         let Some(ShellNotice::Corrupt { preserved_as, .. }) = notice else {
@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn a_newer_file_is_read_but_never_overwritten() {
         let directory = scratch("newer");
-        let path = directory.join(SHELL_FILE_NAME);
+        let path = directory.join(SHELL_PREFS_FILE);
         let newer = br#"{"version":9,"interfaceZoom":150,"libraryRoots":["C:\\a"]}"#;
         fs::write(&path, newer).unwrap();
         let (mut store, notice) = ShellStore::open(&path);
@@ -735,7 +735,7 @@ mod tests {
     #[test]
     fn a_folder_in_place_of_the_file_is_unreadable_and_read_only() {
         let directory = scratch("unreadable");
-        let path = directory.join(SHELL_FILE_NAME);
+        let path = directory.join(SHELL_PREFS_FILE);
         fs::create_dir_all(&path).unwrap();
         let (mut store, notice) = ShellStore::open(&path);
         assert!(matches!(notice, Some(ShellNotice::Unreadable { .. })));
