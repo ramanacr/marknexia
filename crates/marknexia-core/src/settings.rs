@@ -25,6 +25,13 @@
 //! schema version stays 2. A value that is not `true` or `false` keeps the
 //! default instead of rejecting the document: .NET accepts such a document,
 //! so rejecting it here would replace settings that .NET keeps.
+//!
+//! The reading preferences (RP-1 to RP-8 in
+//! `compat/decisions/reading-preferences.md`) follow the same rule:
+//! `ColorTheme`, `ReadingFont`, `TextSize`, `ReadingWidth`, `LineSpacing` and
+//! `ReduceMotion` are Rust-only, lenient, and written last. A Rust-only theme
+//! (Sepia, Dusk) also writes its nearest .NET theme to `Theme` (Light,
+//! Dark), so the .NET edition reads a close theme after a rollback.
 
 use std::fmt;
 
@@ -35,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::contracts::AppTheme;
+use crate::reading::{ReadingFont, ReadingPreferences, ReadingWidth};
 use crate::recent::{
     MAX_RECENT_FILES, MAX_RECENT_FOLDERS, RECENT_FILES_DISPLAY_LIMIT, is_acceptable_path,
     normalize_recent, push_recent, visible_recent,
@@ -55,13 +63,20 @@ pub const MAX_SIDEBAR_WIDTH: f64 = 520.0;
 /// Sidebar modes: 0 outline, 1 repository files.
 pub const MAX_SIDEBAR_MODE: i32 = 1;
 
-/// The persisted theme choice (.NET `AppTheme`, stored as an integer).
+/// The persisted theme choice (.NET `AppTheme`, stored as an integer),
+/// plus the Rust-only themes stored in `ColorTheme` (RP-1).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum ThemePreference {
     #[default]
     System,
     Light,
     Dark,
+    /// Warm paper colors (Rust edition only). Stored as `Theme` 1 (Light)
+    /// plus `"ColorTheme": "Sepia"`.
+    Sepia,
+    /// Low-contrast dark colors (Rust edition only). Stored as `Theme` 2
+    /// (Dark) plus `"ColorTheme": "Dusk"`.
+    Dusk,
 }
 
 impl ThemePreference {
@@ -76,22 +91,47 @@ impl ThemePreference {
         }
     }
 
+    /// Every choice, in the order the theme selectors list them.
+    pub const ALL: [Self; 5] = [
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::Sepia,
+        Self::Dusk,
+    ];
+
+    /// The `Theme` integer. A Rust-only theme stores its nearest .NET
+    /// theme, so the .NET edition can still read the file.
     #[must_use]
     pub fn stored_value(self) -> i32 {
         match self {
             Self::System => 0,
-            Self::Light => 1,
-            Self::Dark => 2,
+            Self::Light | Self::Sepia => 1,
+            Self::Dark | Self::Dusk => 2,
         }
     }
 
-    /// The .NET enum member name.
+    /// The .NET enum member name, or the Rust-only theme name. This is also
+    /// the `ColorTheme` property value.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
+            Self::Sepia => "Sepia",
+            Self::Dusk => "Dusk",
+        }
+    }
+
+    /// A Rust-only theme by its `ColorTheme` name. The .NET names return
+    /// `None`: for them `Theme` decides.
+    #[must_use]
+    pub fn rust_only_from_name(name: &str) -> Option<Self> {
+        match name {
+            "Sepia" => Some(Self::Sepia),
+            "Dusk" => Some(Self::Dusk),
+            _ => None,
         }
     }
 
@@ -101,6 +141,8 @@ impl ThemePreference {
             Self::System => AppTheme::System,
             Self::Light => AppTheme::Light,
             Self::Dark => AppTheme::Dark,
+            Self::Sepia => AppTheme::Sepia,
+            Self::Dusk => AppTheme::Dusk,
         }
     }
 }
@@ -123,6 +165,9 @@ pub struct AppSettings {
     /// Draw ASCII-art and box-drawing code blocks as diagrams (Rust edition
     /// only, TDG-8). Default on.
     pub render_text_diagrams: bool,
+    /// Font, size, width, spacing and motion of the document (Rust edition
+    /// only, RP-2 to RP-6).
+    pub reading: ReadingPreferences,
 }
 
 impl Default for AppSettings {
@@ -139,6 +184,7 @@ impl Default for AppSettings {
             recent_files: Vec::new(),
             recent_folders: Vec::new(),
             render_text_diagrams: true,
+            reading: ReadingPreferences::default(),
         }
     }
 }
@@ -167,6 +213,7 @@ impl AppSettings {
         self.sidebar_mode = self.sidebar_mode.clamp(0, MAX_SIDEBAR_MODE);
         normalize_recent(&mut self.recent_files, MAX_RECENT_FILES);
         normalize_recent(&mut self.recent_folders, MAX_RECENT_FOLDERS);
+        self.reading.normalize();
     }
 
     #[must_use]
@@ -312,6 +359,12 @@ pub fn serialize_settings(settings: &AppSettings) -> Vec<u8> {
         recent_files: &settings.recent_files,
         recent_folders: &settings.recent_folders,
         render_text_diagrams: settings.render_text_diagrams,
+        color_theme: settings.theme.name(),
+        reading_font: settings.reading.font.name(),
+        text_size: settings.reading.text_size_percent,
+        reading_width: settings.reading.width.name(),
+        line_spacing: settings.reading.line_spacing,
+        reduce_motion: settings.reading.reduce_motion,
     };
     serde_json::to_vec_pretty(&document).expect("a settings document always serializes")
 }
@@ -333,6 +386,12 @@ struct SettingsDocument<'a> {
     recent_files: &'a [String],
     recent_folders: &'a [String],
     render_text_diagrams: bool,
+    color_theme: &'static str,
+    reading_font: &'static str,
+    text_size: u16,
+    reading_width: &'static str,
+    line_spacing: u16,
+    reduce_motion: bool,
 }
 
 /// The known properties, in document order of the .NET class.
@@ -351,9 +410,16 @@ enum Field {
     RecentFolders,
     /// Rust edition only (TDG-8).
     RenderTextDiagrams,
+    /// Rust edition only (RP-1 to RP-6).
+    ColorTheme,
+    ReadingFont,
+    TextSize,
+    ReadingWidth,
+    LineSpacing,
+    ReduceMotion,
 }
 
-const FIELD_NAMES: [&str; 12] = [
+const FIELD_NAMES: [&str; 18] = [
     "SchemaVersion",
     "Theme",
     "EnforceRepositorySandbox",
@@ -366,6 +432,12 @@ const FIELD_NAMES: [&str; 12] = [
     "RecentFiles",
     "RecentFolders",
     "RenderTextDiagrams",
+    "ColorTheme",
+    "ReadingFont",
+    "TextSize",
+    "ReadingWidth",
+    "LineSpacing",
+    "ReduceMotion",
 ];
 
 /// The top-level object, with the raw text of each known property.
@@ -496,7 +568,64 @@ fn read_fields(
             _ => {}
         }
     }
+    read_reading_fields(document, &mut settings);
     Ok(settings)
+}
+
+/// The Rust-only reading properties (RP-1 to RP-6). Unknown to .NET, so a
+/// wrong type or an unknown name keeps the default instead of rejecting the
+/// document; the last valid occurrence wins.
+fn read_reading_fields(document: &RawDocument<'_>, settings: &mut AppSettings) {
+    let names = |field: Field| -> Vec<String> {
+        document
+            .occurrences(field)
+            .filter_map(|raw| serde_json::from_str::<String>(raw).ok())
+            .collect()
+    };
+    let number = |field: Field| -> Option<u16> {
+        document
+            .occurrences(field)
+            .filter_map(int32_literal)
+            .map(|value| u16::try_from(value.max(0)).unwrap_or(u16::MAX))
+            .last()
+    };
+    // A Rust-only theme applies only while `Theme` still holds its .NET
+    // fallback: an edit of `Theme` (for example by hand) wins.
+    if let Some(theme) = names(Field::ColorTheme)
+        .iter()
+        .filter_map(|name| ThemePreference::rust_only_from_name(name))
+        .next_back()
+        .filter(|theme| theme.stored_value() == settings.theme.stored_value())
+    {
+        settings.theme = theme;
+    }
+    if let Some(font) = names(Field::ReadingFont)
+        .iter()
+        .filter_map(|name| ReadingFont::from_name(name))
+        .next_back()
+    {
+        settings.reading.font = font;
+    }
+    if let Some(width) = names(Field::ReadingWidth)
+        .iter()
+        .filter_map(|name| ReadingWidth::from_name(name))
+        .next_back()
+    {
+        settings.reading.width = width;
+    }
+    if let Some(size) = number(Field::TextSize) {
+        settings.reading.text_size_percent = size;
+    }
+    if let Some(spacing) = number(Field::LineSpacing) {
+        settings.reading.line_spacing = spacing;
+    }
+    for raw in document.occurrences(Field::ReduceMotion) {
+        match raw {
+            "true" => settings.reading.reduce_motion = true,
+            "false" => settings.reading.reduce_motion = false,
+            _ => {}
+        }
+    }
 }
 
 /// A JSON number token that `Utf8JsonReader.TryGetInt32` accepts: an

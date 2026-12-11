@@ -31,7 +31,11 @@ window.marknexiaBridge = {
     const safeAnchor = String(anchorId || '');
     const target = document.getElementById(safeAnchor) || document.querySelector('[name="' + CSS.escape(safeAnchor) + '"]');
     if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      // Reduced motion (Rust edition only, RP-6): the system setting or
+      // the page's reading style.
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        || getComputedStyle(document.documentElement).getPropertyValue('--marknexia-reduce-motion').trim() === '1';
+      target.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
     }
   },
   scrollToTop: function() {
@@ -284,7 +288,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const systemColorScheme = window.matchMedia('(prefers-color-scheme: dark)');
       let renderSequence = 0;
       const renderMermaidDiagrams = () => {
-        const isDark = requestedTheme === 'dark'
+        const isDark = requestedTheme === 'dark' || requestedTheme === 'dusk'
           || (requestedTheme === 'system' && systemColorScheme.matches);
         mermaid.initialize({
           startOnLoad: false,

@@ -135,8 +135,8 @@ fn menu_font(dpi: u32) -> Option<HFONT> {
 }
 
 impl MenuPaint {
-    fn new(dpi: u32) -> Option<Self> {
-        let colors = palette(EffectiveTheme::Dark);
+    fn new(theme: EffectiveTheme, dpi: u32) -> Option<Self> {
+        let colors = palette(theme);
         let font = menu_font(dpi)?;
         // SAFETY: plain GDI object creation; owned by the result.
         let background = unsafe { CreateSolidBrush(native_color(colors.surface)) };
@@ -153,8 +153,8 @@ impl MenuPaint {
 /// dark background in the dark theme, system items otherwise. Called on
 /// theme and DPI changes, with no shell state borrowed.
 pub(super) fn apply(window: HWND, menu: HMENU, theme: EffectiveTheme, dpi: u32) {
-    let paint = if theme == EffectiveTheme::Dark {
-        MenuPaint::new(dpi)
+    let paint = if theme.is_dark() {
+        MenuPaint::new(theme, dpi)
     } else {
         None
     };

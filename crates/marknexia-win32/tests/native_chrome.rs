@@ -1498,3 +1498,108 @@ fn capture_client_pixels(hwnd: HWND, points: &[(i32, i32)]) -> Option<Vec<u32>> 
     }
     pixels.filter(|pixels| !pixels.contains(&0xFFFF_FFFF))
 }
+
+// ---------------------------------------------------------------------------
+// RP-7: Settings > Reading preferences (Rust edition only).
+// ---------------------------------------------------------------------------
+
+const MENU_PREFERENCES: usize = 2122;
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn reading_preferences_dialog_is_named_keyboard_reachable_and_saves() {
+    use windows::Win32::UI::{
+        Accessibility::UIA_CheckBoxControlTypeId,
+        Input::KeyboardAndMouse::{VK_DOWN, VK_TAB},
+    };
+    let shell = launch(&[], None);
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    // The toolbar theme field lists the two reading themes after .NET's.
+    let theme = shell.wait_id("2007", UIA_ComboBoxControlTypeId, "Theme");
+    let field = HWND(
+        unsafe { theme.CurrentNativeWindowHandle() }
+            .expect("theme HWND")
+            .0,
+    );
+    let count = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            field, 0x0146, // CB_GETCOUNT
+            None, None,
+        )
+    };
+    assert_eq!(count.0, 5, "System, Light, Dark, Sepia, Dusk");
+    assert!(shell.activate(), "the shell must own the foreground");
+    shell.post_command(MENU_PREFERENCES);
+    let dialog = shell.until("the reading preferences dialog", || {
+        shell.find_dialog("Reading preferences")
+    });
+    assert_eq!(
+        unsafe { dialog.CurrentControlType() }.unwrap(),
+        UIA_WindowControlTypeId
+    );
+    // Every control has a UI Automation name (from its label or text).
+    let controls = [
+        ("301", UIA_ComboBoxControlTypeId, "Color theme"),
+        ("302", UIA_ComboBoxControlTypeId, "Body font"),
+        ("303", UIA_ComboBoxControlTypeId, "Text size"),
+        ("304", UIA_ComboBoxControlTypeId, "Reading width"),
+        ("305", UIA_ComboBoxControlTypeId, "Line spacing"),
+        (
+            "306",
+            UIA_CheckBoxControlTypeId,
+            "Reduce motion (no smooth scrolling or animations)",
+        ),
+        ("307", UIA_ButtonControlTypeId, "Restore defaults"),
+        ("1", UIA_ButtonControlTypeId, "OK"),
+        ("2", UIA_ButtonControlTypeId, "Cancel"),
+    ];
+    for (id, kind, wanted) in controls {
+        let element = shell.until(&format!("dialog control {id} ({wanted:?})"), || {
+            shell
+                .find_id_in(&dialog, id)
+                .filter(|element| unsafe { element.CurrentControlType() }.is_ok_and(|k| k == kind))
+        });
+        assert_eq!(name(&element), wanted, "UIA name of dialog control {id}");
+        assert!(
+            unsafe { element.CurrentIsKeyboardFocusable() }
+                .is_ok_and(|focusable| focusable.as_bool()),
+            "{wanted:?} is keyboard focusable"
+        );
+    }
+    let focused_id = || {
+        unsafe { shell.automation.GetFocusedElement() }
+            .ok()
+            .and_then(|element| unsafe { element.CurrentAutomationId() }.ok())
+            .map(|id| id.to_string())
+    };
+    // Focus starts on the first list; Tab visits every control in order and
+    // wraps around.
+    shell.until("focus on the Color theme list", || {
+        (focused_id().as_deref() == Some("301")).then_some(())
+    });
+    for (id, _, wanted) in controls.iter().skip(1).chain(controls.iter().take(1)) {
+        send_chord_to(shell.shell.id(), &[VK_TAB]);
+        shell.until(&format!("Tab to {wanted:?}"), || {
+            (focused_id().as_deref() == Some(*id)).then_some(())
+        });
+    }
+    // Tab to Text size, choose the next size (110%) and press Enter (OK).
+    send_chord_to(shell.shell.id(), &[VK_TAB]);
+    send_chord_to(shell.shell.id(), &[VK_TAB]);
+    shell.until("focus on the Text size list", || {
+        (focused_id().as_deref() == Some("303")).then_some(())
+    });
+    send_chord_to(shell.shell.id(), &[VK_DOWN]);
+    send_chord_to(shell.shell.id(), &[VK_RETURN]);
+    let saved = shell.until("the saved text size", || {
+        read_settings(&shell.shell).filter(|settings| settings.reading.text_size_percent == 110)
+    });
+    assert_eq!(
+        saved.reading,
+        marknexia_core::reading::ReadingPreferences {
+            text_size_percent: 110,
+            ..marknexia_core::reading::ReadingPreferences::default()
+        }
+    );
+    assert!(shell.find_dialog("Reading preferences").is_none());
+}

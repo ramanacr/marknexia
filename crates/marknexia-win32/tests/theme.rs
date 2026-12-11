@@ -117,3 +117,84 @@ fn high_contrast_uses_system_colors_not_fixed_brand_colors() {
             .all(|color| matches!(color, ColorSpec::System(_)))
     );
 }
+
+/// WCAG relative luminance of a 0xRRGGBB color.
+fn luminance(rgb: u32) -> f64 {
+    let channel = |shift: u32| {
+        let value = f64::from((rgb >> shift) & 0xFF) / 255.0;
+        if value <= 0.039_28 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+fn contrast(a: ColorSpec, b: ColorSpec) -> f64 {
+    let (ColorSpec::Rgb(a), ColorSpec::Rgb(b)) = (a, b) else {
+        panic!("brand palettes use fixed colors");
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn reading_themes_resolve_and_yield_to_high_contrast() {
+    assert_eq!(
+        resolve_theme(ThemePreference::Sepia, true, false),
+        EffectiveTheme::Sepia
+    );
+    assert_eq!(
+        resolve_theme(ThemePreference::Dusk, false, false),
+        EffectiveTheme::Dusk
+    );
+    for preference in [ThemePreference::Sepia, ThemePreference::Dusk] {
+        for os_dark in [false, true] {
+            assert_eq!(
+                resolve_theme(preference, os_dark, true),
+                EffectiveTheme::HighContrast
+            );
+        }
+    }
+    assert!(EffectiveTheme::Dusk.is_dark());
+    assert!(!EffectiveTheme::Sepia.is_dark());
+    assert!(!EffectiveTheme::HighContrast.paints_controls());
+    assert!(!EffectiveTheme::Light.paints_controls());
+    for (index, theme) in ThemePreference::ALL.into_iter().enumerate() {
+        assert_eq!(theme.index(), index);
+        assert_eq!(ThemePreference::from_index(index as isize), theme);
+    }
+    assert_eq!(ThemePreference::from_index(-1), ThemePreference::System);
+    assert_eq!(ThemePreference::from_index(99), ThemePreference::System);
+}
+
+#[test]
+fn reading_theme_text_keeps_readable_contrast() {
+    for theme in [EffectiveTheme::Sepia, EffectiveTheme::Dusk] {
+        let colors = palette(theme);
+        for surface in [colors.background, colors.surface, colors.elevated] {
+            for text in [colors.text, colors.text_secondary] {
+                let ratio = contrast(text, surface);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme:?}: {text:?} on {surface:?} is {ratio:.2}"
+                );
+            }
+        }
+        let ratio = contrast(colors.on_accent, colors.accent);
+        assert!(ratio >= 4.5, "{theme:?}: on-accent is {ratio:.2}");
+        let ratio = contrast(colors.accent, colors.background);
+        assert!(ratio >= 3.0, "{theme:?}: accent is {ratio:.2}");
+    }
+    // Dusk is the low-contrast choice: softer than Dark.
+    assert!(
+        contrast(
+            palette(EffectiveTheme::Dusk).text,
+            palette(EffectiveTheme::Dusk).background
+        ) < contrast(
+            palette(EffectiveTheme::Dark).text,
+            palette(EffectiveTheme::Dark).background
+        )
+    );
+}

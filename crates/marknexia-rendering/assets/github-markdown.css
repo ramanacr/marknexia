@@ -71,10 +71,62 @@
   --marknexia-search-current-foreground: #172000;
 }
 
+/* Reading themes (Rust edition only, RP-1): warm paper and a low-contrast
+   dark. Windows high contrast still wins through forced colors. */
+[data-theme="sepia"] {
+  --color-canvas-default: #f8f1e3;
+  --color-canvas-subtle: #efe5d1;
+  --color-border-default: #d3c3a5;
+  --color-border-muted: #e4d8c0;
+  --color-fg-default: #3b2f22;
+  --color-fg-muted: #6b5c48;
+  --color-fg-subtle: #8f7f68;
+  --color-accent-fg: #8a4b14;
+  --color-accent-emphasis: #6b3a0f;
+  --color-danger-fg: #a8261e;
+  --color-success-fg: #3d6b21;
+  --color-attention-fg: #855600;
+  --color-severe-fg: #924400;
+  --color-scale-gray-1: #e9dfca;
+  --marknexia-control-hover: #e6d9c0;
+  --marknexia-focus: #a35a12;
+  --marknexia-on-primary: #ffffff;
+  --marknexia-important: #6a4c93;
+  --marknexia-search-current-background: #e3a857;
+  --marknexia-search-current-foreground: #2a2016;
+}
+
+[data-theme="dusk"] {
+  --color-canvas-default: #1f232b;
+  --color-canvas-subtle: #2a2f38;
+  --color-border-default: #4a515e;
+  --color-border-muted: #363b46;
+  --color-fg-default: #c9cdd4;
+  --color-fg-muted: #979ca6;
+  --color-fg-subtle: #737884;
+  --color-accent-fg: #8fb8de;
+  --color-accent-emphasis: #6f9cc6;
+  --color-danger-fg: #e08a8a;
+  --color-success-fg: #8fc79a;
+  --color-attention-fg: #d9b46a;
+  --color-severe-fg: #d9a06a;
+  --color-scale-gray-1: #343a45;
+  --marknexia-control-hover: #383e4a;
+  --marknexia-focus: #8fb8de;
+  --marknexia-on-primary: #1c2027;
+  --marknexia-important: #b9a3e0;
+  --marknexia-search-current-background: #d9b46a;
+  --marknexia-search-current-foreground: #1c2027;
+}
+
+/* Reading preferences (Rust edition only, RP-2 to RP-5): the page's
+   reading style sets these; without it the .NET values apply. */
 body {
-  font-family: var(--font-body);
-  font-size: 16px;
-  line-height: 1.5;
+  font-family: var(--marknexia-reading-font, var(--font-body));
+  font-size: var(--marknexia-reading-size, 16px);
+  line-height: var(--marknexia-reading-line-height, 1.5);
+  letter-spacing: var(--marknexia-reading-letter-spacing, normal);
+  word-spacing: var(--marknexia-reading-word-spacing, normal);
   word-wrap: break-word;
   background-color: var(--color-canvas-default);
   color: var(--color-fg-default);
@@ -90,7 +142,7 @@ body {
 .markdown-body {
   box-sizing: border-box;
   min-width: 200px;
-  max-width: 980px;
+  max-width: var(--marknexia-reading-width, 980px);
   margin: 0 auto;
 }
 
@@ -466,6 +518,11 @@ html.marknexia-diagram-expanded body {
 [data-theme="dark"] pre .num, [data-theme="dark"] pre .number, [data-theme="dark"] pre .lit { color: #62c3ff; }
 [data-theme="dark"] pre .type, [data-theme="dark"] pre .attr { color: var(--color-attention-fg); }
 [data-theme="dark"] pre .rem, [data-theme="dark"] pre .comment { color: var(--color-fg-muted); }
+[data-theme="dusk"] pre .kwrd, [data-theme="dusk"] pre .keyword, [data-theme="dusk"] pre .preproc { color: var(--color-accent-fg); }
+[data-theme="dusk"] pre .str, [data-theme="dusk"] pre .string, [data-theme="dusk"] pre .char { color: var(--color-success-fg); }
+[data-theme="dusk"] pre .num, [data-theme="dusk"] pre .number, [data-theme="dusk"] pre .lit { color: var(--marknexia-important); }
+[data-theme="dusk"] pre .type, [data-theme="dusk"] pre .attr { color: var(--color-attention-fg); }
+[data-theme="dusk"] pre .rem, [data-theme="dusk"] pre .comment { color: var(--color-fg-muted); }
 
 @media (prefers-color-scheme: dark) {
   [data-theme="system"] pre .kwrd, [data-theme="system"] pre .keyword, [data-theme="system"] pre .preproc { color: var(--color-accent-fg); }

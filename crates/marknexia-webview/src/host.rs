@@ -620,6 +620,34 @@ impl WebViewHost {
         .map_err(HostError::from_com)
     }
 
+    /// Puts the reading style for `preferences` into the loaded document
+    /// (RP-8): fills or adds the page's `marknexia-reading` style element,
+    /// so the change shows without a reload. Fire and forget, like
+    /// [`Self::scroll_to_anchor`]. The script holds only CSS that
+    /// `marknexia_rendering::reading` builds from closed choices and clamped
+    /// numbers.
+    pub fn set_reading_style(
+        &self,
+        preferences: &marknexia_core::reading::ReadingPreferences,
+    ) -> Result<(), HostError> {
+        let core = self.core.as_ref().ok_or(HostError::Closed)?;
+        if self.document.is_none() || !self.document_loaded() {
+            return Err(HostError::InvalidDocument);
+        }
+        let script: Vec<u16> = marknexia_rendering::reading::reading_style_script(preferences)
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: as in `scroll_to_anchor`.
+        unsafe {
+            core.ExecuteScript(
+                PCWSTR::from_raw(script.as_ptr()),
+                None::<&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ExecuteScriptCompletedHandler>,
+            )
+        }
+        .map_err(HostError::from_com)
+    }
+
     pub fn document_identity(&self) -> Result<(u64, u64), HostError> {
         let document = self.document.as_ref().ok_or(HostError::Closed)?;
         Ok((document.tab_id(), document.document_epoch()))
