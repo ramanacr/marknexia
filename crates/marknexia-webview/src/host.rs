@@ -126,6 +126,60 @@ pub fn scroll_offset_script(top: u32) -> String {
     format!("window.scrollTo({{ left: 0, top: {top}, behavior: 'instant' }})")
 }
 
+/// The script body of [`reading_position_script`]: a function of the
+/// anchor (a JSON string or `null`), its part and the fallback ratio (both
+/// in 1/10 000).
+const READING_POSITION_JS: &str = r"((anchor, part, ratio) => {
+  'use strict';
+  const HEADINGS = 'h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]';
+  const target = () => {
+    const root = document.documentElement;
+    const body = document.body;
+    const height = Math.max(root ? root.scrollHeight : 0, body ? body.scrollHeight : 0);
+    const view = root && root.clientHeight ? root.clientHeight : window.innerHeight;
+    const maxTop = Math.max(0, height - (view || 0));
+    let top = maxTop * ratio / 10000;
+    const heading = anchor === null ? null : document.getElementById(anchor);
+    if (heading && heading.matches(HEADINGS)) {
+      const all = Array.from(document.querySelectorAll(HEADINGS));
+      const index = all.indexOf(heading);
+      const start = heading.getBoundingClientRect().top + window.scrollY;
+      const end = index >= 0 && index + 1 < all.length
+        ? all[index + 1].getBoundingClientRect().top + window.scrollY
+        : height;
+      top = start + Math.max(0, end - start) * part / 10000;
+    }
+    return Math.max(0, Math.min(maxTop, Math.round(top)));
+  };
+  const apply = () => window.scrollTo({ left: 0, top: target(), behavior: 'instant' });
+  apply();
+  let moved = false;
+  for (const type of ['wheel', 'keydown', 'pointerdown', 'touchstart']) {
+    window.addEventListener(type, () => { moved = true; }, { capture: true, once: true, passive: true });
+  }
+  const again = () => { if (!moved) apply(); };
+  if (document.readyState !== 'complete') window.addEventListener('load', again, { once: true });
+  setTimeout(again, 400);
+  setTimeout(again, 1200);
+})";
+
+/// The script that restores a reading position (RS-5): the heading
+/// `anchor`, `part`/10 000 of the way to the next heading, when the page
+/// has that heading; else `ratio`/10 000 of the scroll range. Late content
+/// (images, diagrams) can move the text, so the position is applied again
+/// after the load and twice more within about a second, unless the reader
+/// scrolled, pressed a key or clicked first. The anchor is JSON-encoded,
+/// so document text never becomes script syntax.
+#[must_use]
+pub fn reading_position_script(anchor: Option<&str>, part: u32, ratio: u32) -> String {
+    let anchor = anchor
+        .and_then(|anchor| serde_json::to_string(anchor).ok())
+        .unwrap_or_else(|| "null".to_owned());
+    let part = part.min(10_000);
+    let ratio = ratio.min(10_000);
+    format!("{READING_POSITION_JS}({anchor}, {part}, {ratio})")
+}
+
 use crate::{
     callbacks::CallbackTokens,
     environment::WebViewEnvironment,
@@ -625,6 +679,33 @@ impl WebViewHost {
             return Err(HostError::InvalidDocument);
         }
         let script: Vec<u16> = scroll_offset_script(top)
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: as in `scroll_to_anchor`.
+        unsafe {
+            core.ExecuteScript(
+                PCWSTR::from_raw(script.as_ptr()),
+                None::<&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ExecuteScriptCompletedHandler>,
+            )
+        }
+        .map_err(HostError::from_com)
+    }
+
+    /// Restores a saved reading position in the loaded document (see
+    /// [`reading_position_script`]). Fire and forget, like
+    /// [`Self::scroll_to_anchor`].
+    pub fn restore_reading_position(
+        &self,
+        anchor: Option<&str>,
+        part: u32,
+        ratio: u32,
+    ) -> Result<(), HostError> {
+        let core = self.core.as_ref().ok_or(HostError::Closed)?;
+        if self.document.is_none() || !self.document_loaded() {
+            return Err(HostError::InvalidDocument);
+        }
+        let script: Vec<u16> = reading_position_script(anchor, part, ratio)
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();

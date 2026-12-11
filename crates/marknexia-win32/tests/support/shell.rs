@@ -139,6 +139,7 @@ impl ShellProcess {
             &unique_instance_key(),
             None,
             Some(shell_file),
+            None,
         )
     }
 
@@ -162,6 +163,25 @@ impl ShellProcess {
             None,
             &unique_instance_key(),
             Some(browser_folder),
+            None,
+        )
+    }
+
+    /// Like [`Self::launch`], with `reading_state` written to the isolated
+    /// `reading-state.json` (beside the settings file, RS-2) before the
+    /// shell starts.
+    pub fn launch_with_reading_state(
+        executable: &OsStr,
+        args: &[&OsStr],
+        reading_state: &[u8],
+    ) -> Self {
+        Self::launch_inner(
+            executable,
+            args,
+            None,
+            &unique_instance_key(),
+            None,
+            Some(reading_state),
         )
     }
 
@@ -171,7 +191,7 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         instance_key: &str,
     ) -> Self {
-        Self::launch_inner(executable, args, settings, instance_key, None)
+        Self::launch_inner(executable, args, settings, instance_key, None, None)
     }
 
     fn launch_inner(
@@ -180,6 +200,7 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         instance_key: &str,
         browser_folder: Option<&str>,
+        reading_state: Option<&[u8]>,
     ) -> Self {
         Self::launch_inner_with_shell_file(
             executable,
@@ -188,6 +209,7 @@ impl ShellProcess {
             instance_key,
             browser_folder,
             None,
+            reading_state,
         )
     }
 
@@ -198,6 +220,7 @@ impl ShellProcess {
         instance_key: &str,
         browser_folder: Option<&str>,
         shell_file: Option<&[u8]>,
+        reading_state: Option<&[u8]>,
     ) -> Self {
         let profile =
             std::env::temp_dir().join(format!("marknexia-native-test-{}", unique_suffix()));
@@ -212,6 +235,10 @@ impl ShellProcess {
         if let Some(shell_file) = shell_file {
             std::fs::write(profile.join("rust-shell.json"), shell_file)
                 .expect("write test shell file");
+        }
+        if let Some(reading_state) = reading_state {
+            std::fs::write(profile.join("reading-state.json"), reading_state)
+                .expect("write test reading state");
         }
         let mut command = Command::new(executable);
         command
@@ -251,6 +278,12 @@ impl ShellProcess {
     /// The isolated Rust-only shell file (library folders, interface zoom).
     pub fn shell_file_path(&self) -> PathBuf {
         self.profile.join("rust-shell.json")
+    }
+
+    /// The isolated reading-state file (RS-2); absent until the shell or a
+    /// test writes it.
+    pub fn reading_state_path(&self) -> PathBuf {
+        self.profile.join("reading-state.json")
     }
 
     /// The isolated SBOM path (`MARKNEXIA_SBOM_PATH`); absent until a test

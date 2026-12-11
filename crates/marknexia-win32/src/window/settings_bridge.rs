@@ -15,15 +15,24 @@ const SETTINGS_PATH_VARIABLE: &str = "MARKNEXIA_SETTINGS_PATH";
 /// absolute path that passes the path gate, otherwise `%LOCALAPPDATA%\Marknexia\settings.json`. `None` when no path
 /// is known (no `LOCALAPPDATA`); the shell then runs on defaults.
 pub(super) fn open() -> Option<(SettingsStore, Option<SettingsNotice>)> {
-    if let Some(path) = std::env::var_os(SETTINGS_PATH_VARIABLE)
+    if let Some(path) = override_path() {
+        return Some(SettingsStore::open(path));
+    }
+    SettingsStore::open_default()
+}
+
+/// The settings file that [`open`] uses, without opening it. The
+/// reading-state file sits next to it (RS-2).
+pub(super) fn settings_path() -> Option<PathBuf> {
+    override_path().or_else(marknexia_files::settings_store::default_settings_path)
+}
+
+fn override_path() -> Option<PathBuf> {
+    std::env::var_os(SETTINGS_PATH_VARIABLE)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         // Only a drive or UNC file path: no device, pipe or `\\?\` forms.
         .filter(|path| GatedPath::new(&path.to_string_lossy()).is_ok())
-    {
-        return Some(SettingsStore::open(path));
-    }
-    SettingsStore::open_default()
 }
 
 /// The settings in use: the store's, or the defaults without a store.

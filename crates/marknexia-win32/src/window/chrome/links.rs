@@ -21,6 +21,7 @@ use std::{
 };
 
 use marknexia_core::contracts::DiagnosticSeverity;
+use marknexia_core::reading_state::ReadingPosition;
 use marknexia_files::repository::detect_repository_root;
 use marknexia_navigation::{FileProbe, NavigationOutcome, ResolutionContext};
 use marknexia_webview::{host::document_origin, protocol::PageToHost};
@@ -225,9 +226,14 @@ pub(in crate::window) fn page_messages(hwnd: HWND, messages: Vec<PageToHost>) {
                 document_epoch,
                 top,
                 max_top,
+                anchor,
+                anchor_part,
                 ..
             } => {
-                scrolled(hwnd, tab_id, document_epoch, top);
+                let reading = max_top.map(|max_top| {
+                    ReadingPosition::new(top, max_top, anchor.as_deref(), anchor_part.unwrap_or(0))
+                });
+                scrolled(hwnd, tab_id, document_epoch, top, reading);
                 read_progress(hwnd, tab_id, document_epoch, top, max_top);
             }
             // The scroll range after a load, a resize or a height change:
@@ -626,16 +632,26 @@ fn hover(hwnd: HWND, tab: u64, epoch: u64, href: Option<&str>) {
     }
 }
 
-/// The page's scroll offset, kept for the next history entry.
-fn scrolled(hwnd: HWND, tab: u64, epoch: u64, top: u32) {
+/// The page's scroll offset, kept for the next history entry, and the
+/// reading position of the tab's document (`window::reading_state`).
+fn scrolled(hwnd: HWND, tab: u64, epoch: u64, top: u32, reading: Option<ReadingPosition>) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
-    if !awaiting_document(&state, tab)
-        && is_current(&state, tab, epoch, false)
-        && let Some(location) = state.borrow_mut().chrome.locations.get_mut(&tab)
-    {
-        location.set_scroll_top(top);
+    if awaiting_document(&state, tab) || !is_current(&state, tab, epoch, false) {
+        return;
+    }
+    let path = state
+        .borrow_mut()
+        .chrome
+        .locations
+        .get_mut(&tab)
+        .map(|location| {
+            location.set_scroll_top(top);
+            location.path().to_path_buf()
+        });
+    if let (Some(path), Some(reading)) = (path, reading) {
+        crate::window::reading_state::scrolled(tab, &path, reading);
     }
 }
 

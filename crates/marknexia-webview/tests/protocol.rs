@@ -407,6 +407,17 @@ fn accepts_the_link_adapters_typed_messages() {
             ..
         })
     ));
+    let anchored = br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1280,"maxTop":5000,"anchor":"setup","anchorPart":2500}}"#;
+    assert!(matches!(
+        parse_page_message(anchored, SOURCE, &context()),
+        Ok(PageToHost::ScrollChanged {
+            top: 1280,
+            max_top: Some(5000),
+            anchor: Some(anchor),
+            anchor_part: Some(2500),
+            ..
+        }) if anchor == "setup"
+    ));
     let viewport = br#"{"type":"viewportChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":0,"maxTop":0}}"#;
     assert!(matches!(
         parse_page_message(viewport, SOURCE, &context()),
@@ -451,6 +462,20 @@ fn rejects_malformed_or_foreign_link_messages() {
         ),
         (
             br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1,"maxTop":-5}}"#,
+            MessageError::InvalidPayload,
+        ),
+        // A heading anchor is bounded, without control characters, and its
+        // part is at most 10 000.
+        (
+            br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1,"anchor":"a\u0007"}}"#,
+            MessageError::InvalidPayload,
+        ),
+        (
+            br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1,"anchor":""}}"#,
+            MessageError::InvalidPayload,
+        ),
+        (
+            br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1,"anchor":"a","anchorPart":10001}}"#,
             MessageError::InvalidPayload,
         ),
         // A viewport report needs both numbers.

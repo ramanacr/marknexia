@@ -111,6 +111,9 @@ mod runtime;
 // Native adapters of the portable updater (`marknexia-update`). Hooks into
 // this file are marked "update:".
 mod update_native;
+// Reading progress per document and session restore (Rust edition only,
+// RS-1 to RS-9). Hooks into this file are marked "reading:".
+mod reading_state;
 
 const CLASS_NAME: PCWSTR = w!("MarknexiaRustWindow");
 const TAB_CLASS_NAME: PCWSTR = w!("MarknexiaRustTabStrip");
@@ -327,6 +330,8 @@ pub fn run() -> Result<(), WindowError> {
     }
     .map_err(WindowError::Create)?;
     size_for_dpi(hwnd);
+    // reading: load the reading state before startup renders arrive.
+    reading_state::install(hwnd, health.is_some(), &paths);
     if let Err(error) = initialize(hwnd, instance, paths, health) {
         let _ = unsafe { DestroyWindow(hwnd) };
         return Err(error);
@@ -364,6 +369,8 @@ pub fn run() -> Result<(), WindowError> {
         apply_deferred_render_results(hwnd);
         // runtime: WebView2 setup progress and results.
         runtime::poll(hwnd);
+        // reading: the session restore, saved positions and debounced saves.
+        reading_state::tick(hwnd);
         // Work still queued (its wake-up consumed by a pump inside the tail
         // work) gets exactly one new wake-up, so the loop never blocks.
         input::rearm_wake();
@@ -639,6 +646,8 @@ fn initialize(
     update_window_title(&state);
     // chrome: restore the saved repository, show the chrome state.
     chrome::after_startup(hwnd, &state, document_mode);
+    // reading: restore the saved tabs (checked off the UI thread).
+    reading_state::start_restore(hwnd, &state);
     Ok(())
 }
 
@@ -1271,6 +1280,12 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // reading: its menu item, wake-ups and the end of the Windows session.
+    if message != WM_NCCREATE
+        && let Some(result) = reading_state::handle_message(hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
     // chrome: control notifications, owner-drawn chrome, chrome actions.
     if message != WM_NCCREATE
         && let Some(result) = chrome::handle_message(hwnd, message, wparam, lparam)
@@ -2877,6 +2892,8 @@ unsafe fn set_user_data(hwnd: HWND, value: isize) -> Result<(), Error> {
 }
 
 fn close_state(state: &Rc<RefCell<AppState>>) {
+    // reading: the open tabs and unsaved positions, before anything closes.
+    reading_state::save_on_exit(state);
     input::shutdown(state);
     let (mut session, mut accessibility, apartment, observer, controls) = {
         let mut state = state.borrow_mut();

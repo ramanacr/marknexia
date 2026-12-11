@@ -111,6 +111,23 @@ fn scroll_script_json_encodes_the_anchor() {
 }
 
 #[test]
+fn reading_position_script_json_encodes_the_anchor_and_clamps_numbers() {
+    use marknexia_webview::host::reading_position_script;
+    let script = reading_position_script(Some("setup"), 2_500, 4_000);
+    assert!(script.starts_with("((anchor, part, ratio) => {"));
+    assert!(script.ends_with(r#"})("setup", 2500, 4000)"#));
+    assert!(reading_position_script(None, 0, 0).ends_with("})(null, 0, 0)"));
+    assert!(
+        reading_position_script(Some("a\");alert(1);//"), 99_999, 99_999)
+            .ends_with(r#"})("a\");alert(1);//", 10000, 10000)"#)
+    );
+    // Only the documented headings are anchors; the reader's own input
+    // stops the late re-application.
+    assert!(script.contains("'h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]'"));
+    assert!(script.contains("['wheel', 'keydown', 'pointerdown', 'touchstart']"));
+}
+
+#[test]
 fn the_find_adapter_is_bound_to_the_document_origin() {
     use marknexia_webview::host::{document_origin, find_adapter_script};
     assert_eq!(
