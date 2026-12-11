@@ -392,7 +392,29 @@ fn accepts_the_link_adapters_typed_messages() {
     let scroll = br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1280}}"#;
     assert!(matches!(
         parse_page_message(scroll, SOURCE, &context()),
-        Ok(PageToHost::ScrollChanged { top: 1280, .. })
+        Ok(PageToHost::ScrollChanged {
+            top: 1280,
+            max_top: None,
+            ..
+        })
+    ));
+    let ranged = br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1280,"maxTop":5000}}"#;
+    assert!(matches!(
+        parse_page_message(ranged, SOURCE, &context()),
+        Ok(PageToHost::ScrollChanged {
+            top: 1280,
+            max_top: Some(5000),
+            ..
+        })
+    ));
+    let viewport = br#"{"type":"viewportChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":0,"maxTop":0}}"#;
+    assert!(matches!(
+        parse_page_message(viewport, SOURCE, &context()),
+        Ok(PageToHost::ViewportChanged {
+            top: 0,
+            max_top: 0,
+            ..
+        })
     ));
     let step = br#"{"type":"historyStep","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"back":true}}"#;
     assert!(matches!(
@@ -425,6 +447,15 @@ fn rejects_malformed_or_foreign_link_messages() {
         ),
         (
             br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":-1}}"#,
+            MessageError::InvalidPayload,
+        ),
+        (
+            br#"{"type":"scrollChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1,"maxTop":-5}}"#,
+            MessageError::InvalidPayload,
+        ),
+        // A viewport report needs both numbers.
+        (
+            br#"{"type":"viewportChanged","payload":{"protocol":1,"tabId":7,"documentEpoch":42,"top":1}}"#,
             MessageError::InvalidPayload,
         ),
         (

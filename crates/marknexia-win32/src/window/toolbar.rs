@@ -322,6 +322,13 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
         );
         let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(file, MF_STRING, MENU_CLOSE_TAB, w!("&Close tab\tCtrl+W"));
+        let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            file,
+            MF_STRING,
+            super::chrome::MENU_DETAILS,
+            w!("Document &details\u{2026}\tCtrl+I"),
+        );
         let view = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(view, MF_STRING, MENU_TOGGLE_SIDEBAR, w!("Toggle &sidebar"));
         let _ = AppendMenuW(view, MF_STRING, MENU_FIND, w!("&Find in document\tCtrl+F"));

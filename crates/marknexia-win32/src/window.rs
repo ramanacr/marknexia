@@ -91,6 +91,7 @@ use crate::{
 // Shell chrome ported from the .NET MainWindow (toolbar, menu, sidebar,
 // diagnostics bar, settings). Hooks into this file are marked "chrome:".
 mod chrome;
+mod details;
 mod diagnostics;
 mod dialogs;
 mod menu_theme;
@@ -198,6 +199,8 @@ struct AppState {
     runtime: runtime::RuntimeUi,
     /// The start-page tab (no document), re-rendered on theme changes.
     welcome_tab: Option<u64>,
+    /// Document statistics and scroll progress per tab (`details`).
+    details: details::DetailsState,
 }
 
 impl AppState {
@@ -215,6 +218,7 @@ impl AppState {
             input: input::InputState::default(),
             runtime: runtime::RuntimeUi::new(),
             welcome_tab: None,
+            details: details::DetailsState::default(),
             portable: Rc::new(RefCell::new(PortableAppState::new())),
             controls: None,
             webview: None,
@@ -981,6 +985,7 @@ fn apply_render_outcome(state: &Rc<RefCell<AppState>>, outcome: RenderOutcome) {
         ticket,
         result,
         outline,
+        details,
     } = outcome;
     let portable = Rc::clone(&state.borrow().portable);
     let title = portable
@@ -1000,6 +1005,8 @@ fn apply_render_outcome(state: &Rc<RefCell<AppState>>, outcome: RenderOutcome) {
         return;
     };
     let rendered = result.is_ok();
+    // details: the facts of the document now shown (none after a failure).
+    details::store(state, tab_id, details.filter(|_| rendered));
     let theme = app_theme(state);
     let document = result.or_else(|error| {
         let message = format!("Could not open {title}: {error}");
@@ -1238,7 +1245,11 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
             notice.to_owned()
         } else {
             match state.shell_error.as_deref() {
-                None => "Ready".to_owned(),
+                // Idle: the active document's facts (words, reading time,
+                // percent read, date modified), else "Ready".
+                None => active
+                    .and_then(|tab| state.details.status_text(tab.get()))
+                    .unwrap_or_else(|| "Ready".to_owned()),
                 Some(error) if error.starts_with("WebView2 unavailable") => {
                     "Microsoft Edge WebView2 Runtime is not available; documents cannot be displayed."
                         .to_owned()
