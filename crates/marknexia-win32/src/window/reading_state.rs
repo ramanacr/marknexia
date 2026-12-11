@@ -467,12 +467,23 @@ fn apply_restore(hwnd: HWND, state: &Rc<RefCell<AppState>>, exists: &[bool]) {
             .map(|tab| tab.get())
             .filter(|tab| borrowed.chrome.has_document(*tab))
     };
+    let startup_keys: Vec<String> = startup_paths
+        .iter()
+        .filter_map(|path| document_key(&path.to_string_lossy()))
+        .collect();
     let mut missing = 0_usize;
+    let mut opened = 0_usize;
     for (index, tab) in session.tabs().iter().enumerate() {
         if !exists.get(index).copied().unwrap_or(false) {
             missing += 1;
             continue;
         }
+        let key = document_key(tab.path());
+        if key.as_ref().is_some_and(|key| startup_keys.contains(key)) {
+            // Already open from the command line.
+            continue;
+        }
+        opened += 1;
         if let (Some(position), Some(key)) = (tab.position(), document_key(tab.path())) {
             let position = position.clone();
             with_shell(|shell| shell.session_positions.insert(key, position));
@@ -489,10 +500,14 @@ fn apply_restore(hwnd: HWND, state: &Rc<RefCell<AppState>>, exists: &[bool]) {
             .and_then(|index| session.tabs().get(index))
             .map(|tab| PathBuf::from(tab.path()))
     });
-    if let Some(path) = select {
-        super::input::select_open_document(hwnd, state, &path);
-    } else if let Some(tab) = reader_tab {
-        let _ = super::select_tab_id(hwnd, tab, false);
+    // Nothing was restored: leave the active tab and the keyboard focus as
+    // they are (the restore finishes late and must not move focus).
+    if opened > 0 {
+        if let Some(path) = select {
+            super::input::select_open_document(hwnd, state, &path);
+        } else if let Some(tab) = reader_tab {
+            let _ = super::select_tab_id(hwnd, tab, false);
+        }
     }
     with_shell(|shell| shell.restore = Restore::Done);
     if missing > 0 {
