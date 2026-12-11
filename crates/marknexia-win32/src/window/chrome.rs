@@ -134,6 +134,8 @@ pub(super) const ID_DIAGNOSTIC_ICON: usize = 2022;
 /// The filter box above the repository tree. The breadcrumb row uses
 /// 2060 to 2067 (`breadcrumb`).
 pub(super) const ID_FILTER: usize = 2050;
+/// The zero-size label that names the filter box for UI Automation.
+pub(super) const ID_FILTER_LABEL: usize = 2051;
 pub(super) const ID_OUTLINE_LABEL: usize = 2015;
 pub(super) const ID_TREE_LABEL: usize = 2016;
 pub(super) const ID_RECENT_LABEL: usize = 2017;
@@ -211,6 +213,7 @@ pub(super) struct SidebarControls {
     pub splitter: HWND,
     /// The filter box above the repository tree (repository view only).
     pub filter: HWND,
+    pub filter_label: HWND,
 }
 
 #[derive(Clone, Copy)]
@@ -1853,7 +1856,7 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
     }
     // Copy what painting needs, then release the borrow: painting the
     // lists sends LB_GETTEXT to the list box.
-    let (theme, colors, fonts, dpi, message, compact, bar_width) = {
+    let (theme, colors, fonts, dpi, message, compact, bar_width, crumb_label) = {
         let state = state_of(hwnd)?;
         let state = state.try_borrow().ok()?;
         let fonts = state.chrome.fonts.as_ref()?;
@@ -1867,6 +1870,17 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
                 .flatten(),
             state.chrome.compact == Some(true),
             state.chrome.bar_width,
+            // The window text of a breadcrumb button is its accessible
+            // name; the visible label comes from the model.
+            crumbs::crumb_slot(id)
+                .and_then(|slot| {
+                    state
+                        .chrome
+                        .breadcrumb
+                        .as_ref()
+                        .and_then(|path| path.crumbs.get(slot))
+                })
+                .map(|crumb| crumb.label.clone()),
         )
     };
     let face = toolbar::button_face(id, compact);
@@ -1908,7 +1922,14 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             dpi,
         ),
         (slot, _) if crumbs::crumb_slot(slot).is_some() => {
-            crumbs::draw_crumb(item, theme, colors, fonts.1, dpi);
+            crumbs::draw_crumb(
+                item,
+                theme,
+                colors,
+                fonts.1,
+                dpi,
+                crumb_label.as_deref().unwrap_or(""),
+            );
         }
         (ID_OUTLINE, _) => sidebar::draw_outline_item(item, sidebar, fonts.1, dpi),
         (ID_RECENT, _) => sidebar::draw_recent_item(item, sidebar, (fonts.1, fonts.2), dpi),
@@ -2434,6 +2455,7 @@ fn all_windows(c: &ChromeControls) -> Vec<HWND> {
         c.sidebar.reveal,
         c.sidebar.splitter,
         c.sidebar.filter,
+        c.sidebar.filter_label,
         c.diagnostics.icon,
         c.diagnostics.text,
         c.diagnostics.close,
@@ -2499,6 +2521,7 @@ fn order_controls(c: &ChromeControls, shell: ShellControls) {
         c.sidebar.copy_anchor,
         // The filter box is before the tree's label: the label must stay
         // the control just before the tree.
+        c.sidebar.filter_label,
         c.sidebar.filter,
         c.sidebar.tree_label,
         c.sidebar.tree,
@@ -3222,6 +3245,7 @@ fn annotate_controls(state: &Rc<RefCell<AppState>>) {
         controls.sidebar.outline_label,
         controls.sidebar.tree_label,
         controls.sidebar.recent_label,
+        controls.sidebar.filter_label,
     ] {
         // The list carries the name; its label is not a separate element.
         for property in [
@@ -3523,6 +3547,7 @@ mod tests {
     fn shell_control_ids_are_unique() {
         let mut ids = vec![
             ID_FILTER,
+            ID_FILTER_LABEL,
             super::crumbs::ID_CRUMB_FIRST,
             super::crumbs::ID_CRUMB_FIRST + 1,
             super::crumbs::ID_CRUMB_FIRST + 2,

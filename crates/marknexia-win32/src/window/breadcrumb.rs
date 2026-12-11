@@ -126,7 +126,9 @@ pub(super) fn apply_text(controls: &BreadcrumbControls, model: &Breadcrumb) -> V
     for (slot, window) in controls.crumbs.iter().enumerate() {
         match model.crumbs.get(slot) {
             Some(crumb) => {
-                set_text(*window, &crumb.label);
+                // The window text is the accessible name (a button's UI
+                // Automation name); `draw_crumb` paints the label.
+                set_text(*window, &crumb.name);
                 names.push((*window, crumb.name.clone()));
             }
             None => set_text(*window, ""),
@@ -228,6 +230,7 @@ pub(super) fn draw_crumb(
     colors: Palette,
     font: HFONT,
     dpi: u32,
+    label_text: &str,
 ) {
     let px = |value: u32| i32::try_from(chrome::dip(value, dpi)).unwrap_or(0);
     let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
@@ -284,7 +287,7 @@ pub(super) fn draw_crumb(
             px(4),
         );
     }
-    let mut label: Vec<u16> = chrome::window_text(item.hwndItem).encode_utf16().collect();
+    let mut label: Vec<u16> = label_text.encode_utf16().collect();
     let mut chevron: Vec<u16> = CHEVRON.encode_utf16().collect();
     // SAFETY: the DC and rectangle come from WM_DRAWITEM and are valid for
     // this message; the previous font is selected back.

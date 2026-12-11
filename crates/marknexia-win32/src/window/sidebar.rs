@@ -37,9 +37,9 @@ use windows::{
 use super::{
     WindowError, app_state_handle, child_style,
     chrome::{
-        self, ID_COPY_ANCHOR, ID_FILTER, ID_OUTLINE, ID_OUTLINE_LABEL, ID_RECENT, ID_RECENT_LABEL,
-        ID_REVEAL, ID_SIDEBAR_HEADER, ID_SPLITTER, ID_TREE, ID_TREE_LABEL, SidebarControls, dip,
-        send, set_bounds, wide,
+        self, ID_COPY_ANCHOR, ID_FILTER, ID_FILTER_LABEL, ID_OUTLINE, ID_OUTLINE_LABEL, ID_RECENT,
+        ID_RECENT_LABEL, ID_REVEAL, ID_SIDEBAR_HEADER, ID_SPLITTER, ID_TREE, ID_TREE_LABEL,
+        SidebarControls, dip, send, set_bounds, wide,
     },
     create_child, fill, native_color,
     style::{self, SidebarColors},
@@ -262,6 +262,9 @@ pub(super) fn create(parent: HWND, instance: HINSTANCE) -> Result<SidebarControl
     // The filter box above the repository tree. Shown by `layout` in the
     // repository view only. It is an EDIT, so UI Automation reports an Edit
     // named "Filter repository files" (`chrome::annotate_controls`).
+    // The name comes from the zero-size label just before the box in z-order,
+    // like the lists (`chrome::order_controls`); an annotation also sets it.
+    let filter_label = label(w!("Filter repository files"), ID_FILTER_LABEL)?;
     let filter = create_child(
         parent,
         instance,
@@ -285,6 +288,7 @@ pub(super) fn create(parent: HWND, instance: HINSTANCE) -> Result<SidebarControl
         reveal,
         splitter,
         filter,
+        filter_label,
     })
 }
 
