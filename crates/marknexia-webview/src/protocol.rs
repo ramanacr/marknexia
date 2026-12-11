@@ -234,6 +234,11 @@ pub enum PageToHost {
     /// height minus the viewport height; 0 when the document fits), which
     /// the status bar uses for "% read". It is absent from adapters that do
     /// not send it.
+    ///
+    /// `anchor` is the id of the last heading at or above the top of the
+    /// window, and `anchor_part` how far the window top is from it toward
+    /// the next heading, in units of 1/10 000 (RS-4, reading progress). Both
+    /// are absent without a heading above the window top.
     ScrollChanged {
         protocol: u16,
         document_epoch: u64,
@@ -241,6 +246,10 @@ pub enum PageToHost {
         top: u32,
         #[serde(default)]
         max_top: Option<u32>,
+        #[serde(default)]
+        anchor: Option<String>,
+        #[serde(default)]
+        anchor_part: Option<u32>,
     },
     /// The link adapter: the scroll offset and the scroll range after the
     /// page loaded, was resized or changed height. It carries no history
@@ -353,10 +362,20 @@ impl PageToHost {
                     && (!query.is_empty() || *match_count == 0)
             }
             Self::FindUnavailable { request_id, .. } => *request_id > 0,
+            Self::ScrollChanged {
+                anchor,
+                anchor_part,
+                ..
+            } => {
+                anchor
+                    .as_deref()
+                    .is_none_or(marknexia_core::reading_state::is_valid_anchor)
+                    && anchor_part
+                        .is_none_or(|part| part <= marknexia_core::reading_state::ANCHOR_PART_SCALE)
+            }
             Self::Ready { .. }
             | Self::CopyText { .. }
             | Self::FocusChanged { .. }
-            | Self::ScrollChanged { .. }
             | Self::ViewportChanged { .. }
             | Self::HistoryStep { .. } => true,
         };

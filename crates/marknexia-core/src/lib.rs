@@ -2,6 +2,7 @@
 
 pub mod contracts;
 pub mod reading;
+pub mod reading_state;
 pub mod recent;
 pub mod search_state;
 pub mod settings;

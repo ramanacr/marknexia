@@ -143,6 +143,25 @@ impl ShellProcess {
             None,
             &unique_instance_key(),
             Some(browser_folder),
+            None,
+        )
+    }
+
+    /// Like [`Self::launch`], with `reading_state` written to the isolated
+    /// `reading-state.json` (beside the settings file, RS-2) before the
+    /// shell starts.
+    pub fn launch_with_reading_state(
+        executable: &OsStr,
+        args: &[&OsStr],
+        reading_state: &[u8],
+    ) -> Self {
+        Self::launch_inner(
+            executable,
+            args,
+            None,
+            &unique_instance_key(),
+            None,
+            Some(reading_state),
         )
     }
 
@@ -152,7 +171,7 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         instance_key: &str,
     ) -> Self {
-        Self::launch_inner(executable, args, settings, instance_key, None)
+        Self::launch_inner(executable, args, settings, instance_key, None, None)
     }
 
     fn launch_inner(
@@ -161,6 +180,7 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         instance_key: &str,
         browser_folder: Option<&str>,
+        reading_state: Option<&[u8]>,
     ) -> Self {
         let profile =
             std::env::temp_dir().join(format!("marknexia-native-test-{}", unique_suffix()));
@@ -171,6 +191,10 @@ impl ShellProcess {
         let settings_path = profile.join("settings.json");
         if let Some(settings) = settings {
             std::fs::write(&settings_path, settings).expect("write test settings");
+        }
+        if let Some(reading_state) = reading_state {
+            std::fs::write(profile.join("reading-state.json"), reading_state)
+                .expect("write test reading state");
         }
         let mut command = Command::new(executable);
         command
@@ -205,6 +229,12 @@ impl ShellProcess {
     /// The isolated settings file the shell reads and writes.
     pub fn settings_path(&self) -> PathBuf {
         self.profile.join("settings.json")
+    }
+
+    /// The isolated reading-state file (RS-2); absent until the shell or a
+    /// test writes it.
+    pub fn reading_state_path(&self) -> PathBuf {
+        self.profile.join("reading-state.json")
     }
 
     /// The isolated SBOM path (`MARKNEXIA_SBOM_PATH`); absent until a test

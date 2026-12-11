@@ -355,6 +355,13 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             MENU_PREFERENCES,
             w!("Reading &preferences..."),
         );
+        // Rust edition only (RS-8); the check mark follows the choice.
+        let _ = AppendMenuW(
+            settings,
+            MF_STRING,
+            super::reading_state::MENU_RESTORE_TABS,
+            w!("Restore open &tabs at start"),
+        );
         let help = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(help, MF_STRING, MENU_HELP, w!("&Keyboard shortcuts"));
         let _ = AppendMenuW(
