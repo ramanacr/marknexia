@@ -64,16 +64,17 @@ use windows::{
                 DRAWITEMSTRUCT, HTREEITEM, MEASUREITEMSTRUCT, NMHDR, NMTREEVIEWW, SetWindowTheme,
             },
             Input::KeyboardAndMouse::{
-                EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_RETURN,
-                VK_SHIFT, VK_SPACE, VK_TAB,
+                EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE,
+                VK_MENU, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
             },
             WindowsAndMessaging::{
-                CheckMenuItem, GetNextDlgTabItem, GetWindowThreadProcessId, HMENU, HWND_TOP,
-                IsChild, IsWindow, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED, MSG, PostMessageW,
-                SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-                SetWindowPos, SetWindowTextW, ShowWindow, WM_APP, WM_COMMAND, WM_CTLCOLOREDIT,
+                CheckMenuItem, GetNextDlgTabItem, GetWindowTextLengthW, GetWindowTextW,
+                GetWindowThreadProcessId, HMENU, HWND_TOP, IsChild, IsWindow, KillTimer,
+                MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED, MSG, PostMessageW, SW_HIDE, SW_SHOWNA,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetTimer, SetWindowPos,
+                SetWindowTextW, ShowWindow, WM_APP, WM_COMMAND, WM_CTLCOLOREDIT,
                 WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN, WM_MEASUREITEM,
-                WM_MENUCHAR, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN,
+                WM_MENUCHAR, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN, WM_TIMER,
             },
         },
     },
@@ -82,6 +83,7 @@ use windows::{
 
 use super::{
     AppState, ShellControls, WM_OPEN_DIALOG, WindowError, app_state_handle,
+    breadcrumb::{self as crumbs, BreadcrumbControls},
     diagnostics::{self, DiagnosticsControls},
     dialogs, execute_command, menu_theme, move_child, native_color, open_document, palette, reflow,
     refresh_status, restore_session, select_tab_id, settings_bridge, shell_ops, sidebar,
@@ -90,6 +92,7 @@ use super::{
     update_theme,
 };
 use crate::{
+    breadcrumb::Breadcrumb,
     chrome_model::{
         ANCHOR_COPY_FAILED, ChromeCommand, DIAGNOSTICS_COPIED, DiagnosticsBar, DiagnosticsFacts,
         OutlineEntry, REPOSITORY_INCOMPLETE_NOTICE, SBOM_COPIED, SBOM_FAILED, SBOM_MISSING,
@@ -103,6 +106,7 @@ use crate::{
     keyboard::ShellCommand,
     layout::{Dip, PixelRect, ShellLayout},
     theme::{ColorSpec, EffectiveTheme, SystemColorRole, ThemePreference},
+    tree_filter::{self, FilterEntry, FilterView},
 };
 
 /// Runs queued chrome actions outside the control notification.
@@ -127,6 +131,9 @@ pub(super) const ID_SPLITTER: usize = 2014;
 pub(super) const ID_DIAGNOSTIC_TEXT: usize = 2020;
 pub(super) const ID_DIAGNOSTIC_CLOSE: usize = 2021;
 pub(super) const ID_DIAGNOSTIC_ICON: usize = 2022;
+/// The filter box above the repository tree. The breadcrumb row uses
+/// 2060 to 2067 (`breadcrumb`).
+pub(super) const ID_FILTER: usize = 2050;
 pub(super) const ID_OUTLINE_LABEL: usize = 2015;
 pub(super) const ID_TREE_LABEL: usize = 2016;
 pub(super) const ID_RECENT_LABEL: usize = 2017;
@@ -162,6 +169,13 @@ const ID_STATUS: usize = 1005;
 /// The find bar's count text (`find::native::COUNT_ID`).
 const ID_FIND_COUNT: usize = 1010;
 
+/// `EN_CHANGE` from the filter box.
+const EN_CHANGE: usize = 0x0300;
+/// The debounce timer of the filter box and its delay: the tree is filtered
+/// once typing pauses.
+const FILTER_TIMER: usize = 0x4D58_4654;
+const FILTER_DELAY_MS: u32 = 200;
+
 const CBN_SELCHANGE: usize = 1;
 const LBN_SELCHANGE: usize = 1;
 const LBN_DBLCLK: usize = 2;
@@ -177,6 +191,8 @@ const TVM_SETBKCOLOR: u32 = 0x111D;
 const TVM_SETTEXTCOLOR: u32 = 0x111E;
 const WM_SETFONT: u32 = 0x0030;
 const REPOSITORY_LOAD_FAILED: &str = "The repository tree could not be loaded.";
+const FILTER_FAILED: &str = "The file filter could not start.";
+const FOLDER_NOT_IN_TREE: &str = "The folder is not in the repository tree.";
 
 #[derive(Clone, Copy)]
 pub(super) struct SidebarControls {
@@ -193,12 +209,15 @@ pub(super) struct SidebarControls {
     pub copy_anchor: HWND,
     pub reveal: HWND,
     pub splitter: HWND,
+    /// The filter box above the repository tree (repository view only).
+    pub filter: HWND,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct ChromeControls {
     pub toolbar: Toolbar,
     pub sidebar: SidebarControls,
+    pub breadcrumb: BreadcrumbControls,
     pub diagnostics: DiagnosticsControls,
     pub menu: Option<HMENU>,
     /// The tooltip window for the toolbar and sidebar buttons.
@@ -297,6 +316,10 @@ enum ChromeAction {
     /// A failed link render restored the tab's previous document: its
     /// header follows.
     TabTitle(u64),
+    /// The filter box text changed: the debounce timer starts again.
+    FilterChanged,
+    /// A breadcrumb folder button: reveal its folder in the tree.
+    RevealCrumb(usize),
     Sync,
 }
 
@@ -313,6 +336,13 @@ enum WorkerResult {
     Tree {
         generation: u64,
         result: Result<TreeArena, ScanError>,
+    },
+    /// The tree reduced to the files that match the filter box text. Dropped
+    /// when the text or the tree changed meanwhile.
+    Filtered {
+        generation: u64,
+        tree_generation: u64,
+        view: FilterView,
     },
     DetectedRoot(Option<PathBuf>),
     /// The visible recent files (gated, existing), for one listing request.
@@ -479,10 +509,21 @@ pub(super) struct ChromeState {
     saved_root: Option<PathBuf>,
     detecting_root: bool,
     root_cancel: Option<Arc<AtomicBool>>,
-    tree: TreeArena,
+    /// Shared with the filter worker, which reads it off the UI thread.
+    tree: Arc<TreeArena>,
     tree_populated: BTreeSet<usize>,
     tree_dirty: bool,
     tree_generation: u64,
+    /// The normalized filter box text the tree follows; empty: no filter.
+    filter_query: String,
+    filter_generation: u64,
+    /// The tree reduced to `filter_query`, once the worker finished.
+    filter_view: Option<FilterView>,
+    /// The match count of a new filter result, for assistive technology.
+    filter_announce: Option<String>,
+    /// The path row of the active document, when it has one. The controls
+    /// show it after the next `sync_ui`.
+    breadcrumb: Option<Breadcrumb>,
     /// The generation of the tree shown in the control (item lParams).
     tree_shown: u32,
     tree_cancel: Option<Arc<AtomicBool>>,
@@ -535,10 +576,15 @@ impl ChromeState {
             saved_root: None,
             detecting_root: false,
             root_cancel: None,
-            tree: TreeArena::default(),
+            tree: Arc::default(),
             tree_populated: BTreeSet::new(),
             tree_dirty: false,
             tree_generation: 0,
+            filter_query: String::new(),
+            filter_generation: 0,
+            filter_view: None,
+            filter_announce: None,
+            breadcrumb: None,
             tree_shown: 0,
             tree_cancel: None,
             recent_dirty: true,
@@ -600,6 +646,66 @@ impl ChromeState {
             Dip(sidebar_width_dip(self.sidebar_width))
         };
         (width, self.diagnostics.is_open())
+    }
+
+    /// Whether the breadcrumb row has a document to show (for
+    /// `ShellLayoutRequest`).
+    pub(super) fn breadcrumb_visible(&self) -> bool {
+        self.breadcrumb.is_some()
+    }
+
+    /// Follows the filter box: `query` (already normalized) replaces the
+    /// current one. An empty query brings the full tree back at once; any
+    /// other starts a worker that reduces the tree off the UI thread.
+    fn set_filter(&mut self, query: String) {
+        if query == self.filter_query {
+            return;
+        }
+        self.filter_query = query;
+        self.filter_generation = self.filter_generation.wrapping_add(1);
+        self.filter_view = None;
+        if self.filter_query.is_empty() {
+            self.show_full_tree();
+        } else {
+            self.start_filter();
+        }
+    }
+
+    /// Fills the control with the unfiltered tree: the root and its
+    /// children; deeper folders fill on expansion.
+    fn show_full_tree(&mut self) {
+        self.tree_populated.clear();
+        if self.tree.root().is_some() {
+            self.tree_populated.insert(0);
+        }
+        self.tree_dirty = true;
+        self.post(ChromeAction::Sync);
+    }
+
+    /// Reduces the tree to `filter_query` on a worker. A tree still being
+    /// scanned is filtered when it arrives.
+    fn start_filter(&mut self) {
+        if self.tree.root().is_none() {
+            return;
+        }
+        let generation = self.filter_generation;
+        let tree_generation = self.tree_generation;
+        let tree = Arc::clone(&self.tree);
+        let query = self.filter_query.clone();
+        let started = self.link.spawn("marknexia-tree-filter", move || {
+            let view = tree_filter::filter_tree(&tree, &query, tree_filter::MAX_MATCHES);
+            Some(WorkerResult::Filtered {
+                generation,
+                tree_generation,
+                view,
+            })
+        });
+        if !started {
+            // Without a worker the full tree comes back; say so.
+            self.filter_query.clear();
+            self.show_full_tree();
+            self.diagnostic(FILTER_FAILED, DiagnosticSeverity::Warning);
+        }
     }
 
     /// Records the document a render is for. The first render of a path in
@@ -866,6 +972,7 @@ pub(super) fn install(
     sidebar::register_splitter(instance)?;
     let toolbar = toolbar::create(hwnd, instance)?;
     let sidebar_controls = sidebar::create(hwnd, instance)?;
+    let breadcrumb_controls = crumbs::create(hwnd, instance)?;
     let diagnostics_controls = diagnostics::create(hwnd, instance)?;
     let menu = toolbar::create_menu(hwnd, updater::menu_enabled());
     // .NET `ToolTipService.ToolTip` texts; a missing tooltip window only
@@ -899,6 +1006,7 @@ pub(super) fn install(
     let controls = ChromeControls {
         toolbar,
         sidebar: sidebar_controls,
+        breadcrumb: breadcrumb_controls,
         diagnostics: diagnostics_controls,
         menu,
         tooltip,
@@ -914,7 +1022,10 @@ pub(super) fn install(
             controls.sidebar.copy_anchor,
             controls.sidebar.reveal,
             controls.diagnostics.close,
-        ] {
+        ]
+        .into_iter()
+        .chain(controls.breadcrumb.crumbs)
+        {
             style::track_hover(button, style::HoverKind::Button);
         }
         for list in [controls.sidebar.outline, controls.sidebar.recent] {
@@ -1032,8 +1143,90 @@ pub(super) fn handle_message(
             apply_worker_results(hwnd);
             Some(LRESULT(0))
         }
+        // The filter box paused: filter the tree. A busy state leaves the
+        // timer running, so it fires again.
+        WM_TIMER if wparam.0 == FILTER_TIMER => {
+            if apply_filter_now(hwnd) {
+                // SAFETY: stops this thread's own timer.
+                let _ = unsafe { KillTimer(Some(hwnd), FILTER_TIMER) };
+            }
+            Some(LRESULT(0))
+        }
         _ => None,
     }
+}
+
+/// The text of a control of this thread.
+pub(super) fn window_text(window: HWND) -> String {
+    // SAFETY: plain queries of a control of this thread; the buffer is
+    // writable and one unit longer than the text.
+    unsafe {
+        let length = usize::try_from(GetWindowTextLengthW(window)).unwrap_or(0);
+        let mut buffer = vec![0_u16; length + 1];
+        let copied = usize::try_from(GetWindowTextW(window, &mut buffer)).unwrap_or(0);
+        String::from_utf16_lossy(&buffer[..copied.min(length)])
+    }
+}
+
+/// The filter box and the tree, copied out of the state.
+fn filter_controls(hwnd: HWND) -> Option<(HWND, HWND)> {
+    let state = state_of(hwnd)?;
+    let state = state.try_borrow().ok()?;
+    state
+        .chrome
+        .controls
+        .map(|controls| (controls.sidebar.filter, controls.sidebar.tree))
+}
+
+/// Applies the filter box text to the tree. `false` when the state was
+/// busy and nothing was applied.
+fn apply_filter_now(hwnd: HWND) -> bool {
+    let Some((edit, _)) = filter_controls(hwnd) else {
+        return true;
+    };
+    let query = tree_filter::normalize_query(&window_text(edit));
+    let Some(state) = state_of(hwnd) else {
+        return true;
+    };
+    let Ok(mut state) = state.try_borrow_mut() else {
+        return false;
+    };
+    state.chrome.set_filter(query);
+    true
+}
+
+/// Keys in the filter box, tried before the shell's own key routing:
+/// Escape clears the text (and does not close the find bar), Enter and the
+/// Down arrow filter at once and move to the tree. An empty box leaves
+/// Escape to the shell.
+pub(super) fn translate_filter_key(hwnd: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN {
+        return false;
+    }
+    let key = msg.wParam.0 as u16;
+    if ![VK_ESCAPE.0, VK_RETURN.0, VK_DOWN.0].contains(&key) {
+        return false;
+    }
+    let Some((edit, tree)) = filter_controls(hwnd) else {
+        return false;
+    };
+    if msg.hwnd != edit || key_down(VK_CONTROL.0) || key_down(VK_MENU.0) || key_down(VK_SHIFT.0) {
+        return false;
+    }
+    if key == VK_ESCAPE.0 {
+        if window_text(edit).is_empty() {
+            return false;
+        }
+        set_text(edit, "");
+        let _ = apply_filter_now(hwnd);
+        return true;
+    }
+    let _ = apply_filter_now(hwnd);
+    // SAFETY: focus change among this window's own children.
+    unsafe {
+        let _ = SetFocus(Some(tree));
+    }
+    true
 }
 
 /// The shell's menu bar, read from the window (no state borrow).
@@ -1067,6 +1260,25 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
     }
     if key == VK_TAB.0 {
         return move_focus(hwnd, shift);
+    }
+    if key == VK_RETURN.0 {
+        // Space presses a breadcrumb button natively; Enter does the same.
+        // SAFETY: reads this thread's focus window and its control id.
+        let focused = unsafe { GetFocus() };
+        let slot = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(focused) }
+            .ok()
+            .filter(|parent| *parent == hwnd)
+            .and_then(|_| {
+                usize::try_from(unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(focused)
+                })
+                .ok()
+            })
+            .and_then(crumbs::crumb_slot);
+        if let Some(slot) = slot {
+            run_action(hwnd, ChromeAction::RevealCrumb(slot));
+            return true;
+        }
     }
     if key == VK_RETURN.0 || key == VK_SPACE.0 {
         let lists = state_of(hwnd).and_then(|state| {
@@ -1337,6 +1549,15 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
         });
         drop(previous);
     }
+    // The path row model and its font, copied out of the state.
+    let breadcrumb = state.try_borrow().ok().and_then(|state| {
+        state.chrome.fonts.as_ref().map(|fonts| {
+            (
+                state.chrome.breadcrumb.clone().unwrap_or_default(),
+                fonts.text,
+            )
+        })
+    });
     with_controls(&state, |controls| {
         toolbar::layout(controls, shell.command, layout.command_bar, dpi, compact);
         sidebar::layout(
@@ -1356,6 +1577,16 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
         unsafe {
             let _ = InvalidateRect(Some(shell.command), None, true);
             let _ = InvalidateRect(Some(controls.toolbar.folder), None, true);
+        }
+        if let Some((model, font)) = &breadcrumb {
+            crumbs::layout(
+                hwnd,
+                &controls.breadcrumb,
+                model,
+                layout.breadcrumb,
+                *font,
+                dpi,
+            );
         }
         diagnostics::layout(&controls.diagnostics, layout.diagnostics, dpi);
         let open = diagnostics_open && layout.diagnostics.height > 0;
@@ -1472,6 +1703,10 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         MENU_CHECK_UPDATES if clicked => ChromeAction::Command(ChromeCommand::CheckForUpdates),
         ID_COPY_ANCHOR if clicked => ChromeAction::CopyAnchor,
         ID_REVEAL if clicked => ChromeAction::Reveal,
+        ID_FILTER if code == EN_CHANGE => ChromeAction::FilterChanged,
+        _ if clicked && crumbs::crumb_slot(id).is_some() => {
+            ChromeAction::RevealCrumb(id - crumbs::ID_CRUMB_FIRST)
+        }
         ID_DIAGNOSTIC_CLOSE if clicked => ChromeAction::DismissDiagnostic,
         ID_THEME if code == CBN_SELCHANGE => {
             let selected = send(HWND(lparam.0 as *mut c_void), CB_GETCURSEL, 0, 0).0;
@@ -1602,7 +1837,7 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
         return Some(LRESULT(1));
     }
     let id = item.CtlID as usize;
-    if !matches!(
+    if !(matches!(
         id,
         ID_DIAGNOSTIC_ICON
             | ID_DIAGNOSTIC_CLOSE
@@ -1611,7 +1846,8 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             | ID_COPY_ANCHOR
             | ID_REVEAL
             | ID_THEME
-    ) && toolbar::button_face(id, false).is_none()
+    ) || crumbs::crumb_slot(id).is_some())
+        && toolbar::button_face(id, false).is_none()
     {
         return None;
     }
@@ -1671,6 +1907,9 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             buttons,
             dpi,
         ),
+        (slot, _) if crumbs::crumb_slot(slot).is_some() => {
+            crumbs::draw_crumb(item, theme, colors, fonts.1, dpi);
+        }
         (ID_OUTLINE, _) => sidebar::draw_outline_item(item, sidebar, fonts.1, dpi),
         (ID_RECENT, _) => sidebar::draw_recent_item(item, sidebar, (fonts.1, fonts.2), dpi),
         (ID_THEME, _) => toolbar::draw_theme_item(
@@ -1739,17 +1978,26 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
     let (background, text) = match (message, id) {
         (WM_CTLCOLORSTATIC, ID_SIDEBAR_HEADER) => (sidebar.background, sidebar.muted),
         (WM_CTLCOLORLISTBOX, ID_OUTLINE | ID_RECENT) => (sidebar.background, sidebar.text),
-        (WM_CTLCOLORSTATIC, ID_BRAND_NAME | ID_BRAND_TAGLINE | ID_STATUS | ID_FIND_COUNT)
-        | (WM_CTLCOLOREDIT, ID_FIND_EDIT)
+        (
+            WM_CTLCOLORSTATIC,
+            ID_BRAND_NAME
+            | ID_BRAND_TAGLINE
+            | ID_STATUS
+            | ID_FIND_COUNT
+            | crumbs::ID_CRUMB_DOCUMENT,
+        )
+        | (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER)
             if high_contrast =>
         {
             window_pair
         }
-        (WM_CTLCOLORSTATIC, ID_BRAND_NAME) => (colors.surface, colors.text),
+        (WM_CTLCOLORSTATIC, ID_BRAND_NAME | crumbs::ID_CRUMB_DOCUMENT) => {
+            (colors.surface, colors.text)
+        }
         (WM_CTLCOLORSTATIC, ID_BRAND_TAGLINE | ID_STATUS | ID_FIND_COUNT) => {
             (colors.surface, colors.text_secondary)
         }
-        (WM_CTLCOLOREDIT, ID_FIND_EDIT) => (colors.surface, colors.text),
+        (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER) => (colors.surface, colors.text),
         _ => return None,
     };
     let (background, text) = (native_color(background), native_color(text));
@@ -1826,7 +2074,74 @@ fn run_action(hwnd: HWND, action: ChromeAction) {
                 links::rename_tab(&state, tab, &path);
             }
         }
+        ChromeAction::FilterChanged => {
+            // Every change starts the delay again, so the tree is filtered
+            // once typing pauses. SetTimer with the same id replaces it.
+            // SAFETY: a timer of this thread's own window; no callback.
+            let _ = unsafe { SetTimer(Some(hwnd), FILTER_TIMER, FILTER_DELAY_MS, None) };
+        }
+        ChromeAction::RevealCrumb(slot) => reveal_crumb(hwnd, slot),
         ChromeAction::Sync => sync_ui(hwnd),
+    }
+}
+
+/// A breadcrumb folder button: shows its folder in the repository tree.
+/// The tree view opens first, a filter that hides the folder is cleared,
+/// the folders above it expand, and the folder is selected with focus.
+fn reveal_crumb(hwnd: HWND, slot: usize) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    let folder = state.try_borrow().ok().and_then(|state| {
+        state
+            .chrome
+            .breadcrumb
+            .as_ref()
+            .and_then(|path| path.crumbs.get(slot))
+            .map(|crumb| crumb.folder.clone())
+    });
+    let Some(folder) = folder else {
+        return;
+    };
+    // Any filter goes first: the folder may not match it.
+    if let Some((edit, _)) = filter_controls(hwnd)
+        && !window_text(edit).is_empty()
+    {
+        set_text(edit, "");
+        let _ = apply_filter_now(hwnd);
+    }
+    // The tree view and the pane are open, so the tree can take focus.
+    let portable = Rc::clone(&state.borrow().portable);
+    if !portable.borrow().sidebar_visible() {
+        portable.borrow_mut().set_sidebar_visible(true);
+    }
+    set_mode(hwnd, SidebarMode::Repository);
+    relayout(hwnd, &state);
+    sync_ui(hwnd);
+    let (tree, generation, chain) = {
+        let Ok(state) = state.try_borrow() else {
+            return;
+        };
+        let chrome = &state.chrome;
+        (
+            chrome.controls.map(|controls| controls.sidebar.tree),
+            chrome.tree_shown,
+            chrome.tree.folder_chain(&folder),
+        )
+    };
+    let Some(tree) = tree else {
+        return;
+    };
+    let revealed = chain.is_some_and(|chain| sidebar::reveal_chain(tree, generation, &chain));
+    if revealed {
+        // SAFETY: focus change among this window's own children.
+        unsafe {
+            let _ = SetFocus(Some(tree));
+        }
+    } else {
+        with_chrome(hwnd, |chrome| {
+            chrome.diagnostic(FOLDER_NOT_IN_TREE, DiagnosticSeverity::Warning);
+        });
     }
 }
 
@@ -2096,8 +2411,8 @@ fn with_controls(state: &Rc<RefCell<AppState>>, apply: impl FnOnce(&ChromeContro
     }
 }
 
-fn all_windows(c: &ChromeControls) -> [HWND; 23] {
-    [
+fn all_windows(c: &ChromeControls) -> Vec<HWND> {
+    let mut windows = vec![
         c.toolbar.toggle,
         c.toolbar.brand_name,
         c.toolbar.brand_tagline,
@@ -2118,10 +2433,13 @@ fn all_windows(c: &ChromeControls) -> [HWND; 23] {
         c.sidebar.copy_anchor,
         c.sidebar.reveal,
         c.sidebar.splitter,
+        c.sidebar.filter,
         c.diagnostics.icon,
         c.diagnostics.text,
         c.diagnostics.close,
-    ]
+    ];
+    windows.extend(c.breadcrumb.windows());
+    windows
 }
 
 /// The chrome fonts: body text for controls and lists, the heading font
@@ -2155,10 +2473,11 @@ fn apply_fonts(
     }
 }
 
-/// Tab order follows the visual order: toolbar, tab strip, sidebar,
-/// document, find bar, diagnostics, status.
+/// Tab order follows the visual order: toolbar, tab strip, sidebar, find
+/// bar, breadcrumb path, diagnostics, status; the document follows the last
+/// chrome control.
 fn order_controls(c: &ChromeControls, shell: ShellControls) {
-    let order = [
+    let mut order = vec![
         c.toolbar.toggle,
         c.toolbar.brand_name,
         c.toolbar.brand_tagline,
@@ -2178,6 +2497,9 @@ fn order_controls(c: &ChromeControls, shell: ShellControls) {
         c.sidebar.outline_label,
         c.sidebar.outline,
         c.sidebar.copy_anchor,
+        // The filter box is before the tree's label: the label must stay
+        // the control just before the tree.
+        c.sidebar.filter,
         c.sidebar.tree_label,
         c.sidebar.tree,
         c.sidebar.reveal,
@@ -2185,11 +2507,14 @@ fn order_controls(c: &ChromeControls, shell: ShellControls) {
         c.sidebar.recent,
         c.sidebar.splitter,
         shell.find,
+    ];
+    order.extend(c.breadcrumb.windows());
+    order.extend([
         c.diagnostics.icon,
         c.diagnostics.text,
         c.diagnostics.close,
         shell.status,
-    ];
+    ]);
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     // SAFETY: z-order changes among this window's own children.
     let _ = unsafe { SetWindowPos(order[0], Some(HWND_TOP), 0, 0, 0, 0, flags) };
@@ -2756,16 +3081,40 @@ fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
                             .diagnostics
                             .show(REPOSITORY_INCOMPLETE_NOTICE, DiagnosticSeverity::Warning);
                     }
-                    chrome.tree = arena;
+                    chrome.tree = Arc::new(arena);
                     chrome.tree_populated.clear();
                     chrome.tree_populated.insert(0);
-                    chrome.tree_dirty = true;
+                    chrome.filter_view = None;
+                    if chrome.filter_query.is_empty() {
+                        chrome.tree_dirty = true;
+                    } else {
+                        // The new tree shows once it is filtered. Until
+                        // then the items in the control belong to the
+                        // old tree: none matches the shown generation.
+                        chrome.tree_shown = 0;
+                        chrome.filter_generation = chrome.filter_generation.wrapping_add(1);
+                        chrome.start_filter();
+                    }
                 }
                 Err(ScanError::Cancelled) => {}
                 Err(_) => chrome
                     .diagnostics
                     .show(REPOSITORY_LOAD_FAILED, DiagnosticSeverity::Warning),
             }
+        }
+        WorkerResult::Filtered {
+            generation,
+            tree_generation,
+            view,
+        } if generation == chrome.filter_generation
+            && tree_generation == chrome.tree_generation =>
+        {
+            chrome.filter_announce = Some(tree_filter::match_summary(view.matches, view.truncated));
+            // Every folder of the view is filled: expanding one inserts
+            // nothing more.
+            chrome.tree_populated = view.folder_indices().collect();
+            chrome.filter_view = Some(view);
+            chrome.tree_dirty = true;
         }
         WorkerResult::DetectedRoot(root) => {
             chrome.detecting_root = false;
@@ -2779,6 +3128,8 @@ fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
                 chrome.repository_root = Some(root.clone());
                 chrome.save(|settings| settings.repository_root = Some(text));
                 chrome.start_tree(&root);
+                // The path row of the open document follows the root.
+                chrome.post(ChromeAction::Sync);
             }
         }
         WorkerResult::RootChecked { root, exists } => {
@@ -2804,6 +3155,7 @@ fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
         }
         WorkerResult::ExternalOpened(Err(error)) => links::external_failed(chrome, &error),
         WorkerResult::Tree { .. }
+        | WorkerResult::Filtered { .. }
         | WorkerResult::Recent { .. }
         | WorkerResult::OpenChecked { .. }
         | WorkerResult::FolderChecked { .. }
@@ -2819,6 +3171,14 @@ fn apply_worker_result(chrome: &mut ChromeState, result: WorkerResult) {
 
 /// The tree root and its children, copied for filling the control.
 type TreeSnapshot = (TreeNode, Vec<(usize, TreeNode)>);
+
+/// What to put into the tree control.
+enum TreeFill {
+    /// The unfiltered tree (`None`: no repository).
+    Full(Option<TreeSnapshot>),
+    /// The tree reduced by the filter box, every folder filled.
+    Filtered(Vec<FilterEntry>),
+}
 
 /// Gives the chrome controls their accessible names. List boxes, tree
 /// views, combo boxes and tab controls take their MSAA/UIA name from a
@@ -2846,6 +3206,7 @@ fn annotate_controls(state: &Rc<RefCell<AppState>>) {
         (controls.sidebar.tree, SidebarMode::Repository.list_name()),
         (controls.sidebar.recent, SidebarMode::Recent.list_name()),
         (controls.sidebar.splitter, "Resize sidebar"),
+        (controls.sidebar.filter, "Filter repository files"),
         (controls.toolbar.theme, "Theme"),
     ];
     if let Some(shell) = shell {
@@ -2922,14 +3283,18 @@ fn sync_ui(hwnd: HWND) {
         selector: Option<HWND>,
         outline: Option<Vec<OutlineEntry>>,
         recent: Option<Vec<String>>,
-        tree: Option<Option<TreeSnapshot>>,
+        tree: Option<TreeFill>,
         back: bool,
         forward: bool,
         reload: bool,
         remote: bool,
         text_diagrams: bool,
         mode: SidebarMode,
-        header: &'static str,
+        header: String,
+        /// The path row to show, when it changed (`Some(None)`: none).
+        breadcrumb: Option<Option<Breadcrumb>>,
+        names: Option<IAccPropServices>,
+        filter_announce: Option<String>,
         diagnostic: Option<String>,
         announce: Option<String>,
         severity: Option<&'static str>,
@@ -2982,19 +3347,40 @@ fn sync_ui(hwnd: HWND) {
             chrome.tree_dirty = false;
             // Only the low 32 bits travel in item lParams.
             chrome.tree_shown = chrome.tree_generation as u32;
-            chrome.tree.root().map(|root| {
+            if let Some(view) = &chrome.filter_view {
+                return TreeFill::Filtered(view.entries.clone());
+            }
+            TreeFill::Full(chrome.tree.root().map(|root| {
                 let children = root
                     .children
                     .iter()
                     .filter_map(|index| chrome.tree.node(*index).map(|n| (*index, n.clone())))
                     .collect();
                 (root.clone(), children)
-            })
+            }))
         });
-        let header = match chrome.mode {
-            SidebarMode::Repository => repository_header(chrome.tree.incomplete()),
-            mode => mode.header(),
+        let header = match (chrome.mode, &chrome.filter_view) {
+            (SidebarMode::Repository, Some(view)) => {
+                view.heading(repository_header(chrome.tree.incomplete()))
+            }
+            (SidebarMode::Repository, None) => {
+                repository_header(chrome.tree.incomplete()).to_owned()
+            }
+            (mode, _) => mode.header().to_owned(),
         };
+        // The path row of the active document: inside the repository it
+        // shows the folders, outside only the file name.
+        let root = chrome
+            .repository_root
+            .as_ref()
+            .map(|root| root.to_string_lossy().into_owned());
+        let breadcrumb = chrome.active_location(active).map(|location| {
+            crate::breadcrumb::breadcrumb(root.as_deref(), &location.path().to_string_lossy())
+        });
+        let breadcrumb_update = (breadcrumb != chrome.breadcrumb).then(|| breadcrumb.clone());
+        if let Some(changed) = &breadcrumb_update {
+            chrome.breadcrumb.clone_from(changed);
+        }
         let open = chrome.diagnostics.is_open();
         let diagnostic = chrome
             .diagnostics
@@ -3020,6 +3406,9 @@ fn sync_ui(hwnd: HWND) {
             text_diagrams: chrome.render_text_diagrams,
             mode: chrome.mode,
             header,
+            breadcrumb: breadcrumb_update,
+            names: chrome.names.clone(),
+            filter_announce: chrome.filter_announce.take(),
             diagnostic,
             announce,
             severity: chrome
@@ -3044,8 +3433,8 @@ fn sync_ui(hwnd: HWND) {
     if let Some(paths) = snapshot.recent {
         sidebar::fill_recent(controls.sidebar.recent, &paths);
     }
-    if let Some(tree) = snapshot.tree {
-        sidebar::fill_tree(
+    match snapshot.tree {
+        Some(TreeFill::Full(tree)) => sidebar::fill_tree(
             controls.sidebar.tree,
             snapshot.tree_generation,
             tree.as_ref().map(|(root, children)| {
@@ -3057,7 +3446,11 @@ fn sync_ui(hwnd: HWND) {
                         .collect(),
                 )
             }),
-        );
+        ),
+        Some(TreeFill::Filtered(entries)) => {
+            sidebar::fill_filtered_tree(controls.sidebar.tree, snapshot.tree_generation, &entries);
+        }
+        None => {}
     }
     // SAFETY: enable state, menu check and combo selection of this thread's
     // own controls; no borrow is held.
@@ -3086,7 +3479,7 @@ fn sync_ui(hwnd: HWND) {
     if let Some(selector) = snapshot.selector {
         sidebar::select_mode(selector, snapshot.mode);
     }
-    set_text(controls.sidebar.header, snapshot.header);
+    set_text(controls.sidebar.header, &snapshot.header);
     set_text(
         controls.diagnostics.text,
         snapshot.diagnostic.as_deref().unwrap_or(""),
@@ -3097,10 +3490,24 @@ fn sync_ui(hwnd: HWND) {
         let _ = InvalidateRect(Some(controls.diagnostics.icon), None, true);
         let _ = InvalidateRect(Some(controls.diagnostics.text), None, true);
     }
-    if snapshot.relayout {
+    // The path row: texts and accessible names first, then the layout
+    // places the buttons (and opens or closes the row).
+    let breadcrumb_changed = snapshot.breadcrumb.is_some();
+    if let Some(model) = snapshot.breadcrumb {
+        let names = crumbs::apply_text(&controls.breadcrumb, &model.unwrap_or_default());
+        if let Some(services) = &snapshot.names {
+            for (window, name) in names {
+                set_accessible_name(services, window, &name);
+            }
+        }
+    }
+    if snapshot.relayout || breadcrumb_changed {
         relayout(hwnd, &state);
     }
     if let Some(text) = snapshot.announce {
+        diagnostics::announce(controls.diagnostics.text, &text);
+    }
+    if let Some(text) = snapshot.filter_announce {
         diagnostics::announce(controls.diagnostics.text, &text);
     }
 }
@@ -3115,6 +3522,15 @@ mod tests {
     #[test]
     fn shell_control_ids_are_unique() {
         let mut ids = vec![
+            ID_FILTER,
+            super::crumbs::ID_CRUMB_FIRST,
+            super::crumbs::ID_CRUMB_FIRST + 1,
+            super::crumbs::ID_CRUMB_FIRST + 2,
+            super::crumbs::ID_CRUMB_FIRST + 3,
+            super::crumbs::ID_CRUMB_FIRST + 4,
+            super::crumbs::ID_CRUMB_FIRST + 5,
+            super::crumbs::ID_CRUMB_FIRST + 6,
+            super::crumbs::ID_CRUMB_DOCUMENT,
             super::super::COMMAND_OPEN_ID,
             ID_SELECTOR,
             ID_TOGGLE_SIDEBAR,

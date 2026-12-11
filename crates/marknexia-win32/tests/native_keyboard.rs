@@ -186,7 +186,10 @@ fn expected_kinds(id: &str) -> Option<&'static [UIA_CONTROLTYPE_ID]> {
         // Outline and recent files.
         "2011" | "2013" => &[UIA_ListControlTypeId, UIA_ListItemControlTypeId],
         "2012" => &[UIA_TreeControlTypeId, UIA_TreeItemControlTypeId],
-        "1004" => &[UIA_EditControlTypeId],
+        // The find box and the repository filter box.
+        "1004" | "2050" => &[UIA_EditControlTypeId],
+        // The breadcrumb folder buttons (the document name is not a stop).
+        "2060" | "2061" | "2062" | "2063" | "2064" | "2065" | "2066" => &[UIA_ButtonControlTypeId],
         // The WebView2 page (Chromium's root web area): Tab enters the
         // document after the last chrome control and leaves it again.
         "RootWebArea" => &[UIA_DocumentControlTypeId],
@@ -467,6 +470,15 @@ impl Launched {
     }
 }
 
+/// The breadcrumb row opens once the README is open and the repository
+/// root is found (a worker looks for the `.git` marker). Walking Tab before
+/// that would change the stops in the middle of the walk.
+fn wait_for_breadcrumb(shell: &Launched) {
+    wait_for("the breadcrumb's repository button", || {
+        shell.is_enabled("2060").then_some(())
+    });
+}
+
 fn render(stops: &[Stop]) -> String {
     stops
         .iter()
@@ -566,6 +578,7 @@ fn keyboard_reaches_every_control_in_the_outline_view_and_find_bar() {
         let items = unsafe { outline.FindAll(TreeScope_Descendants, &condition) }.ok()?;
         (unsafe { items.Length() }.ok()? >= 3).then_some(())
     });
+    wait_for_breadcrumb(&shell);
     assert!(
         shell.activate(),
         "the shell must own the foreground to send Tab"
@@ -574,7 +587,8 @@ fn keyboard_reaches_every_control_in_the_outline_view_and_find_bar() {
     let forward = shell.walk("2001", &[VK_TAB], "outline view, Tab");
     assert_stops_accessible(&forward, "outline view");
     let mut required = toolbar_required(&shell);
-    required.extend(["2011", "2014"]);
+    // 2060: the breadcrumb's repository button.
+    required.extend(["2011", "2014", "2060"]);
     assert_reachable(&shell, &forward, &required, "outline view");
     let backward = shell.walk("2001", &[VK_SHIFT, VK_TAB], "outline view, Shift+Tab");
     assert_reverse(&forward, &backward, "outline view");
@@ -610,6 +624,7 @@ fn keyboard_reaches_every_control_in_the_repository_view() {
             .element_by_id("2012")
             .filter(|_| shell.is_enabled("2012"))
     });
+    wait_for_breadcrumb(&shell);
     assert!(
         shell.activate(),
         "the shell must own the foreground to send Tab"
@@ -618,7 +633,8 @@ fn keyboard_reaches_every_control_in_the_repository_view() {
     let forward = shell.walk("2001", &[VK_TAB], "repository view, Tab");
     assert_stops_accessible(&forward, "repository view");
     let mut required = toolbar_required(&shell);
-    required.extend(["2012", "2014"]);
+    // 2050: the filter box; 2060: the breadcrumb's repository button.
+    required.extend(["2012", "2014", "2050", "2060"]);
     assert_reachable(&shell, &forward, &required, "repository view");
     let backward = shell.walk("2001", &[VK_SHIFT, VK_TAB], "repository view, Shift+Tab");
     assert_reverse(&forward, &backward, "repository view");

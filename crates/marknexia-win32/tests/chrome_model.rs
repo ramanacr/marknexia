@@ -237,6 +237,46 @@ fn tree_arena_keeps_order_and_parent_links() {
 }
 
 #[test]
+fn folder_chain_walks_from_the_root_and_ignores_case() {
+    let tree = RepositoryTree {
+        root: RepositoryTreeNode {
+            display_name: "repo".to_owned(),
+            full_path: PathBuf::from(r"C:\repo"),
+            is_folder: true,
+            children: vec![
+                node(
+                    "Docs",
+                    true,
+                    vec![
+                        node("api", true, Vec::new()),
+                        node("guide.md", false, Vec::new()),
+                    ],
+                ),
+                node("README.md", false, Vec::new()),
+            ],
+        },
+        limits_hit: LimitsHit::default(),
+    };
+    let arena = TreeArena::from_tree(tree);
+    let to_names =
+        |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+    // The root itself.
+    assert_eq!(arena.folder_chain(&[]), Some(vec![0]));
+    let docs = arena.folder_chain(&to_names(&["docs"])).expect("docs");
+    assert_eq!(docs.len(), 2);
+    assert_eq!(arena.node(docs[1]).unwrap().name, "Docs");
+    let api = arena
+        .folder_chain(&to_names(&["DOCS", "Api"]))
+        .expect("api");
+    assert_eq!(api.len(), 3);
+    assert_eq!(&api[..2], &docs[..]);
+    // Files are not folders; unknown names do not resolve.
+    assert_eq!(arena.folder_chain(&to_names(&["README.md"])), None);
+    assert_eq!(arena.folder_chain(&to_names(&["docs", "missing"])), None);
+    assert_eq!(TreeArena::default().folder_chain(&[]), None);
+}
+
+#[test]
 fn tree_arena_flattens_deep_trees_without_recursion_and_reports_limits() {
     let mut deepest = node("leaf.md", false, Vec::new());
     for depth in 0..10_000 {

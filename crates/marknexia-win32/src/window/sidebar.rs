@@ -37,9 +37,9 @@ use windows::{
 use super::{
     WindowError, app_state_handle, child_style,
     chrome::{
-        self, ID_COPY_ANCHOR, ID_OUTLINE, ID_OUTLINE_LABEL, ID_RECENT, ID_RECENT_LABEL, ID_REVEAL,
-        ID_SIDEBAR_HEADER, ID_SPLITTER, ID_TREE, ID_TREE_LABEL, SidebarControls, dip, send,
-        set_bounds, wide,
+        self, ID_COPY_ANCHOR, ID_FILTER, ID_OUTLINE, ID_OUTLINE_LABEL, ID_RECENT, ID_RECENT_LABEL,
+        ID_REVEAL, ID_SIDEBAR_HEADER, ID_SPLITTER, ID_TREE, ID_TREE_LABEL, SidebarControls, dip,
+        send, set_bounds, wide,
     },
     create_child, fill, native_color,
     style::{self, SidebarColors},
@@ -48,6 +48,7 @@ use crate::{
     chrome_model::{OutlineEntry, SidebarMode, TreeNode, sidebar_resize_key},
     layout::PixelRect,
     theme::ColorSpec,
+    tree_filter::FilterEntry,
 };
 
 pub(super) const SPLITTER_CLASS: PCWSTR = w!("MarknexiaRustSplitter");
@@ -82,8 +83,25 @@ const TVM_SETITEMHEIGHT: u32 = 0x111B;
 const TVM_GETNEXTITEM: u32 = 0x110A;
 const TVM_GETITEMW: u32 = 0x113E;
 const TVM_HITTEST: u32 = 0x1111;
+const TVM_SELECTITEM: u32 = 0x110B;
+const TVM_ENSUREVISIBLE: u32 = 0x1114;
 const TVE_EXPAND: usize = 0x2;
+const TVGN_ROOT: usize = 0x0;
+const TVGN_NEXT: usize = 0x1;
+const TVGN_CHILD: usize = 0x4;
 const TVGN_CARET: usize = 0x9;
+const WM_SETREDRAW: u32 = 0x000B;
+const EM_SETLIMITTEXT: u32 = 0x00C5;
+const EM_SETCUEBANNER: u32 = 0x1501;
+const ES_AUTOHSCROLL: u32 = 0x80;
+const WS_BORDER: u32 = 0x0080_0000;
+/// The filter box holds at most this many UTF-16 units.
+const FILTER_LIMIT: usize = 256;
+/// The filter row above the tree: a 28-DIP box with 6 DIPs above and below.
+const FILTER_ROW: u32 = 40;
+const FILTER_BOX: u32 = 28;
+/// The space left and right of the filter box, in DIPs.
+const FILTER_INSET: u32 = 12;
 /// `TVHT_ONITEMICON | TVHT_ONITEMLABEL | TVHT_ONITEMSTATEICON`.
 const TVHT_ONITEM: u32 = 0x46;
 /// Height of the heading row above the list, in DIPs: it holds the
@@ -241,6 +259,20 @@ pub(super) fn create(parent: HWND, instance: HINSTANCE) -> Result<SidebarControl
         WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0),
         ID_SPLITTER as isize,
     )?;
+    // The filter box above the repository tree. Shown by `layout` in the
+    // repository view only. It is an EDIT, so UI Automation reports an Edit
+    // named "Filter repository files" (`chrome::annotate_controls`).
+    let filter = create_child(
+        parent,
+        instance,
+        w!("EDIT"),
+        w!(""),
+        WINDOW_STYLE(WS_CHILD.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL | WS_BORDER),
+        ID_FILTER as isize,
+    )?;
+    let cue = wide("Filter files");
+    send(filter, EM_SETLIMITTEXT, FILTER_LIMIT, 0);
+    send(filter, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
     Ok(SidebarControls {
         header,
         outline_label,
@@ -252,6 +284,7 @@ pub(super) fn create(parent: HWND, instance: HINSTANCE) -> Result<SidebarControl
         copy_anchor,
         reveal,
         splitter,
+        filter,
     })
 }
 
@@ -338,7 +371,36 @@ pub(super) fn layout(
         set_bounds(window, action_rect);
         chrome::show(window, view == mode && sidebar.width > 0 && action > 0);
     }
-    let list_top = selector_height.saturating_add(header_height);
+    // The filter row sits between the heading and the tree.
+    let filter_visible = mode == SidebarMode::Repository && sidebar.width > 0;
+    let filter_height = if filter_visible {
+        dip(FILTER_ROW, dpi).min(
+            sidebar
+                .height
+                .saturating_sub(selector_height.saturating_add(header_height)),
+        )
+    } else {
+        0
+    };
+    let filter_inset = dip(FILTER_INSET, dpi).min(width / 2);
+    let box_height = dip(FILTER_BOX, dpi).min(filter_height);
+    set_bounds(
+        controls.filter,
+        PixelRect {
+            x: sidebar.x.saturating_add(filter_inset),
+            y: sidebar
+                .y
+                .saturating_add(selector_height)
+                .saturating_add(header_height)
+                .saturating_add(filter_height.saturating_sub(box_height) / 2),
+            width: width.saturating_sub(filter_inset.saturating_mul(2)),
+            height: box_height,
+        },
+    );
+    chrome::show(controls.filter, filter_visible && box_height > 0);
+    let list_top = selector_height
+        .saturating_add(header_height)
+        .saturating_add(filter_height);
     let list = PixelRect {
         x: sidebar.x,
         y: sidebar.y.saturating_add(list_top),
@@ -426,14 +488,87 @@ pub(super) fn fill_tree(
     let Some((root, children)) = root else {
         return;
     };
-    let root_item = insert_item(tree, TVI_ROOT, generation, 0, root);
+    let root_item = insert_item(
+        tree,
+        TVI_ROOT,
+        generation,
+        0,
+        &root.name,
+        !root.children.is_empty(),
+    );
     if root_item.0 == 0 {
         return;
     }
     for (index, child) in children {
-        insert_item(tree, root_item, generation, index, child);
+        insert_node(tree, root_item, generation, index, child);
     }
     send(tree, TVM_EXPAND, TVE_EXPAND, root_item.0);
+}
+
+/// Replaces the tree with a filtered one: the entries, already in tree
+/// order, all inserted with their folders expanded. Redrawing stays off
+/// while the items go in, so a few thousand items cost one repaint.
+pub(super) fn fill_filtered_tree(tree: HWND, generation: u32, entries: &[FilterEntry]) {
+    send(tree, WM_SETREDRAW, 0, 0);
+    send(tree, TVM_DELETEITEM, 0, TVI_ROOT.0);
+    let mut items: Vec<HTREEITEM> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let parent = entry
+            .parent
+            .and_then(|position| items.get(position).copied())
+            .unwrap_or(TVI_ROOT);
+        items.push(insert_item(
+            tree,
+            parent,
+            generation,
+            entry.index,
+            &entry.name,
+            entry.has_children,
+        ));
+    }
+    for (entry, item) in entries.iter().zip(&items) {
+        if entry.has_children && item.0 != 0 {
+            send(tree, TVM_EXPAND, TVE_EXPAND, item.0);
+        }
+    }
+    // The view starts at the top.
+    if let Some(first) = items.first().filter(|item| item.0 != 0) {
+        send(tree, TVM_ENSUREVISIBLE, 0, first.0);
+    }
+    send(tree, WM_SETREDRAW, 1, 0);
+    // SAFETY: repaint request for a control of this thread.
+    let _ = unsafe { InvalidateRect(Some(tree), None, true) };
+}
+
+/// Expands the folders along `chain` (arena indices from the root down) and
+/// selects the last one, so it shows in the tree. Folders fill on expansion
+/// through the control's own notification. `false` when an item of the chain
+/// is not in the control.
+pub(super) fn reveal_chain(tree: HWND, generation: u32, chain: &[usize]) -> bool {
+    let mut item = HTREEITEM(send(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0).0);
+    if item.0 == 0 {
+        return false;
+    }
+    for (position, index) in chain.iter().enumerate() {
+        if position > 0 {
+            let mut child = HTREEITEM(send(tree, TVM_GETNEXTITEM, TVGN_CHILD, item.0).0);
+            while child.0 != 0 && tree_item_index(tree, child) != Some((generation, *index)) {
+                child = HTREEITEM(send(tree, TVM_GETNEXTITEM, TVGN_NEXT, child.0).0);
+            }
+            if child.0 == 0 {
+                return false;
+            }
+            item = child;
+        } else if tree_item_index(tree, item) != Some((generation, *index)) {
+            return false;
+        }
+        if position + 1 < chain.len() {
+            send(tree, TVM_EXPAND, TVE_EXPAND, item.0);
+        }
+    }
+    send(tree, TVM_SELECTITEM, TVGN_CARET, item.0);
+    send(tree, TVM_ENSUREVISIBLE, 0, item.0);
+    true
 }
 
 /// Inserts the children of an expanding folder.
@@ -444,7 +579,7 @@ pub(super) fn insert_children(
     children: Vec<(usize, &TreeNode)>,
 ) {
     for (index, child) in children {
-        insert_item(tree, parent, generation, index, child);
+        insert_node(tree, parent, generation, index, child);
     }
 }
 
@@ -461,14 +596,32 @@ pub(super) fn decode_tree_item(data: LPARAM) -> (u32, usize) {
     ((value >> 32) as u32, (value & 0xFFFF_FFFF) as usize)
 }
 
-fn insert_item(
+fn insert_node(
     tree: HWND,
     parent: HTREEITEM,
     generation: u32,
     index: usize,
     node: &TreeNode,
 ) -> HTREEITEM {
-    let mut text = wide(&node.name);
+    insert_item(
+        tree,
+        parent,
+        generation,
+        index,
+        &node.name,
+        !node.children.is_empty(),
+    )
+}
+
+fn insert_item(
+    tree: HWND,
+    parent: HTREEITEM,
+    generation: u32,
+    index: usize,
+    name: &str,
+    has_children: bool,
+) -> HTREEITEM {
+    let mut text = wide(name);
     let insert = TVINSERTSTRUCTW {
         hParent: parent,
         hInsertAfter: TVI_LAST,
@@ -476,7 +629,7 @@ fn insert_item(
             item: TVITEMW {
                 mask: TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN,
                 pszText: PWSTR(text.as_mut_ptr()),
-                cChildren: TVITEMEXW_CHILDREN(i32::from(!node.children.is_empty())),
+                cChildren: TVITEMEXW_CHILDREN(i32::from(has_children)),
                 lParam: encode_tree_item(generation, index),
                 ..Default::default()
             },

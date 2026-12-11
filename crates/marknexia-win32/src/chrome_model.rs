@@ -741,6 +741,26 @@ impl TreeArena {
     pub fn incomplete(&self) -> bool {
         self.incomplete
     }
+
+    /// The arena indices from the root down to the folder named by
+    /// `components` (names below the root; none for the root itself). Names
+    /// match ignoring case, as Windows file names do. `None` when the tree
+    /// has no such folder, for example because a scan limit cut it off.
+    #[must_use]
+    pub fn folder_chain(&self, components: &[String]) -> Option<Vec<usize>> {
+        self.root()?;
+        let mut chain = vec![0];
+        for component in components {
+            let wanted = component.to_lowercase();
+            let current = self.node(*chain.last()?)?;
+            let next = current.children.iter().copied().find(|child| {
+                self.node(*child)
+                    .is_some_and(|node| node.is_folder && node.name.to_lowercase() == wanted)
+            })?;
+            chain.push(next);
+        }
+        Some(chain)
+    }
 }
 
 /// The repository header text, marked when the tree may be incomplete.

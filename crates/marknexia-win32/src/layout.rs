@@ -19,6 +19,9 @@ impl Dip {
     /// The status bar: one caption line (12 DIPs), not an interaction
     /// target (.NET has no status bar; CHROME-16).
     pub const STATUS_HEIGHT: Self = Self(24);
+    /// The breadcrumb path row above the document: one body-text line with
+    /// 32-DIP buttons, like a repository tree row (Rust edition only).
+    pub const BREADCRUMB_HEIGHT: Self = Self(32);
     /// Document tab width bounds (.NET `TabWidthMode="SizeToContent"`
     /// gives tabs of about this size): a tab is at most `TAB_MAX_WIDTH`
     /// wide; with many tabs they shrink equally, below `TAB_MIN_WIDTH` too,
@@ -86,6 +89,8 @@ pub struct ShellLayoutRequest {
     pub sidebar_width: Dip,
     /// The diagnostics bar is open above the document.
     pub diagnostics_visible: bool,
+    /// The breadcrumb path row is shown above the document.
+    pub breadcrumb_visible: bool,
 }
 
 impl ShellLayoutRequest {
@@ -98,6 +103,7 @@ impl ShellLayoutRequest {
             find_bar_visible: false,
             sidebar_width: Dip::SIDEBAR_WIDTH,
             diagnostics_visible: false,
+            breadcrumb_visible: false,
         }
     }
 
@@ -120,6 +126,11 @@ impl ShellLayoutRequest {
         self.diagnostics_visible = visible;
         self
     }
+
+    pub const fn with_breadcrumb_visible(mut self, visible: bool) -> Self {
+        self.breadcrumb_visible = visible;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,6 +145,9 @@ pub struct ShellLayout {
     pub splitter: PixelRect,
     /// The diagnostics bar above the document; zero height when closed.
     pub diagnostics: PixelRect,
+    /// The breadcrumb path row below the find bar and above the diagnostics
+    /// bar; zero height when hidden.
+    pub breadcrumb: PixelRect,
 }
 
 impl ShellLayout {
@@ -162,22 +176,35 @@ impl ShellLayout {
         let content_height = content_bottom.saturating_sub(content_top);
         let splitter_width = sidebar_width.min(Dip::SPLITTER_WIDTH.to_pixels(request.dpi));
         // The find bar is the first row of the document column (.NET
-        // `SearchBarGrid`, row 0 above the document), then the diagnostics
-        // bar (.NET `DiagnosticInfoBar`), then the document.
+        // `SearchBarGrid`, row 0 above the document), then the breadcrumb
+        // path row, then the diagnostics bar (.NET `DiagnosticInfoBar`),
+        // then the document.
         let find_height = if request.find_bar_visible {
             remaining_above_status.min(target)
         } else {
             0
         };
-        let diagnostics_top = content_top.saturating_add(find_height);
+        let breadcrumb_top = content_top.saturating_add(find_height);
+        let breadcrumb_height = if request.breadcrumb_visible {
+            content_height
+                .saturating_sub(find_height)
+                .min(Dip::BREADCRUMB_HEIGHT.to_pixels(request.dpi))
+        } else {
+            0
+        };
+        let diagnostics_top = breadcrumb_top.saturating_add(breadcrumb_height);
         let diagnostics_height = if request.diagnostics_visible {
-            content_height.saturating_sub(find_height).min(target)
+            content_height
+                .saturating_sub(find_height)
+                .saturating_sub(breadcrumb_height)
+                .min(target)
         } else {
             0
         };
         let document_top = diagnostics_top.saturating_add(diagnostics_height);
         let document_height = content_height
             .saturating_sub(find_height)
+            .saturating_sub(breadcrumb_height)
             .saturating_sub(diagnostics_height);
 
         Self {
@@ -227,6 +254,12 @@ impl ShellLayout {
                 y: diagnostics_top,
                 width: content_width,
                 height: diagnostics_height,
+            },
+            breadcrumb: PixelRect {
+                x: sidebar_width,
+                y: breadcrumb_top,
+                width: content_width,
+                height: breadcrumb_height,
             },
         }
     }

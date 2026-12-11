@@ -90,6 +90,7 @@ use crate::{
 
 // Shell chrome ported from the .NET MainWindow (toolbar, menu, sidebar,
 // diagnostics bar, settings). Hooks into this file are marked "chrome:".
+mod breadcrumb;
 mod chrome;
 mod diagnostics;
 mod dialogs;
@@ -332,9 +333,12 @@ pub fn run() -> Result<(), WindowError> {
         if status.0 == 0 {
             break;
         }
-        let handled = msg.message == WM_KEYDOWN
-            && (input::route_key(hwnd, msg.hwnd, msg.wParam.0 as u16)
-                || route_native_key(hwnd, msg.wParam.0 as u16));
+        // chrome: Escape, Enter and Down in the tree filter box come first,
+        // because Escape would otherwise close the find bar.
+        let handled = chrome::translate_filter_key(hwnd, &msg)
+            || (msg.message == WM_KEYDOWN
+                && (input::route_key(hwnd, msg.hwnd, msg.wParam.0 as u16)
+                    || route_native_key(hwnd, msg.wParam.0 as u16)));
         // chrome: .NET accelerators, Tab traversal, list activation.
         let handled = handled || chrome::translate_message(hwnd, &msg);
         if !handled {
@@ -2142,6 +2146,7 @@ fn reflow(hwnd: HWND, dpi: u32) {
     chrome::update_compact(&state, client.right.max(0) as u32, actual_dpi);
     // chrome: persisted sidebar width and the diagnostics bar.
     let (sidebar_width, diagnostics_open) = state.borrow().chrome.layout_inputs();
+    let breadcrumb_open = state.borrow().chrome.breadcrumb_visible();
     let app = portable.borrow();
     let layout = ShellLayout::compute(
         ShellLayoutRequest::new(
@@ -2152,7 +2157,8 @@ fn reflow(hwnd: HWND, dpi: u32) {
         .with_sidebar_visible(app.sidebar_visible())
         .with_find_bar_visible(app.find_bar_visible())
         .with_sidebar_width(sidebar_width)
-        .with_diagnostics_visible(diagnostics_open),
+        .with_diagnostics_visible(diagnostics_open)
+        .with_breadcrumb_visible(breadcrumb_open),
     );
     drop(app);
     BANDS.with(|bands| {
@@ -2161,6 +2167,7 @@ fn reflow(hwnd: HWND, dpi: u32) {
             layout.sidebar,
             layout.find_bar,
             layout.status_bar,
+            layout.breadcrumb,
         ]);
     });
     // The shell window's own bands (command bar, pane, status) move too.
@@ -2418,9 +2425,10 @@ fn themed_control_brush(hwnd: HWND, dc: HDC) -> Option<HBRUSH> {
 }
 
 thread_local! {
-    /// The last layout's command bar, sidebar, find bar and status bar, for
-    /// painting the shell window's own background (`WM_ERASEBKGND`).
-    static BANDS: Cell<[PixelRect; 4]> = const { Cell::new([PixelRect { x: 0, y: 0, width: 0, height: 0 }; 4]) };
+    /// The last layout's command bar, sidebar, find bar, status bar and
+    /// breadcrumb row, for painting the shell window's own background
+    /// (`WM_ERASEBKGND`).
+    static BANDS: Cell<[PixelRect; 5]> = const { Cell::new([PixelRect { x: 0, y: 0, width: 0, height: 0 }; 5]) };
 }
 
 fn to_rect(rect: PixelRect) -> RECT {
@@ -2460,9 +2468,9 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
         (colors.background, colors.surface, colors.border)
     };
     let sidebar = style::sidebar_colors(theme, colors);
-    let [command, side, find, status] = BANDS.with(Cell::get);
+    let [command, side, find, status, breadcrumb] = BANDS.with(Cell::get);
     fill(dc, &client, native_color(page));
-    for band in [command, find] {
+    for band in [command, find, breadcrumb] {
         if band.height > 0 {
             let rect = to_rect(band);
             fill(dc, &rect, native_color(bar));
