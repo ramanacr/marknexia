@@ -2639,8 +2639,10 @@ pub(super) fn refresh_reading(hwnd: HWND) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
-    // Setting broadcasts may arrive inside a nested pump.
-    if !super::shell_free(&state) {
+    // Setting broadcasts may arrive inside a nested pump or a modal loop:
+    // the refresh then runs from the tail of the message loop.
+    if !super::shell_free(&state) || state.borrow().webview_checked_out {
+        super::input::defer_reading();
         return;
     }
     let (tabs, reading) = {
