@@ -17,6 +17,7 @@ use windows::{
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::{
             HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::SetFocus,
             Shell::{
                 FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
                 IFileOpenDialog, SIGDN_FILESYSPATH,
@@ -302,6 +303,8 @@ const DS_CENTER: u32 = 0x800;
 const SS_NOPREFIX: u32 = 0x80;
 const BS_DEFPUSHBUTTON: u32 = 0x1;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x100;
+/// `EM_SETSEL`: select a range of an edit control (0, 0 is the caret at the start).
+const EM_SETSEL: u32 = 0x00B1;
 const ES_MULTILINE: u32 = 0x4;
 const ES_AUTOVSCROLL: u32 = 0x40;
 const ES_READONLY: u32 = 0x800;
@@ -487,6 +490,19 @@ unsafe extern "system" fn dialog_proc(
                     );
                     SendMessageW(control, LB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
                 }
+            }
+            // The Document details dialog: the dialog manager would select
+            // all of a multiline edit it focuses, and a screen reader would
+            // then read the whole text at once. Focus the text here, put the
+            // caret at the start with nothing selected, and return FALSE so
+            // the manager does not move the focus again.
+            if let Ok(text) = unsafe { GetDlgItem(Some(dialog), i32::from(ID_DETAILS)) } {
+                // SAFETY: plain messages to this dialog's read-only edit.
+                unsafe {
+                    let _ = SetFocus(Some(text));
+                    SendMessageW(text, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+                }
+                return 0;
             }
             // Focus goes to the first tab stop.
             1
