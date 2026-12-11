@@ -1652,18 +1652,22 @@ pub(super) fn theme_changed(state: &Rc<RefCell<AppState>>) {
             // SAFETY: theme names are static strings.
             let _ = unsafe { SetWindowTheme(window, explorer, PCWSTR::null()) };
         }
-        // SAFETY: as above.
-        let _ = unsafe {
-            SetWindowTheme(
-                controls.toolbar.theme,
-                if dark {
-                    w!("DarkMode_CFD")
-                } else {
-                    PCWSTR::null()
-                },
-                PCWSTR::null(),
-            )
-        };
+        // The theme combo and the filter box use the dark edit visuals in
+        // Dusk as well as Dark (`is_dark`); Sepia and Light use the default.
+        for window in [controls.toolbar.theme, controls.sidebar.filter] {
+            // SAFETY: as above.
+            let _ = unsafe {
+                SetWindowTheme(
+                    window,
+                    if dark {
+                        w!("DarkMode_CFD")
+                    } else {
+                        PCWSTR::null()
+                    },
+                    PCWSTR::null(),
+                )
+            };
+        }
         // The tree on the sidebar color (system colors in high contrast).
         let sidebar = style::sidebar_colors(theme, colors);
         let (background, text) = if theme == EffectiveTheme::HighContrast {
