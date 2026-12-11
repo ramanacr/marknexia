@@ -1756,3 +1756,104 @@ fn reading_preferences_dialog_is_named_keyboard_reachable_and_saves() {
     );
     assert!(shell.find_dialog("Reading preferences").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// RS-6 to RS-8: session restore (Rust edition only).
+// ---------------------------------------------------------------------------
+
+const MENU_RESTORE_TABS: usize = 2123;
+
+fn reading_state(shell: &ShellProcess) -> Option<marknexia_core::reading_state::ReadingState> {
+    let bytes = std::fs::read(shell.reading_state_path()).ok()?;
+    marknexia_core::reading_state::ReadingState::parse(&bytes).ok()
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn saved_tabs_are_restored_missing_files_reported_and_the_session_saved() {
+    let folder = TempFolder::new("session");
+    let kept = folder.0.join("kept.md");
+    let second = folder.0.join("second.md");
+    let gone = folder.0.join("gone.md");
+    std::fs::write(&kept, "# Kept\n\nText.\n").expect("write kept.md");
+    std::fs::write(&second, "# Second\n\nText.\n").expect("write second.md");
+    let state = format!(
+        r#"{{"version": 1, "restoreTabs": true,
+            "session": {{"active": 2, "tabs": [{{"path": {}}}, {{"path": {}}}, {{"path": {}}}]}},
+            "documents": []}}"#,
+        json_string(&kept.to_string_lossy()),
+        json_string(&gone.to_string_lossy()),
+        json_string(&second.to_string_lossy()),
+    );
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let executable = std::env::var_os("MARKNEXIA_SHELL_EXE").expect("MARKNEXIA_SHELL_EXE");
+    let process = ShellProcess::launch_with_reading_state(&executable, &[], state.as_bytes());
+    let hwnd = wait_for("the launched shell HWND", || {
+        find_shell_window(process.id())
+    });
+    let apartment = Apartment::enter();
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+            .expect("CUIAutomation");
+    let root = shell_support::element_from_handle(&automation, hwnd);
+    let shell = Launched {
+        root,
+        automation,
+        _apartment: apartment,
+        hwnd,
+        shell: process,
+    };
+
+    // The existing files open in their saved order; the first replaces
+    // the start page. The missing file is skipped and reported.
+    let second_tab = shell.until("the restored tabs", || {
+        shell.find(UIA_TabItemControlTypeId, "kept.md")?;
+        shell.find(UIA_TabItemControlTypeId, "second.md")
+    });
+    shell.wait_diagnostic(
+        "Informational: 1 saved tab was not restored: its file is missing or could not be reached.",
+    );
+    assert!(shell.find(UIA_TabItemControlTypeId, "Welcome").is_none());
+    assert!(shell.find(UIA_TabItemControlTypeId, "gone.md").is_none());
+    // The saved active tab is selected.
+    shell.until("the saved active tab to be selected", || {
+        let pattern: IUIAutomationSelectionItemPattern =
+            unsafe { second_tab.GetCurrentPattern(UIA_SelectionItemPatternId) }
+                .ok()?
+                .cast()
+                .ok()?;
+        unsafe { pattern.CurrentIsSelected() }
+            .ok()?
+            .as_bool()
+            .then_some(())
+    });
+
+    // Settings > Restore open tabs at start: off is saved at once and
+    // clears the saved session; on again is announced too.
+    shell.post_command(MENU_RESTORE_TABS);
+    shell.wait_diagnostic("Informational: Open tabs will not be restored at the next start.");
+    let saved = reading_state(&shell.shell).expect("the reading state is saved at once");
+    assert!(!saved.restore_tabs());
+    assert!(saved.session().is_empty());
+    shell.post_command(MENU_RESTORE_TABS);
+    shell.wait_diagnostic("Informational: Open tabs will be restored at the next start.");
+
+    // Closing saves the open tabs in order, with the active one.
+    unsafe { PostMessageW(Some(shell.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+        .expect("post WM_CLOSE");
+    let saved = shell.until("the saved session", || {
+        reading_state(&shell.shell).filter(|state| state.session().tabs().len() == 2)
+    });
+    assert!(saved.restore_tabs());
+    let paths: Vec<&str> = saved
+        .session()
+        .tabs()
+        .iter()
+        .map(marknexia_core::reading_state::SessionTab::path)
+        .collect();
+    assert_eq!(paths, [kept.to_string_lossy(), second.to_string_lossy()]);
+    assert_eq!(saved.session().active(), Some(1));
+    // Both documents were recorded as opened.
+    assert!(saved.last_opened(&kept.to_string_lossy()).is_some());
+    assert!(saved.last_opened(&second.to_string_lossy()).is_some());
+}

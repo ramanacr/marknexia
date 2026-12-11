@@ -1380,6 +1380,8 @@ pub(super) fn filter_render_outcome(
                     if chrome.repository_root.is_none() && !chrome.detecting_root {
                         chrome.spawn_root_detection(path.to_string_lossy().into_owned());
                     }
+                    // reading: a followed link is opened, never resumed.
+                    super::reading_state::document_shown(tab_id, &path, false);
                 }
             }
             if chrome.recent_pending.remove(&tab_id)
@@ -1389,6 +1391,8 @@ pub(super) fn filter_render_outcome(
                     .map(|location| location.path().to_path_buf())
             {
                 chrome.add_recent(&path);
+                // reading: an opened document resumes where it was left.
+                super::reading_state::document_shown(tab_id, &path, true);
             }
             chrome.post(ChromeAction::Sync);
             Some(result)

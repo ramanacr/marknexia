@@ -58,13 +58,44 @@
     const view = root && root.clientHeight ? root.clientHeight : window.innerHeight;
     return clampOffset(height - (view || 0));
   };
+  // Reading progress (RS-4): the last heading at or above the window top,
+  // and how far the top is from it toward the next heading, in 1/10 000.
+  // The shell restores this first, so a reopened document shows the same
+  // text at another window or text size. Nothing when no heading is above.
+  const HEADINGS = 'h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]';
+  const MAX_ANCHOR_BYTES = 256;
+  const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+  const readingAnchor = top => {
+    let headings;
+    try { headings = document.querySelectorAll(HEADINGS); } catch (_) { return null; }
+    let index = -1;
+    let start = 0;
+    for (let i = 0; i < headings.length; i++) {
+      const at = headings[i].getBoundingClientRect().top + window.scrollY;
+      if (at > top + 1) break;
+      index = i;
+      start = at;
+    }
+    if (index < 0) return null;
+    const anchor = headings[index].id;
+    if (typeof anchor !== 'string' || anchor === '' || CONTROL.test(anchor)
+      || encoder.encode(anchor).length > MAX_ANCHOR_BYTES) return null;
+    const root = document.documentElement;
+    const body = document.body;
+    const end = index + 1 < headings.length
+      ? headings[index + 1].getBoundingClientRect().top + window.scrollY
+      : Math.max(root ? root.scrollHeight : 0, body ? body.scrollHeight : 0);
+    const span = end - start;
+    const anchorPart = span > 0 ? Math.max(0, Math.min(10000, Math.round((top - start) * 10000 / span))) : 0;
+    return { anchor, anchorPart };
+  };
   const reportScroll = () => {
     if (!live()) return;
     if (scrollTimer) { clearTimeout(scrollTimer); scrollTimer = 0; }
     const top = clampOffset(window.scrollY);
     if (top !== reportedTop) {
       reportedTop = top;
-      post('scrollChanged', { top, maxTop: scrollRange() });
+      post('scrollChanged', { top, maxTop: scrollRange(), ...(readingAnchor(top) || {}) });
     }
   };
   window.addEventListener('scroll', () => {

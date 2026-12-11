@@ -4,6 +4,7 @@
 pub mod atomic_write;
 pub mod bounded_read;
 pub mod path;
+pub mod reading_state_store;
 pub mod repository;
 pub mod settings_store;
 pub mod startup_probe;
