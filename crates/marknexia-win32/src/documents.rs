@@ -623,6 +623,8 @@ pub enum HomeLink {
     Recent(usize),
     /// The favorite at this position of the page's list.
     Favorite(usize),
+    /// The handbook (Rust edition only, HELP-1).
+    Handbook,
 }
 
 impl HomeLink {
@@ -636,6 +638,7 @@ impl HomeLink {
             Self::Favorites => format!("{HOME_LINK_PREFIX}favorites"),
             Self::Recent(index) => format!("{HOME_LINK_PREFIX}recent-{index}"),
             Self::Favorite(index) => format!("{HOME_LINK_PREFIX}favorite-{index}"),
+            Self::Handbook => format!("{HOME_LINK_PREFIX}handbook"),
         }
     }
 
@@ -659,6 +662,7 @@ impl HomeLink {
             "open-folder" => Some(Self::OpenFolder),
             "collections" => Some(Self::Library),
             "favorites" => Some(Self::Favorites),
+            "handbook" => Some(Self::Handbook),
             _ => {
                 if let Some(rest) = name.strip_prefix("recent-") {
                     index(rest).map(Self::Recent)
@@ -711,6 +715,7 @@ GitHub-style Markdown. Native on Windows.
         (HomeLink::OpenFile, "Open a Markdown file", "Ctrl+O"),
         (HomeLink::OpenFolder, "Open a folder", "Ctrl+Shift+O"),
         (HomeLink::Library, "Open collections", "Ctrl+L"),
+        (HomeLink::Handbook, "Read the handbook", "F1"),
     ] {
         page.push_str(&format!("- [{text}](#{}) ({hint})\n", link.fragment()));
     }

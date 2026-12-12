@@ -18,14 +18,15 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{
         EndDialog, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW,
-        WM_COMMAND, WM_INITDIALOG,
+        WM_COMMAND, WM_HELP, WM_INITDIALOG,
     },
 };
 
 use super::dialogs::{
-    BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, Template, WS_CHILD,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, ID_HELP, Template, WS_CHILD,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, request_help,
 };
+use crate::help::HelpContext;
 use crate::theme::ThemePreference;
 
 pub(super) const PREFERENCES_TITLE: &str = "Reading preferences";
@@ -197,6 +198,16 @@ pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
         "Restore &defaults",
     );
     template.item(
+        BUTTON,
+        101,
+        164,
+        44,
+        BUTTON_HEIGHT,
+        ID_HELP,
+        CLASS_BUTTON,
+        "&Help",
+    );
+    template.item(
         DEFAULT_BUTTON,
         151,
         164,
@@ -294,6 +305,11 @@ unsafe extern "system" fn preferences_proc(
             // Focus goes to the first tab stop (the theme list).
             1
         }
+        // F1: close without saving, then show the page (HELP-3).
+        WM_HELP => {
+            request_help(dialog, HelpContext::ReadingPreferences, ID_CANCEL as isize);
+            1
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16;
             let code = (wparam.0 >> 16) & 0xFFFF;
@@ -301,6 +317,10 @@ unsafe extern "system" fn preferences_proc(
                 return 0;
             }
             match id {
+                ID_HELP => {
+                    request_help(dialog, HelpContext::ReadingPreferences, ID_CANCEL as isize);
+                    1
+                }
                 ID_OK => {
                     let choices = read(dialog);
                     // SAFETY: the pointer stored at WM_INITDIALOG; `show`

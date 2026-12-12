@@ -9,7 +9,7 @@
 //! Enter, Esc), UI Automation names from the control texts, system colors
 //! (high contrast included), and buttons at least 44 DIPs high.
 
-use std::{ffi::c_void, path::PathBuf};
+use std::{cell::Cell, ffi::c_void, path::PathBuf};
 
 use windows::{
     Win32::{
@@ -24,7 +24,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 DLGTEMPLATE, DialogBoxIndirectParamW, EndDialog, GetDlgItem, MB_ICONINFORMATION,
-                MB_OK, MessageBoxW, SendMessageW, WM_COMMAND, WM_INITDIALOG,
+                MB_OK, MessageBoxW, SendMessageW, WM_COMMAND, WM_HELP, WM_INITDIALOG,
             },
         },
     },
@@ -36,6 +36,7 @@ use crate::chrome_model::{
     SBOM_INTRO, SBOM_LIST_NAME, SBOM_TITLE, TROUBLESHOOTING_DATA_TEXT, TROUBLESHOOTING_HEADING,
     TROUBLESHOOTING_TEXT, TROUBLESHOOTING_TITLE, about_text, help_text,
 };
+use crate::help::HelpContext;
 
 /// The common item dialog in folder mode. Cancel returns `None`.
 pub(super) fn pick_folder(owner: HWND) -> Result<Option<PathBuf>, Error> {
@@ -83,6 +84,7 @@ pub(super) fn show_up_to_date(owner: HWND, text: &str) {
 /// not be shown.
 pub(super) fn show_update_available(owner: HWND, text: &str) -> Option<bool> {
     use marknexia_update::check::{AVAILABLE_TITLE, DOWNLOAD_AND_RESTART, LATER};
+    set_dialog_context(HelpContext::Settings);
     let mut template = Template::new(AVAILABLE_TITLE, 260, 84);
     template.item(STATIC, 7, 7, 246, 40, 0xFFFF, CLASS_STATIC, text);
     template.item(
@@ -129,6 +131,36 @@ pub(super) const ID_CLOSE: u16 = 2;
 pub(super) const ID_SECONDARY: u16 = 100;
 const ID_COMPONENTS: u16 = 101;
 const ID_DETAILS: u16 = 102;
+/// The Help button of a dialog (HELP-3). Its AutomationId is its id.
+pub(super) const ID_HELP: u16 = 103;
+
+thread_local! {
+    /// The help page a dialog asked for when it closed (F1 or its Help
+    /// button). The caller of the dialog opens it after the dialog is gone
+    /// (`take_help_request`).
+    static HELP_REQUEST: Cell<Option<HelpContext>> = const { Cell::new(None) };
+    /// What `dialog_proc` opens for F1 and its Help button.
+    static DIALOG_CONTEXT: Cell<HelpContext> = const { Cell::new(HelpContext::Settings) };
+}
+
+/// Asks for the help page of `context` and ends `dialog` with `result`
+/// (the value that means "closed without a choice"). A modal dialog hides
+/// the handbook tab, so the dialog closes first and the shell opens the
+/// page next (HELP-3).
+pub(super) fn request_help(dialog: HWND, context: HelpContext, result: isize) {
+    HELP_REQUEST.with(|request| request.set(Some(context)));
+    // SAFETY: ends this modal dialog.
+    let _ = unsafe { EndDialog(dialog, result) };
+}
+
+/// The help request of the dialog that just closed, if it had one.
+pub(super) fn take_help_request() -> Option<HelpContext> {
+    HELP_REQUEST.with(Cell::take)
+}
+
+fn set_dialog_context(context: HelpContext) {
+    DIALOG_CONTEXT.with(|current| current.set(context));
+}
 
 /// What the troubleshooting dialog's user chose (.NET
 /// `ContentDialogResult`).
@@ -142,6 +174,7 @@ pub(super) enum Choice {
 /// .NET `ShowSelfHelp_Click` dialog: "Copy diagnostics", "Open data
 /// folder", "Close". `None` if the dialog could not be shown.
 pub(super) fn show_troubleshooting(owner: HWND) -> Option<Choice> {
+    set_dialog_context(HelpContext::Settings);
     let mut template = Template::new(TROUBLESHOOTING_TITLE, 300, 140);
     template.item(
         STATIC,
@@ -215,6 +248,7 @@ pub(super) fn show_troubleshooting(owner: HWND) -> Option<Choice> {
 /// "Close". `Some(true)` when "Copy SBOM" was chosen; `None` if the dialog
 /// could not be shown.
 pub(super) fn show_sbom(owner: HWND, components: &[String]) -> Option<bool> {
+    set_dialog_context(HelpContext::Settings);
     let mut template = Template::new(SBOM_TITLE, 300, 236);
     template.item(STATIC, 7, 7, 286, 18, 0xFFFF, CLASS_STATIC, SBOM_INTRO);
     // The list takes its accessible name from this label just before it
@@ -255,6 +289,7 @@ pub(super) fn show_sbom(owner: HWND, components: &[String]) -> Option<bool> {
 /// "Details for <file>" and then reads the lines with the caret. Nothing in
 /// it edits the document or the file.
 pub(super) fn show_details(owner: HWND, file_name: &str, text: &str) {
+    set_dialog_context(HelpContext::DocumentDetails);
     let mut template = Template::new("Document details", 320, 250);
     template.item(
         STATIC,
@@ -275,6 +310,16 @@ pub(super) fn show_details(owner: HWND, file_name: &str, text: &str) {
         ID_DETAILS,
         CLASS_EDIT,
         text,
+    );
+    template.item(
+        BUTTON,
+        147,
+        216,
+        80,
+        BUTTON_HEIGHT,
+        ID_HELP,
+        CLASS_BUTTON,
+        "&Help",
     );
     template.item(
         DEFAULT_BUTTON,
@@ -507,9 +552,18 @@ unsafe extern "system" fn dialog_proc(
             // Focus goes to the first tab stop.
             1
         }
+        // F1 with the focus in any control of the dialog.
+        WM_HELP => {
+            request_help(dialog, DIALOG_CONTEXT.with(Cell::get), ID_CLOSE as isize);
+            1
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16;
             let code = (wparam.0 >> 16) & 0xFFFF;
+            if code == 0 && id == ID_HELP {
+                request_help(dialog, DIALOG_CONTEXT.with(Cell::get), ID_CLOSE as isize);
+                return 1;
+            }
             if code == 0 && matches!(id, ID_PRIMARY | ID_CLOSE | ID_SECONDARY) {
                 // SAFETY: ends this modal dialog.
                 let _ = unsafe { EndDialog(dialog, id as isize) };
