@@ -232,21 +232,23 @@ pub mod native {
                 IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment,
                 IRawElementProviderFragmentRoot, IRawElementProviderSimple, ISelectionItemProvider,
                 ISelectionItemProvider_Impl, ISelectionProvider, ISelectionProvider_Impl,
-                NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
+                IValueProvider, IValueProvider_Impl, NavigateDirection,
+                NavigateDirection_FirstChild, NavigateDirection_LastChild,
                 NavigateDirection_NextSibling, NavigateDirection_Parent,
                 NavigateDirection_PreviousSibling, ProviderOptions,
                 ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
                 StructureChangeType_ChildrenInvalidated, StructureChangeType_ChildrenReordered,
                 UIA_AutomationFocusChangedEventId, UIA_ButtonControlTypeId,
                 UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
-                UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId,
+                UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
                 UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
                 UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
                 UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_SelectionItem_ElementSelectedEventId,
                 UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_TabControlTypeId,
-                UIA_TabItemControlTypeId, UiaAppendRuntimeId, UiaClientsAreListening,
-                UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRaiseStructureChangedEvent,
-                UiaRect, UiaReturnRawElementProvider, UiaRootObjectId,
+                UIA_TabItemControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId,
+                UiaAppendRuntimeId, UiaClientsAreListening, UiaHostProviderFromHwnd,
+                UiaRaiseAutomationEvent, UiaRaiseStructureChangedEvent, UiaRect,
+                UiaReturnRawElementProvider, UiaRootObjectId,
             },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
@@ -255,7 +257,9 @@ pub mod native {
     };
     // `#[implement]` and `#[interface]` expand to `::windows_core` paths, so the
     // crate depends on windows-core directly.
-    use windows_core::{BOOL, Error, HRESULT, IUnknown, Interface, Result, implement};
+    use windows_core::{
+        BOOL, BSTR, Error, HRESULT, IUnknown, Interface, PCWSTR, Result, implement,
+    };
 
     use super::{close_button_slot, tab_slot, tabs_extent};
     use crate::{
@@ -1373,6 +1377,165 @@ pub mod native {
             } else {
                 Err(INVALID_OPERATION.into())
             }
+        }
+    }
+
+    /// The side-by-side divider (`window/split.rs`): a UIA `Thumb` with its
+    /// name, its help text and the split as a read-only value. The divider is
+    /// a plain child window; annotating it through `IAccPropServices` did not
+    /// reach UI Automation reliably (CI showed the default pane type and
+    /// client role on both Windows targets), so it serves its own provider,
+    /// hosted by its window for the bounds, focus and window handle.
+    #[derive(Clone)]
+    pub struct DividerAccessibility {
+        state: Rc<DividerState>,
+    }
+
+    struct DividerState {
+        hwnd: HWND,
+        name: &'static str,
+        help: &'static str,
+        value: RefCell<String>,
+        connected: Cell<bool>,
+    }
+
+    impl DividerAccessibility {
+        pub fn new(hwnd: HWND, name: &'static str, help: &'static str, value: String) -> Self {
+            Self {
+                state: Rc::new(DividerState {
+                    hwnd,
+                    name,
+                    help,
+                    value: RefCell::new(value),
+                    connected: Cell::new(true),
+                }),
+            }
+        }
+
+        /// The split as text, for example "50% left".
+        pub fn set_value(&self, value: String) {
+            *self.state.value.borrow_mut() = value;
+        }
+
+        /// # Safety
+        /// Call only from the divider's `WM_GETOBJECT` handler with the
+        /// message's own `wparam` and `lparam`.
+        pub unsafe fn return_provider(&self, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if !self.state.connected.get() {
+                return LRESULT(0);
+            }
+            let provider: IRawElementProviderSimpleAbi = DividerProvider {
+                state: Rc::downgrade(&self.state),
+            }
+            .into();
+            let Ok(provider) = provider.cast::<IRawElementProviderSimple>() else {
+                return LRESULT(0);
+            };
+            unsafe { UiaReturnRawElementProvider(self.state.hwnd, wparam, lparam, &provider) }
+        }
+
+        /// Stop serving and release UIA's references, before the divider
+        /// window is destroyed.
+        pub fn disconnect(&self) {
+            self.state.connected.set(false);
+            let _ = unsafe {
+                UiaReturnRawElementProvider(
+                    self.state.hwnd,
+                    WPARAM(0),
+                    LPARAM(0),
+                    None::<&IRawElementProviderSimple>,
+                )
+            };
+        }
+    }
+
+    #[implement(IRawElementProviderSimpleAbi, IValueProvider, Agile = false)]
+    struct DividerProvider {
+        state: Weak<DividerState>,
+    }
+
+    impl DividerProvider_Impl {
+        fn live(&self) -> Result<Rc<DividerState>> {
+            self.state
+                .upgrade()
+                .filter(|state| state.connected.get())
+                .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))
+        }
+    }
+
+    impl IRawElementProviderSimpleAbi_Impl for DividerProvider_Impl {
+        unsafe fn ProviderOptions(&self, result: *mut ProviderOptions) -> HRESULT {
+            if result.is_null() {
+                return E_POINTER;
+            }
+            unsafe { result.write(PROVIDER_OPTIONS) };
+            S_OK
+        }
+
+        unsafe fn GetPatternProvider(
+            &self,
+            pattern: UIA_PATTERN_ID,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = self.live().and_then(|state| {
+                if pattern == UIA_ValuePatternId {
+                    let provider: IValueProvider = DividerProvider {
+                        state: Rc::downgrade(&state),
+                    }
+                    .into();
+                    Ok(Some(provider.cast::<IUnknown>()?))
+                } else {
+                    Ok(None)
+                }
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetPropertyValue(
+            &self,
+            property: UIA_PROPERTY_ID,
+            result: *mut VARIANT,
+        ) -> HRESULT {
+            // Anything else (bounds, focus, enabled) comes from the host
+            // window's own provider.
+            let value = self.live().map(|state| {
+                if property == UIA_NamePropertyId {
+                    VARIANT::from(state.name)
+                } else if property == UIA_ControlTypePropertyId {
+                    VARIANT::from(UIA_ThumbControlTypeId.0)
+                } else if property == UIA_HelpTextPropertyId {
+                    VARIANT::from(state.help)
+                } else {
+                    VARIANT::default()
+                }
+            });
+            unsafe { write_variant(result, value) }
+        }
+
+        unsafe fn HostRawElementProvider(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = self
+                .live()
+                .and_then(|state| unsafe { UiaHostProviderFromHwnd(state.hwnd) }.map(Some));
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    impl IValueProvider_Impl for DividerProvider_Impl {
+        fn SetValue(&self, _value: &PCWSTR) -> Result<()> {
+            // The keys and the pointer resize the documents.
+            self.live()?;
+            Err(INVALID_OPERATION.into())
+        }
+
+        fn Value(&self) -> Result<BSTR> {
+            let state = self.live()?;
+            let value = state.value.borrow();
+            Ok(BSTR::from(value.as_str()))
+        }
+
+        fn IsReadOnly(&self) -> Result<BOOL> {
+            self.live()?;
+            Ok(true.into())
         }
     }
 }

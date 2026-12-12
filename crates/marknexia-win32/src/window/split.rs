@@ -39,9 +39,8 @@ use windows::{
         },
         UI::{
             Accessibility::{
-                CAccPropServices, ControlType_Property_GUID, IAccPropServices, Name_Property_GUID,
-                PROPID_ACC_DESCRIPTION, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_VALUE,
-                ROLE_SYSTEM_GRIP, UIA_ThumbControlTypeId,
+                CAccPropServices, IAccPropServices, Name_Property_GUID, PROPID_ACC_DESCRIPTION,
+                PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_VALUE, ROLE_SYSTEM_GRIP,
             },
             Input::KeyboardAndMouse::{
                 GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU,
@@ -54,8 +53,8 @@ use windows::{
                 MF_UNCHECKED, OBJID_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow,
                 WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND,
-                WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-                WM_SETCURSOR, WM_SETFOCUS, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+                WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+                WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
                 WS_EX_CONTROLPARENT, WS_TABSTOP,
             },
         },
@@ -68,6 +67,7 @@ use super::{
     restore_session, shell_free, start_render, take_session,
 };
 use crate::{
+    accessibility::native::{DividerAccessibility, is_uia_root_request},
     layout::PixelRect,
     split::{
         PANE_BAND, PANE_TAB_ID, Pane, SplitRects, SyncGuard, apply_divider_key, divider_key,
@@ -141,6 +141,8 @@ pub(super) struct SplitUi {
     dragging: bool,
     guard: SyncGuard,
     names: Option<IAccPropServices>,
+    /// The divider's UI Automation provider (a thumb).
+    divider_automation: Option<DividerAccessibility>,
 }
 
 impl SplitUi {
@@ -156,6 +158,7 @@ impl SplitUi {
             dragging: false,
             guard: SyncGuard::default(),
             names: None,
+            divider_automation: None,
         }
     }
 
@@ -370,10 +373,17 @@ fn close(hwnd: HWND, state: &Rc<RefCell<AppState>>) {
             let _ = unsafe { SetFocus(Some(controls.tabs)) };
         }
     }
-    let (windows, names) = {
+    let (windows, names, automation) = {
         let mut state = state.borrow_mut();
-        (state.split.windows.take(), state.split.names.take())
+        (
+            state.split.windows.take(),
+            state.split.names.take(),
+            state.split.divider_automation.take(),
+        )
     };
+    if let Some(automation) = automation {
+        automation.disconnect();
+    }
     if let Some(windows) = windows {
         if let Some(names) = names {
             clear_annotations(&names, &windows);
@@ -564,7 +574,11 @@ fn ensure_windows(hwnd: HWND, state: &Rc<RefCell<AppState>>) -> bool {
     }
     // Annotated before they are shown, so UI Automation never sees the
     // windows without their names and the divider's role.
-    let names = annotate(&windows, state.borrow().split.ratio);
+    let ratio = state.borrow().split.ratio;
+    let names = annotate(&windows, ratio);
+    let automation =
+        DividerAccessibility::new(divider, DIVIDER_NAME, DIVIDER_HELP, divider_value(ratio));
+    state.borrow_mut().split.divider_automation = Some(automation);
     for window in [left, divider, right] {
         // SAFETY: shows this thread's own child window without
         // activating it.
@@ -615,19 +629,6 @@ fn annotate(windows: &PaneWindows, ratio: u16) -> Option<IAccPropServices> {
             &VARIANT::from(ROLE_SYSTEM_GRIP as i32),
         )
     };
-    // UI Automation's own Win32 proxy can keep the pane control type and
-    // ignore the MSAA role, so the UIA control type is annotated as well
-    // (as the name is, through Name_Property_GUID).
-    // SAFETY: as above.
-    let _ = unsafe {
-        names.SetHwndProp(
-            windows.divider,
-            OBJID_CLIENT.0 as u32,
-            CHILDID_SELF,
-            ControlType_Property_GUID,
-            &VARIANT::from(UIA_ThumbControlTypeId.0),
-        )
-    };
     Some(names)
 }
 
@@ -658,7 +659,6 @@ fn clear_annotations(names: &IAccPropServices, windows: &PaneWindows) {
         PROPID_ACC_DESCRIPTION,
         PROPID_ACC_VALUE,
         PROPID_ACC_ROLE,
-        ControlType_Property_GUID,
     ];
     for window in [windows.left, windows.right, windows.divider] {
         // SAFETY: the property list outlives the call.
@@ -1052,6 +1052,21 @@ unsafe extern "system" fn divider_proc(
 ) -> LRESULT {
     let shell = shell_of(hwnd);
     match message {
+        WM_GETOBJECT if is_uia_root_request(lparam) => {
+            // UIA sends WM_GETOBJECT synchronously, also into nested pumps.
+            let automation = shell
+                .and_then(state_of)
+                .and_then(|state| {
+                    crate::reentry::read(&state, |state| state.split.divider_automation.clone())
+                })
+                .flatten();
+            automation.map_or_else(
+                // SAFETY: default handling for this window.
+                || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+                // SAFETY: this window's own WM_GETOBJECT parameters.
+                |automation| unsafe { automation.return_provider(wparam, lparam) },
+            )
+        }
         WM_LBUTTONDOWN => {
             // SAFETY: capture and focus for this thread's own window.
             unsafe {
@@ -1155,7 +1170,7 @@ fn set_ratio(shell: HWND, ratio: u16) {
     let Some(state) = state_of(shell).filter(|state| shell_free(state)) else {
         return;
     };
-    let (changed, windows, names, dpi) = {
+    let (changed, windows, names, automation, dpi) = {
         let mut state = state.borrow_mut();
         let ratio = clamp_split_ratio(ratio);
         let changed = state.split.ratio != ratio;
@@ -1164,11 +1179,16 @@ fn set_ratio(shell: HWND, ratio: u16) {
             changed,
             state.split.windows,
             state.split.names.clone(),
+            state.split.divider_automation.clone(),
             state.window_dpi,
         )
     };
     if !changed {
         return;
+    }
+    if let Some(automation) = automation {
+        let ratio = state.borrow().split.ratio;
+        automation.set_value(divider_value(ratio));
     }
     if let (Some(windows), Some(names)) = (windows, names) {
         let ratio = state.borrow().split.ratio;
