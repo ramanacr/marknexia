@@ -184,6 +184,19 @@ fn shell_of(child: HWND) -> Option<HWND> {
     unsafe { GetParent(child) }.ok()
 }
 
+/// `chrome::help_context` (F1): whether `focus` is a pane, the divider or
+/// a document inside a pane while the window is split.
+pub(super) fn has_focus(state: &AppState, focus: HWND) -> bool {
+    let Some(windows) = state.split.windows.filter(|_| state.split.enabled) else {
+        return false;
+    };
+    [windows.left, windows.right, windows.divider].contains(&focus)
+        // SAFETY: plain window relationship queries on this thread's
+        // windows.
+        || unsafe { IsChild(windows.left, focus) }.as_bool()
+        || unsafe { IsChild(windows.right, focus) }.as_bool()
+}
+
 /// `window_proc`: the menu items. A command that arrives while an outer
 /// frame holds the state is posted again and runs from the message loop.
 pub(super) fn handle_message(

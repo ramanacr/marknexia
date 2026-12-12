@@ -242,6 +242,11 @@ pub enum ChromeCommand {
     ToggleSideBySide,
     /// View > Show this tab in the right pane (Ctrl+Shift+\; SBS-2).
     OpenInRightPane,
+    /// Help > Handbook (Rust edition only, HELP-1): the contents page.
+    ShowHandbook,
+    /// Help > Help for this screen (F1; Rust edition only, HELP-2): the
+    /// handbook page for the part of the window that has the focus.
+    ShowContextHelp,
 }
 
 const VK_LEFT: u16 = 0x25;
@@ -252,6 +257,7 @@ const VK_L: u16 = 0x4C;
 const VK_O: u16 = 0x4F;
 const VK_R: u16 = 0x52;
 const VK_T: u16 = 0x54;
+const VK_F1: u16 = 0x70;
 const VK_F5: u16 = 0x74;
 const VK_0: u16 = 0x30;
 const VK_NUMPAD0: u16 = 0x60;
@@ -267,7 +273,8 @@ const VK_OEM_5: u16 = 0xDC;
 /// forward. Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab are routed by
 /// `keyboard::route_key`. Rust edition only (COL-1): Ctrl+D marks or
 /// unmarks a favorite, Ctrl+Shift+D bookmarks the current section and
-/// Ctrl+L opens the library.
+/// Ctrl+L opens the library, and F1 opens the help for the screen
+/// that has the focus (HELP-2).
 #[must_use]
 pub fn route_chrome_key(
     virtual_key: u16,
@@ -282,6 +289,7 @@ pub fn route_chrome_key(
         (VK_D, true, false, false) => Some(ChromeCommand::ToggleFavorite),
         (VK_D, true, true, false) => Some(ChromeCommand::BookmarkSection),
         (VK_L, true, false, false) => Some(ChromeCommand::ShowLibrary),
+        (VK_F1, false, false, false) => Some(ChromeCommand::ShowContextHelp),
         (VK_F5, false, false, false) | (VK_R, true, false, false) => Some(ChromeCommand::Reload),
         (VK_LEFT, false, false, true) => Some(ChromeCommand::Back),
         (VK_RIGHT, false, false, true) => Some(ChromeCommand::Forward),

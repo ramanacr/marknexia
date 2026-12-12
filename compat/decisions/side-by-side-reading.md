@@ -22,6 +22,10 @@ Evidence class: unit-tested (layout math and minimum widths, pointer and keyboar
 | SBS-8 | Accessibility | — | Each pane is a window with the UI Automation name **Left document** or **Right document**; the divider is a keyboard stop named **Document divider**, with the grip role (UI Automation control type Thumb), a value that says the left pane's share ("Left document 50 percent of the width") and a description of its keys. Reading preferences, the theme, high contrast, interface zoom and per-monitor DPI apply to both panes, because both documents render through the same pipeline and the layout is computed in DIPs at the window's DPI. Reload (F5), a theme change and the settings that reload the document render both panes again; a reading preference change applies to both loaded documents without a reload (RP-8). |
 | SBS-9 | Single pane | — | Without a split the shell creates no pane windows, no divider and no second controller; the document area, Tab order, F6 order and layout are unchanged. |
 
+## Help
+
+The handbook (HELP-1) gains a **Side-by-side reading** page. While the window is split, F1 with the focus in either pane, its document or the divider opens that page (a new `HelpContext::SideBySide`). Both chords are in `help::SHORTCUTS`, so the Navigation page lists them.
+
 ## Keyboard
 
 `Ctrl+\` and `Ctrl+Shift+\` use the key left of Enter on most layouts (`VK_OEM_5`). They did nothing before in either edition and were not taken by any other chord (`Ctrl+D`, `Ctrl+Shift+D`, `Ctrl+L`, `Ctrl+I` and the interface zoom chords are). Like `Ctrl+I`, they leave the document (WebView2) for the shell. With Alt (AltGr on layouts that type `\` with it) they are not chords. Help > Keyboard shortcuts lists them.

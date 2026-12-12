@@ -450,6 +450,20 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             w!("Restore open &tabs at start"),
         );
         let help = CreatePopupMenu().ok()?;
+        // Rust edition only (HELP-1, HELP-2).
+        let _ = AppendMenuW(
+            help,
+            MF_STRING,
+            super::chrome::MENU_HANDBOOK,
+            w!("&Handbook"),
+        );
+        let _ = AppendMenuW(
+            help,
+            MF_STRING,
+            super::chrome::MENU_CONTEXT_HELP,
+            w!("Help for this &screen\tF1"),
+        );
+        let _ = AppendMenuW(help, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(help, MF_STRING, MENU_HELP, w!("&Keyboard shortcuts"));
         let _ = AppendMenuW(
             help,
