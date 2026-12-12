@@ -36,8 +36,10 @@ use windows::{
         },
         UI::{
             Accessibility::{
-                CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
-                UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_ThumbControlTypeId,
+                CUIAutomation, IUIAutomation, IUIAutomationElement,
+                IUIAutomationLegacyIAccessiblePattern, ROLE_SYSTEM_GRIP, TreeScope_Descendants,
+                UIA_AutomationIdPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+                UIA_ThumbControlTypeId,
             },
             HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
@@ -47,7 +49,7 @@ use windows::{
             WindowsAndMessaging::{PostMessageW, WM_COMMAND, WM_KEYDOWN, WM_KEYUP},
         },
     },
-    core::BSTR,
+    core::{BSTR, Interface},
 };
 
 #[path = "support/shell.rs"]
@@ -211,10 +213,17 @@ fn side_by_side_names_both_panes_and_the_divider_resizes_them() {
     let divider = until_ready("the Document divider", || {
         shell.find_named("Document divider")
     });
-    assert_eq!(
-        unsafe { divider.CurrentControlType() }.unwrap_or_default(),
-        UIA_ThumbControlTypeId,
-        "the divider is a thumb"
+    // The annotated MSAA role is a grip. UIA's Win32 proxy may report the
+    // window as a thumb, or keep the pane type and expose the role only
+    // through LegacyIAccessible.
+    let control_type = unsafe { divider.CurrentControlType() }.unwrap_or_default();
+    let legacy_role = unsafe { divider.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) }
+        .ok()
+        .and_then(|pattern| pattern.cast::<IUIAutomationLegacyIAccessiblePattern>().ok())
+        .and_then(|pattern| unsafe { pattern.CurrentRole() }.ok());
+    assert!(
+        control_type == UIA_ThumbControlTypeId || legacy_role == Some(ROLE_SYSTEM_GRIP),
+        "the divider is a grip: control type {control_type:?}, role {legacy_role:?}"
     );
     assert!(
         unsafe { divider.CurrentIsKeyboardFocusable() }.is_ok_and(|value| value.as_bool()),
