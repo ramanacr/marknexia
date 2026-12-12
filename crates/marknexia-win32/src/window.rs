@@ -1860,6 +1860,15 @@ fn select_tab_id(hwnd: HWND, raw_id: u64, pointer_input: bool) -> bool {
     let Some(state) = (unsafe { app_state_handle(hwnd) }) else {
         return false;
     };
+    // A caller can get here while an outer frame still holds the shell or
+    // the portable state (`reentry`). The mutable borrows below would then
+    // panic inside the window procedure and abort the process (CI run
+    // 48871323118: a second launch selecting an open document). Nothing is
+    // changed now; the selection runs again from the message loop.
+    if !shell_free(&state) {
+        input::defer_select_tab(raw_id, pointer_input);
+        return false;
+    }
     let portable = Rc::clone(&state.borrow().portable);
     let id = portable
         .borrow()
@@ -1879,7 +1888,18 @@ fn select_tab_id(hwnd: HWND, raw_id: u64, pointer_input: bool) -> bool {
     if !select_webview(&state, id.get()) {
         return false;
     }
-    let selected = portable.borrow_mut().select_tab(id);
+    // The WebView call can let other work run; if it left the portable
+    // state borrowed, put the controller back and retry from the loop.
+    let Ok(mut app) = portable.try_borrow_mut() else {
+        let active = crate::reentry::read(&portable, |app| app.active_tab()).flatten();
+        if let Some(active) = active {
+            let _ = select_webview(&state, active.get());
+        }
+        input::defer_select_tab(raw_id, pointer_input);
+        return false;
+    };
+    let selected = app.select_tab(id);
+    drop(app);
     if !selected {
         // The tab closed during the WebView call; restore the controller for
         // whichever tab portable state still considers active.
