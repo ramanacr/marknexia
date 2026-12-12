@@ -63,8 +63,20 @@ function Invoke-Gate([string]$Name, [scriptblock]$Body, [int]$Attempts = 1) {
 $promptWatcher = $null
 if ($env:GITHUB_ACTIONS -eq 'true') {
     $pushNotifications = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'
-    New-Item -Path $pushNotifications -Force | Out-Null
-    Set-ItemProperty -Path $pushNotifications -Name ToastEnabled -Type DWord -Value 0
+    # `New-Item -Force` on the existing key is refused ("unauthorized
+    # operation", PR #34's first run), so the key is created only when it is
+    # missing. Turning toasts off only helps: if Windows refuses it, the gates
+    # still run and the watcher below still closes a toast.
+    try {
+        if (-not (Test-Path $pushNotifications)) {
+            New-Item -Path $pushNotifications | Out-Null
+        }
+        Set-ItemProperty -Path $pushNotifications -Name ToastEnabled -Type DWord -Value 0
+        "turned toasts off: ToastEnabled = $((Get-ItemProperty -Path $pushNotifications).ToastEnabled)"
+    }
+    catch {
+        Write-Host "::warning::Could not turn toasts off: $_"
+    }
     $promptWatcher = Start-ThreadJob {
         $blockers = @('Microsoft account', 'New notification')
         while ($true) {
