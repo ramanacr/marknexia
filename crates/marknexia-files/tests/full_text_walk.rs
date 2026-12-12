@@ -281,6 +281,7 @@ fn index_caps_skip_large_files_and_stop_when_full() {
         max_documents: 2,
         max_file_bytes: 100,
         max_total_bytes: 1024,
+        ..IndexLimits::default()
     });
     let report = refresh_index(
         &mut index,

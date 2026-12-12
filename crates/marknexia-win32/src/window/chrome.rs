@@ -170,6 +170,10 @@ pub(super) const MENU_ABOUT: usize = 2132;
 pub(super) const MENU_TROUBLESHOOTING: usize = 2133;
 pub(super) const MENU_SBOM: usize = 2134;
 pub(super) const MENU_CHECK_UPDATES: usize = 2135;
+/// Help > Handbook and Help > Help for this screen (Rust edition only,
+/// HELP-1 and HELP-2).
+pub(super) const MENU_HANDBOOK: usize = 2136;
+pub(super) const MENU_CONTEXT_HELP: usize = 2137;
 /// View > Interface zoom (Rust edition only): in, out, reset and one radio
 /// item per step (`marknexia_files::shell_store::ZOOM_STEPS`).
 pub(super) const MENU_ZOOM_IN: usize = 2140;
@@ -355,6 +359,8 @@ enum ChromeAction {
     RevealCrumb(usize),
     /// A link of the home page (COL-6).
     Home(crate::documents::HomeLink),
+    /// A page link of the handbook tab (HELP-4): that page is shown.
+    HelpPage(crate::help::HelpPage),
     /// The context menu of the tree: the screen point of a right click, or
     /// `None` for the keyboard (Shift+F10, the menu key).
     TreeMenu(Option<(i32, i32)>),
@@ -1880,6 +1886,8 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         }
         MENU_SBOM if clicked => ChromeAction::Command(ChromeCommand::ShowSbom),
         MENU_CHECK_UPDATES if clicked => ChromeAction::Command(ChromeCommand::CheckForUpdates),
+        MENU_HANDBOOK if clicked => ChromeAction::Command(ChromeCommand::ShowHandbook),
+        MENU_CONTEXT_HELP if clicked => ChromeAction::Command(ChromeCommand::ShowContextHelp),
         MENU_ZOOM_IN if clicked => ChromeAction::Command(ChromeCommand::ZoomIn),
         MENU_ZOOM_OUT if clicked => ChromeAction::Command(ChromeCommand::ZoomOut),
         MENU_ZOOM_RESET if clicked => ChromeAction::Command(ChromeCommand::ZoomReset),
@@ -2243,7 +2251,13 @@ pub(super) fn run_actions(hwnd: HWND) {
 }
 
 fn run_action(hwnd: HWND, action: ChromeAction) {
+    run_action_inner(hwnd, action);
+    open_requested_help(hwnd);
+}
+
+fn run_action_inner(hwnd: HWND, action: ChromeAction) {
     match action {
+        ChromeAction::HelpPage(page) => super::handbook::open(hwnd, page),
         ChromeAction::Command(command) => run_command(hwnd, command),
         ChromeAction::SetMode(mode) => set_mode(hwnd, mode),
         ChromeAction::OutlineJump(index) => outline_jump(hwnd, index),
@@ -2575,6 +2589,86 @@ fn show_sbom(hwnd: HWND, result: Result<(String, Vec<String>), shell_ops::SbomFa
 }
 
 fn run_command(hwnd: HWND, command: ChromeCommand) {
+    run_command_inner(hwnd, command);
+    open_requested_help(hwnd);
+}
+
+/// A dialog that closed because of F1 or its Help button asked for a page
+/// (HELP-3): the dialog is gone, so the handbook tab can be seen.
+fn open_requested_help(hwnd: HWND) {
+    if let Some(context) = dialogs::take_help_request() {
+        super::handbook::open(hwnd, context.page());
+    }
+}
+
+/// The part of the window that has the keyboard focus, for F1 (HELP-2). A
+/// focus inside the document, or in no control of the shell, follows the
+/// kind of the active tab.
+fn help_context(hwnd: HWND) -> crate::help::HelpContext {
+    use crate::help::{ActiveTab, HelpContext};
+    // SAFETY: reads this thread's focus window.
+    let focus = unsafe { GetFocus() };
+    let Some(state) = state_of(hwnd) else {
+        return HelpContext::Window;
+    };
+    let Ok(state) = state.try_borrow() else {
+        return HelpContext::Window;
+    };
+    let active = state
+        .portable
+        .try_borrow()
+        .ok()
+        .and_then(|app| app.active_tab())
+        .map(crate::tabs::TabId::get);
+    let tab = match active {
+        None => ActiveTab::None,
+        Some(tab) if super::handbook::page_of(&state, tab).is_some() => ActiveTab::Handbook,
+        Some(tab) if state.welcome_tab == Some(tab) => ActiveTab::StartPage,
+        Some(_) => ActiveTab::Document,
+    };
+    let Some(controls) = state.chrome.controls else {
+        return tab.context();
+    };
+    let sidebar = controls.sidebar;
+    if let Some(shell) = state.controls
+        && focus == shell.tabs
+    {
+        return HelpContext::Tabs;
+    }
+    if state
+        .input
+        .find_controls
+        .is_some_and(|find| [find.edit, find.previous, find.next, find.close].contains(&focus))
+    {
+        return HelpContext::Find;
+    }
+    if [sidebar.outline, sidebar.copy_anchor].contains(&focus) {
+        return HelpContext::Outline;
+    }
+    if [
+        sidebar.tree,
+        sidebar.filter,
+        sidebar.filter_label,
+        sidebar.reveal,
+    ]
+    .contains(&focus)
+        || controls.breadcrumb.windows().any(|window| window == focus)
+    {
+        return HelpContext::LibraryFolders;
+    }
+    if focus == sidebar.recent {
+        return HelpContext::RecentFiles;
+    }
+    if [controls.toolbar.theme, controls.toolbar.theme_label].contains(&focus) {
+        return HelpContext::Theme;
+    }
+    if all_windows(&controls).contains(&focus) {
+        return HelpContext::Window;
+    }
+    tab.context()
+}
+
+fn run_command_inner(hwnd: HWND, command: ChromeCommand) {
     match command {
         ChromeCommand::OpenFile => {
             // The existing Open dialog path (multi-select, Markdown filters).
@@ -2609,6 +2703,8 @@ fn run_command(hwnd: HWND, command: ChromeCommand) {
         ChromeCommand::SetTheme(theme) => set_theme(hwnd, theme),
         ChromeCommand::ShowPreferences => show_preferences(hwnd),
         ChromeCommand::ShowHelp => dialogs::show_help(hwnd),
+        ChromeCommand::ShowHandbook => super::handbook::open(hwnd, crate::help::HelpPage::Index),
+        ChromeCommand::ShowContextHelp => super::handbook::open(hwnd, help_context(hwnd).page()),
         ChromeCommand::ShowAbout => dialogs::show_about(hwnd),
         ChromeCommand::ShowTroubleshooting => request_troubleshooting(hwnd),
         ChromeCommand::ShowSbom => request_sbom(hwnd),

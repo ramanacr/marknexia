@@ -46,8 +46,8 @@ use windows::{
             WindowsAndMessaging::{
                 EndDialog, GWLP_USERDATA, GetClientRect, GetDlgItem, GetWindowLongPtrW,
                 GetWindowTextLengthW, GetWindowTextW, PostMessageW, SendMessageW,
-                SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_COMMAND, WM_DESTROY, WM_INITDIALOG,
-                WM_NOTIFY,
+                SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_COMMAND, WM_DESTROY, WM_HELP,
+                WM_INITDIALOG, WM_NOTIFY,
             },
         },
     },
@@ -56,11 +56,12 @@ use windows::{
 
 use super::{
     dialogs::{
-        BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, Template, WS_CHILD,
-        WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+        BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, ID_HELP, Template,
+        WS_CHILD, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     },
     open_at, state_of,
 };
+use crate::help::HelpContext;
 use crate::library_search::{
     EMPTY_QUERY_TEXT, NO_FOLDERS_TEXT, SEARCH_TITLE, ScopeChoice, SearchContext, indexing_text,
     outcome_text, result_columns, result_fragment,
@@ -322,6 +323,16 @@ fn template() -> Template {
     template.item(STATUS, 148, 61, 225, 25, ID_STATUS, CLASS_STATIC, "");
     template.item(LABEL, 7, 92, 366, 10, 0xFFFF, CLASS_STATIC, "&Results");
     template.item_named(RESULTS, 7, 104, 366, 134, ID_RESULTS, "SysListView32", "");
+    template.item(
+        BUTTON,
+        161,
+        244,
+        68,
+        BUTTON_HEIGHT,
+        ID_HELP,
+        CLASS_BUTTON,
+        "&Help",
+    );
     template.item(
         BUTTON | WS_DISABLED,
         233,
@@ -812,6 +823,11 @@ fn on_command(dialog: HWND, data: &Dialog, id: u16, code: usize) -> isize {
             }
             1
         }
+        (ID_HELP, BN_CLICKED) => {
+            data.state.borrow_mut().cancel_job();
+            super::dialogs::request_help(dialog, HelpContext::Search, ID_CLOSE as isize);
+            1
+        }
         (ID_OPEN, BN_CLICKED) => {
             open_selected(dialog, data);
             1
@@ -888,6 +904,13 @@ unsafe extern "system" fn search_proc(
                 Some(header) => on_notify(dialog, data, header),
                 None => 0,
             }
+        }
+        // F1 with the focus in any control: close, then show the page
+        // (HELP-3).
+        WM_HELP => {
+            data.state.borrow_mut().cancel_job();
+            super::dialogs::request_help(dialog, HelpContext::Search, ID_CLOSE as isize);
+            1
         }
         WM_SEARCH_JOB => {
             drain(dialog, data);

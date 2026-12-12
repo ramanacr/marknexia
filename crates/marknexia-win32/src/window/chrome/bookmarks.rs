@@ -477,6 +477,7 @@ pub(super) fn run_home_link(hwnd: HWND, link: HomeLink) {
         HomeLink::OpenFile => run_command(hwnd, ChromeCommand::OpenFile),
         HomeLink::OpenFolder => run_command(hwnd, ChromeCommand::OpenFolder),
         HomeLink::Library => run_command(hwnd, ChromeCommand::ShowLibrary),
+        HomeLink::Handbook => run_command(hwnd, ChromeCommand::ShowHandbook),
         HomeLink::Favorites => super::show_library_at(hwnd, Section::Favorites),
         HomeLink::Recent(index) => {
             if let Some(path) = listed(true, index) {

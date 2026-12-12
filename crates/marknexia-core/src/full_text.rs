@@ -40,6 +40,16 @@ pub const MAX_HITS_PER_DOCUMENT: usize = 20;
 pub const SNIPPET_CHARS: usize = 120;
 /// The longest heading text kept for display, in characters.
 pub const MAX_HEADING_CHARS: usize = 200;
+/// The estimated memory of one line of the line table, in bytes.
+pub const LINE_COST: usize = std::mem::size_of::<LineInfo>();
+/// The estimated fixed memory of one heading (the record, two string
+/// allocations and its anchor in the parser's set), in bytes. The heading
+/// text and the anchor are added.
+pub const HEADING_COST: usize = std::mem::size_of::<Heading>() + 64;
+/// The estimated fixed memory of one distinct token of a document (its id
+/// in the document, its posting and a vocabulary entry), in bytes. The
+/// token text is added.
+pub const TOKEN_COST: usize = 48;
 
 /// A character that belongs to a word: a letter, a digit or `_`.
 #[must_use]
@@ -139,6 +149,27 @@ impl DocumentText {
     #[must_use]
     pub fn text_bytes(&self) -> usize {
         self.text.len()
+    }
+
+    /// The estimated memory of the document: its text, its line table and
+    /// its headings ([`LINE_COST`], [`HEADING_COST`]).
+    #[must_use]
+    pub fn memory_bytes(&self) -> usize {
+        let headings: usize = self
+            .headings
+            .iter()
+            .map(|heading| HEADING_COST + heading.text.len() + heading.slug.len())
+            .sum();
+        self.text.len() + self.lines.len() * LINE_COST + headings
+    }
+
+    /// The searchable text of each line, as the matcher sees it: the
+    /// heading text for a heading line, nothing for a setext underline.
+    fn searchable_lines(&self) -> impl Iterator<Item = &str> {
+        self.lines
+            .iter()
+            .filter(|line| line.kind != LineKind::Skip)
+            .map(|line| self.line_text(line))
     }
 
     fn line_text(&self, line: &LineInfo) -> &str {
@@ -291,6 +322,20 @@ fn cut_chars(text: &str, limit: usize) -> String {
 /// `-1`, `-2`, ...).
 #[must_use]
 pub fn parse_document(source: &str) -> DocumentText {
+    parse_document_bounded(source, usize::MAX, usize::MAX)
+        .unwrap_or_else(|| unreachable!("no line or heading cap"))
+}
+
+/// [`parse_document`], or `None` as soon as the document has more than
+/// `max_lines` lines or `max_headings` headings. The parse stops there, so
+/// a hostile file (millions of empty lines or `#` lines) never builds a
+/// large line table or anchor set.
+#[must_use]
+pub fn parse_document_bounded(
+    source: &str,
+    max_lines: usize,
+    max_headings: usize,
+) -> Option<DocumentText> {
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     // Positions are kept as u32: cut a (capped, never reached) larger text.
     let text = if text.len() > u32::MAX as usize {
@@ -310,6 +355,9 @@ pub fn parse_document(source: &str) -> DocumentText {
     let mut front_matter = false;
     let mut offset = 0_usize;
     for (number, raw_line) in text.split_inclusive('\n').enumerate() {
+        if number >= max_lines || headings.len() > max_headings {
+            return None;
+        }
         let start = offset;
         offset += raw_line.len();
         let line = raw_line.trim_end_matches(['\n', '\r']);
@@ -371,11 +419,14 @@ pub fn parse_document(source: &str) -> DocumentText {
             section,
         });
     }
-    DocumentText {
+    if headings.len() > max_headings {
+        return None;
+    }
+    Some(DocumentText {
         text: text.to_owned(),
         lines,
         headings,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -624,8 +675,14 @@ pub struct IndexLimits {
     pub max_documents: usize,
     /// Larger files are not indexed (they are counted as skipped).
     pub max_file_bytes: u64,
-    /// The most text kept for all documents together, in bytes.
+    /// The most estimated memory for all documents together, in bytes:
+    /// their text, line tables, headings and tokens
+    /// ([`DocumentText::memory_bytes`], [`TOKEN_COST`]).
     pub max_total_bytes: usize,
+    /// Documents with more lines are not indexed (counted as too large).
+    pub max_lines: usize,
+    /// Documents with more headings are not indexed (counted as too large).
+    pub max_headings: usize,
 }
 
 impl Default for IndexLimits {
@@ -634,6 +691,8 @@ impl Default for IndexLimits {
             max_documents: 20_000,
             max_file_bytes: 2 * 1024 * 1024,
             max_total_bytes: 96 * 1024 * 1024,
+            max_lines: 200_000,
+            max_headings: 10_000,
         }
     }
 }
@@ -641,7 +700,8 @@ impl Default for IndexLimits {
 /// Why a document was not indexed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IndexRefusal {
-    /// [`IndexLimits::max_file_bytes`].
+    /// [`IndexLimits::max_file_bytes`], [`IndexLimits::max_lines`] or
+    /// [`IndexLimits::max_headings`].
     TooLarge,
     /// [`IndexLimits::max_documents`] or [`IndexLimits::max_total_bytes`].
     Full,
@@ -657,6 +717,8 @@ struct IndexedDocument {
     /// The document holds a token longer than [`MAX_TOKEN_CHARS`]: the token
     /// index cannot rule it out.
     long_tokens: bool,
+    /// The memory charged against [`IndexLimits::max_total_bytes`].
+    charged: usize,
 }
 
 /// One search result.
@@ -709,6 +771,7 @@ pub struct FullTextIndex {
     live_postings: usize,
     stale_postings: usize,
     text_bytes: usize,
+    memory_bytes: usize,
 }
 
 impl Default for FullTextIndex {
@@ -730,6 +793,7 @@ impl FullTextIndex {
             live_postings: 0,
             stale_postings: 0,
             text_bytes: 0,
+            memory_bytes: 0,
         }
     }
 
@@ -753,6 +817,13 @@ impl FullTextIndex {
     #[must_use]
     pub fn text_bytes(&self) -> usize {
         self.text_bytes
+    }
+
+    /// The estimated memory charged for all documents
+    /// ([`IndexLimits::max_total_bytes`]).
+    #[must_use]
+    pub fn memory_bytes(&self) -> usize {
+        self.memory_bytes
     }
 
     /// The stamp of the indexed version of `path`.
@@ -787,19 +858,35 @@ impl FullTextIndex {
             return Err(IndexRefusal::TooLarge);
         }
         if self.by_key.len() >= self.limits.max_documents
-            || self.text_bytes.saturating_add(source.len()) > self.limits.max_total_bytes
+            || self.memory_bytes.saturating_add(source.len()) > self.limits.max_total_bytes
         {
             return Err(IndexRefusal::Full);
         }
-        let text = parse_document(source);
+        let Some(text) =
+            parse_document_bounded(source, self.limits.max_lines, self.limits.max_headings)
+        else {
+            return Err(IndexRefusal::TooLarge);
+        };
+        // The tokens of the text the matcher searches (heading text without
+        // link and code markers), so the index never rules out a match.
         let mut long_tokens = false;
         let mut words: HashSet<String> = HashSet::new();
-        for token in tokenize(source) {
-            if token.chars().count() > MAX_TOKEN_CHARS {
-                long_tokens = true;
-            } else {
-                words.insert(token);
+        for line in text.searchable_lines() {
+            for token in tokenize(line) {
+                if token.chars().count() > MAX_TOKEN_CHARS {
+                    long_tokens = true;
+                } else {
+                    words.insert(token);
+                }
             }
+        }
+        let charged = text.memory_bytes()
+            + words
+                .iter()
+                .map(|word| TOKEN_COST + word.len())
+                .sum::<usize>();
+        if self.memory_bytes.saturating_add(charged) > self.limits.max_total_bytes {
+            return Err(IndexRefusal::Full);
         }
         let id = match self.free.pop() {
             Some(id) => id,
@@ -815,6 +902,7 @@ impl FullTextIndex {
         tokens.sort_unstable();
         self.live_postings += tokens.len();
         self.text_bytes += text.text_bytes();
+        self.memory_bytes += charged;
         self.by_key.insert(key.clone(), id);
         self.documents[id as usize] = Some(IndexedDocument {
             path: path.to_path_buf(),
@@ -823,6 +911,7 @@ impl FullTextIndex {
             text,
             tokens,
             long_tokens,
+            charged,
         });
         Ok(())
     }
@@ -849,6 +938,7 @@ impl FullTextIndex {
         };
         if let Some(document) = self.documents.get_mut(id as usize).and_then(Option::take) {
             self.text_bytes -= document.text.text_bytes();
+            self.memory_bytes -= document.charged;
             self.live_postings -= document.tokens.len();
             self.stale_postings += document.tokens.len();
             self.free.push(id);
@@ -1169,10 +1259,14 @@ mod tests {
 
     #[test]
     fn the_index_caps_documents_bytes_and_file_size() {
+        // Two one-line, one-token documents of 10 bytes fit; a third does
+        // not.
+        let one = 10 + LINE_COST + TOKEN_COST + 10;
         let mut index = FullTextIndex::new(IndexLimits {
-            max_documents: 2,
+            max_documents: 3,
             max_file_bytes: 20,
-            max_total_bytes: 25,
+            max_total_bytes: 2 * one + 5,
+            ..IndexLimits::default()
         });
         let stamp = FileStamp::default();
         assert_eq!(
@@ -1193,6 +1287,87 @@ mod tests {
         index.upsert(Path::new(r"C:\A.MD"), stamp, "short").unwrap();
         assert_eq!(index.len(), 2);
         assert_eq!(index.text_bytes(), 15);
+        assert_eq!(index.memory_bytes(), one + 5 + LINE_COST + TOKEN_COST + 5);
+        // The document cap.
+        let mut index = FullTextIndex::new(IndexLimits {
+            max_documents: 1,
+            ..IndexLimits::default()
+        });
+        index.upsert(Path::new(r"C:\a.md"), stamp, "a").unwrap();
+        assert_eq!(
+            index.upsert(Path::new(r"C:\b.md"), stamp, "b"),
+            Err(IndexRefusal::Full)
+        );
+    }
+
+    #[test]
+    fn hostile_line_and_heading_counts_are_bounded() {
+        let stamp = FileStamp::default();
+        let limits = IndexLimits::default();
+        let mut index = FullTextIndex::default();
+        // A 2 MiB file of empty lines or of `#` lines is refused: it would
+        // hold millions of lines or headings.
+        let newlines = "\n".repeat(2 * 1024 * 1024);
+        assert_eq!(
+            index.upsert(Path::new(r"C:\n.md"), stamp, &newlines),
+            Err(IndexRefusal::TooLarge)
+        );
+        let hashes = "#\n".repeat(1024 * 1024);
+        assert_eq!(
+            index.upsert(Path::new(r"C:\h.md"), stamp, &hashes),
+            Err(IndexRefusal::TooLarge)
+        );
+        let headings = "# a\n".repeat(limits.max_headings + 1);
+        assert_eq!(
+            index.upsert(Path::new(r"C:\g.md"), stamp, &headings),
+            Err(IndexRefusal::TooLarge)
+        );
+        assert!(index.is_empty());
+        assert_eq!(index.memory_bytes(), 0);
+        assert!(parse_document_bounded(&newlines, limits.max_lines, limits.max_headings).is_none());
+        // At the caps, the charge covers the line table and the headings,
+        // so the total cap bounds the real memory.
+        let at_cap = "# a\n".repeat(limits.max_headings);
+        index
+            .upsert(Path::new(r"C:\ok.md"), stamp, &at_cap)
+            .unwrap();
+        let text = parse_document(&at_cap);
+        assert!(index.memory_bytes() >= text.memory_bytes());
+        assert!(
+            text.memory_bytes() >= at_cap.len() + limits.max_headings * (LINE_COST + HEADING_COST)
+        );
+        // Many documents of short lines fill the total cap long before their
+        // text alone would.
+        let mut index = FullTextIndex::new(IndexLimits {
+            max_total_bytes: 4 * 1024 * 1024,
+            ..IndexLimits::default()
+        });
+        let lines = "x\n".repeat(100_000);
+        let mut kept = 0;
+        for number in 0..100 {
+            let path = PathBuf::from(format!(r"C:\l\{number}.md"));
+            if index.upsert(&path, stamp, &lines).is_ok() {
+                kept += 1;
+            }
+        }
+        assert!(kept < 4, "{kept} documents of 100,000 lines were kept");
+        assert!(index.memory_bytes() <= 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn heading_code_and_links_are_indexed_as_matched() {
+        let mut index = FullTextIndex::default();
+        index
+            .upsert(
+                Path::new(r"C:\c.md"),
+                FileStamp::default(),
+                "# foo`bar` and [link](https://example.com/zzz)\n\nBody.\n",
+            )
+            .unwrap();
+        let outcome = index.search(&query("foobar"), |_| true, &|| false);
+        assert_eq!(outcome.documents, 1);
+        let outcome = index.search(&query("link"), |_| true, &|| false);
+        assert_eq!(outcome.documents, 1);
     }
 
     #[test]
