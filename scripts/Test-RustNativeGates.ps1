@@ -118,11 +118,13 @@ Invoke-Gate 'uia-native-chrome' {
     cargo test --locked --target $Target -p marknexia-win32 --test native_chrome -- --ignored --test-threads=1 --nocapture
 } -Attempts 3
 # Tab close through UIA Invoke, single-instance hand-off, find in page and
-# drag reorder. One attempt until the gate has a green CI history.
+# drag reorder. Retried like the other desktop-input gates: hosted runners
+# can give the foreground to a terminal or a system window mid-test (main
+# run 48861671606, ARM64: a wsl.exe terminal took it during the drag).
 Invoke-Gate 'uia-native-input' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_input -- --ignored --test-threads=1 --nocapture
-} -Attempts 1
+} -Attempts 3
 # The WebView2 missing-runtime state, through UIA only (no keys, no clicks):
 # WEBVIEW2_BROWSER_EXECUTABLE_FOLDER points at a missing folder, so the
 # installed runtime is untouched and Install is never pressed.

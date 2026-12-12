@@ -91,6 +91,9 @@ enum Work {
     Selection(u64),
     /// A UIA Select that arrived while the state was busy.
     AutomationSelect(TabId),
+    /// A tab selection (`select_tab_id`: raw id, pointer input) that found
+    /// the shell or portable state busy.
+    SelectTab(u64, bool),
     /// A UIA Select applied while an outer frame held a shared borrow: the
     /// repaint and `ElementSelected` follow together from the loop.
     Selected(TabId),
@@ -141,6 +144,7 @@ impl Queued for Work {
             | Self::Close(_)
             | Self::Selection(_)
             | Self::AutomationSelect(_)
+            | Self::SelectTab(..)
             | Self::Selected(_)
             | Self::Open(_)
             | Self::CaptureLost(_) => Admission::Critical,
@@ -228,6 +232,13 @@ pub(super) fn defer_selection(raw: u64) {
 /// applied from the message loop, which raises `ElementSelected` then.
 pub(super) fn defer_automation_select(tab: TabId) {
     defer(Work::AutomationSelect(tab));
+}
+
+/// `window.rs`: a tab selection that found the shell or portable state
+/// held by an outer frame. It runs again from the message loop; a tab
+/// closed meanwhile is dropped there.
+pub(super) fn defer_select_tab(raw: u64, pointer_input: bool) {
+    defer(Work::SelectTab(raw, pointer_input));
 }
 
 /// `window.rs`: a UIA Select already applied to the portable state while
@@ -381,6 +392,9 @@ pub(super) fn run_deferred(hwnd: HWND) {
                 if handle(hwnd).is_some_and(|state| tab_by_raw(&state, tab.get()) != Ok(None)) {
                     let _ = select_from_automation(hwnd, tab);
                 }
+            }
+            Work::SelectTab(raw, pointer_input) => {
+                let _ = select_tab_id(hwnd, raw, pointer_input);
             }
             Work::Selected(tab) => {
                 if let Some(state) = handle(hwnd) {
