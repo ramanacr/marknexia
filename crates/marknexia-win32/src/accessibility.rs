@@ -1496,8 +1496,8 @@ pub mod native {
             property: UIA_PROPERTY_ID,
             result: *mut VARIANT,
         ) -> HRESULT {
-            // Anything else (bounds, focus, enabled) comes from the host
-            // window's own provider.
+            // Anything else (bounds, enabled, the window handle) comes from
+            // the host window's own provider.
             let value = self.live().map(|state| {
                 if property == UIA_NamePropertyId {
                     VARIANT::from(state.name)
@@ -1505,6 +1505,13 @@ pub mod native {
                     VARIANT::from(UIA_ThumbControlTypeId.0)
                 } else if property == UIA_HelpTextPropertyId {
                     VARIANT::from(state.help)
+                } else if property == UIA_IsKeyboardFocusablePropertyId {
+                    // A Tab stop (WS_TABSTOP); UIA does not take that from
+                    // the host window once the control type is a thumb.
+                    VARIANT::from(true)
+                } else if property == UIA_HasKeyboardFocusPropertyId {
+                    // SAFETY: reads this thread's focus window.
+                    VARIANT::from(unsafe { GetFocus() } == state.hwnd)
                 } else {
                     VARIANT::default()
                 }

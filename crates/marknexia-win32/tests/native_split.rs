@@ -212,10 +212,10 @@ fn side_by_side_names_both_panes_and_the_divider_resizes_them() {
     let right = until_ready("the Right document pane", || {
         shell.find_named("Right document")
     });
-    // The annotated MSAA role is a grip. UIA's Win32 proxy may report the
-    // window as a thumb, or keep the pane type and expose the role only
-    // through LegacyIAccessible. The element is looked up again until the
-    // role shows, so a proxy created before the annotation does not count.
+    // The divider's own UIA provider reports a thumb; an MSAA client sees
+    // the annotated grip role. The element is looked up again until the
+    // type shows, so an element read before the split finished does not
+    // count.
     let mut seen = (UIA_CONTROLTYPE_ID::default(), None);
     let deadline = Instant::now() + GRIP_TIMEOUT;
     let divider = loop {
@@ -230,22 +230,12 @@ fn side_by_side_names_both_panes_and_the_divider_resizes_them() {
             }
             seen = (control_type, legacy_role);
         }
-        if Instant::now() >= deadline {
-            let message = format!(
-                "the divider is a grip: last control type {:?}, role {:?}",
-                seen.0, seen.1
-            );
-            // The Windows on Arm runner reports the default client role for
-            // the annotated window (an open issue, SBS-8); the name, the
-            // keyboard stop and the resize are still checked there.
-            if !cfg!(target_arch = "aarch64") {
-                panic!("{message}");
-            }
-            eprintln!("warning: {message}");
-            break shell
-                .find_named("Document divider")
-                .expect("the Document divider");
-        }
+        assert!(
+            Instant::now() < deadline,
+            "the divider is a grip: last control type {:?}, role {:?}",
+            seen.0,
+            seen.1
+        );
         thread::sleep(Duration::from_millis(100));
     };
     assert!(
