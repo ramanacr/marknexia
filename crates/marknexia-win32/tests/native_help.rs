@@ -41,7 +41,7 @@ use windows::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
                 TreeScope_Children, TreeScope_Descendants, UIA_AutomationIdPropertyId,
                 UIA_ControlTypePropertyId, UIA_InvokePatternId, UIA_NamePropertyId,
-                UIA_ProcessIdPropertyId, UIA_TabItemControlTypeId,
+                UIA_ProcessIdPropertyId, UIA_TabItemControlTypeId, UIA_WindowControlTypeId,
             },
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             Input::KeyboardAndMouse::VK_F1,
@@ -235,8 +235,17 @@ impl Launched {
             )
         }
         .ok()?;
-        let condition =
-            unsafe { self.automation.CreateAndCondition(&by_name, &by_process) }.ok()?;
+        // A window only: the handbook page of a dialog has a heading of the
+        // same name.
+        let by_kind = unsafe {
+            self.automation.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_WindowControlTypeId.0),
+            )
+        }
+        .ok()?;
+        let named = unsafe { self.automation.CreateAndCondition(&by_name, &by_process) }.ok()?;
+        let condition = unsafe { self.automation.CreateAndCondition(&named, &by_kind) }.ok()?;
         // UIA shows an owned dialog under its owner; a desktop child is
         // accepted too.
         unsafe { self.root.FindFirst(TreeScope_Descendants, &condition) }
