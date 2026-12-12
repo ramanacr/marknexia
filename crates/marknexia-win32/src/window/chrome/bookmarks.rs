@@ -153,6 +153,29 @@ fn change<R>(state: &Rc<RefCell<AppState>>, work: impl FnOnce(&mut Library) -> R
     Some(result)
 }
 
+/// The shared search history, newest first (FTS-10: View > Search
+/// documents lists and records its queries here).
+pub(super) fn search_queries() -> Vec<String> {
+    with_store(|store| {
+        store
+            .library
+            .searches()
+            .iter()
+            .map(|entry| entry.query().to_owned())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Records a Search documents query in the shared history and saves it.
+pub(super) fn record_search(hwnd: HWND, query: &str) {
+    if let Some(state) = super::state_of(hwnd) {
+        change(&state, |library| {
+            library.record_search(query, now_seconds())
+        });
+    }
+}
+
 fn diagnostic(state: &Rc<RefCell<AppState>>, message: String, severity: DiagnosticSeverity) {
     if let Ok(mut state) = state.try_borrow_mut() {
         state.chrome.diagnostic(message, severity);

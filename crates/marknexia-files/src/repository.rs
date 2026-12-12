@@ -299,7 +299,7 @@ fn last_name(path: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn hidden_and_reparse(metadata: &fs::Metadata, _name: &str) -> (bool, bool) {
+pub(crate) fn hidden_and_reparse(metadata: &fs::Metadata, _name: &str) -> (bool, bool) {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -311,7 +311,7 @@ fn hidden_and_reparse(metadata: &fs::Metadata, _name: &str) -> (bool, bool) {
 }
 
 #[cfg(not(windows))]
-fn hidden_and_reparse(metadata: &fs::Metadata, name: &str) -> (bool, bool) {
+pub(crate) fn hidden_and_reparse(metadata: &fs::Metadata, name: &str) -> (bool, bool) {
     // .NET on Unix reports dot files as hidden.
     (name.starts_with('.'), metadata.file_type().is_symlink())
 }

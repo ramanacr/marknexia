@@ -18,6 +18,7 @@
 mod bookmarks;
 mod library;
 mod links;
+mod search;
 mod updater;
 
 pub(super) use bookmarks::{
@@ -185,6 +186,8 @@ pub(super) const MENU_LIBRARY_REMOVE: usize = 2171;
 pub(super) const MENU_LIBRARY_UP: usize = 2172;
 pub(super) const MENU_LIBRARY_DOWN: usize = 2173;
 pub(super) const MENU_LIBRARY_RETRY: usize = 2174;
+/// View > Search documents (Rust edition only, FTS-7).
+pub(super) const MENU_SEARCH_DOCUMENTS: usize = 2190;
 /// The row buttons (CHROME-3): "Copy heading anchor" for the selected
 /// outline row, "Reveal in File Explorer" for the selected tree row.
 pub(super) const ID_COPY_ANCHOR: usize = 2018;
@@ -397,9 +400,11 @@ enum WorkerResult {
         visible: Vec<String>,
     },
     /// A document to open from the sidebar, after its existence check.
+    /// `fragment` is the heading to show (a search result, FTS-8).
     OpenChecked {
         path: PathBuf,
         exists: bool,
+        fragment: Option<String>,
     },
     /// A folder to open as the repository, with its README if one exists.
     FolderChecked {
@@ -558,6 +563,12 @@ pub(super) struct ChromeState {
     pending_top: BTreeMap<u64, u32>,
     /// The newest link resolution; older results are dropped.
     link_generation: u64,
+    /// A search result that is opening in a new tab: its path and heading
+    /// (FTS-8). `note_render` gives the new tab that location.
+    search_open: Option<(PathBuf, String)>,
+    /// Tabs opened from a search result whose first render has not
+    /// finished: they scroll to the heading, not to the saved position.
+    search_tabs: BTreeSet<u64>,
     repository_root: Option<PathBuf>,
     /// The saved root, restored after startup when no document was given.
     saved_root: Option<PathBuf>,
@@ -630,6 +641,8 @@ impl ChromeState {
             navigating: BTreeMap::new(),
             pending_top: BTreeMap::new(),
             link_generation: 0,
+            search_open: None,
+            search_tabs: BTreeSet::new(),
             repository_root: None,
             saved_root: None,
             detecting_root: false,
@@ -805,8 +818,17 @@ impl ChromeState {
         {
             return;
         }
-        self.locations
-            .insert(tab_id, TabLocation::new(path.to_path_buf()));
+        let fragment = self
+            .search_open
+            .take_if(|(target, _)| same_document_path(target, path))
+            .map(|(_, fragment)| fragment);
+        if fragment.is_some() {
+            self.search_tabs.insert(tab_id);
+        }
+        self.locations.insert(
+            tab_id,
+            TabLocation::new(path.to_path_buf()).with_fragment(fragment.as_deref()),
+        );
         self.recent_pending.insert(tab_id);
         if self.repository_root.is_none() && !self.detecting_root && !self.library_active() {
             self.spawn_root_detection(path.to_string_lossy().into_owned());
@@ -1509,8 +1531,10 @@ pub(super) fn filter_render_outcome(
             chrome
                 .outlines
                 .insert(tab_id, (chrome.outline_generation, outline));
-            if reloading || navigated.is_some() {
+            let from_search = chrome.search_tabs.remove(&tab_id);
+            if reloading || navigated.is_some() || from_search {
                 // .NET `PendingScroll`: restore the location after the load.
+                // A search result scrolls to its heading (FTS-8).
                 chrome.pending_scroll.insert(tab_id);
             }
             if navigated.is_some() {
@@ -1536,8 +1560,9 @@ pub(super) fn filter_render_outcome(
                     .map(|location| location.path().to_path_buf())
             {
                 chrome.add_recent(&path);
-                // reading: an opened document resumes where it was left.
-                super::reading_state::document_shown(tab_id, &path, true);
+                // reading: an opened document resumes where it was left,
+                // unless a search result opened it at a heading.
+                super::reading_state::document_shown(tab_id, &path, !from_search);
             }
             chrome.post(ChromeAction::Sync);
             Some(result)
@@ -1565,6 +1590,7 @@ pub(super) fn filter_render_outcome(
         }
         Err(error) => {
             chrome.recent_pending.remove(&tab_id);
+            chrome.search_tabs.remove(&tab_id);
             chrome.outlines.remove(&tab_id);
             chrome.diagnostic(
                 format!("Unable to open document: {error}"),
@@ -1889,6 +1915,7 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         MENU_LIBRARY_UP if clicked => ChromeAction::Command(ChromeCommand::MoveLibraryFolderUp),
         MENU_LIBRARY_DOWN if clicked => ChromeAction::Command(ChromeCommand::MoveLibraryFolderDown),
         MENU_LIBRARY_RETRY if clicked => ChromeAction::Command(ChromeCommand::RetryLibraryFolders),
+        MENU_SEARCH_DOCUMENTS if clicked => ChromeAction::Command(ChromeCommand::SearchDocuments),
         _ if clicked
             && id >= MENU_ZOOM_STEP_FIRST
             && id < MENU_ZOOM_STEP_FIRST + marknexia_files::shell_store::ZOOM_STEPS.len() =>
@@ -2720,6 +2747,7 @@ fn run_command_inner(hwnd: HWND, command: ChromeCommand) {
         | ChromeCommand::MoveLibraryFolderUp
         | ChromeCommand::MoveLibraryFolderDown
         | ChromeCommand::RetryLibraryFolders => library::run_command(hwnd, command),
+        ChromeCommand::SearchDocuments => search::show(hwnd),
     }
 }
 
@@ -2980,6 +3008,13 @@ fn outline_jump(hwnd: HWND, index: usize) {
 /// a repository README: a missing file is reported; an open document is
 /// selected and scrolled to its top; otherwise a new tab opens.
 pub(super) fn open_or_select(hwnd: HWND, path: PathBuf) {
+    open_at(hwnd, path, None);
+}
+
+/// `open_or_select`, then the heading `fragment` (a search result, FTS-8):
+/// an open document is selected and scrolled to it; a new tab opens there.
+/// Reading progress is not resumed for a document opened this way.
+fn open_at(hwnd: HWND, path: PathBuf, fragment: Option<String>) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
@@ -2996,7 +3031,11 @@ pub(super) fn open_or_select(hwnd: HWND, path: PathBuf) {
     let started = chrome.link.spawn("marknexia-open-check", move || {
         // input: identification-only QoS open, after the gate above.
         let exists = crate::documents::probe_is_file(&path);
-        Some(WorkerResult::OpenChecked { path, exists })
+        Some(WorkerResult::OpenChecked {
+            path,
+            exists,
+            fragment,
+        })
     });
     if !started {
         chrome.diagnostic(
@@ -3008,7 +3047,7 @@ pub(super) fn open_or_select(hwnd: HWND, path: PathBuf) {
 
 /// The rest of `open_or_select` once the file is known to exist: an open
 /// document is selected and scrolled to its top; otherwise a new tab opens.
-fn finish_open(hwnd: HWND, path: PathBuf, exists: bool) {
+fn finish_open(hwnd: HWND, path: PathBuf, exists: bool, fragment: Option<String>) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
@@ -3071,13 +3110,24 @@ fn finish_open(hwnd: HWND, path: PathBuf, exists: bool) {
                 .chrome
                 .locations
                 .get_mut(&tab)
-                .is_some_and(|location| location.navigate_to(None));
-            if changed {
+                .is_some_and(|location| location.navigate_to(fragment.as_deref()));
+            if fragment.is_some() {
+                // A search result: always show its heading, also when the
+                // location did not change (the reader may have scrolled).
+                links::scroll_location(&state, tab, fragment.as_deref(), 0);
+            } else if changed {
                 scroll_tab(&state, tab, None);
             }
             sync_ui(hwnd);
         }
-        None => open_document(hwnd, path),
+        None => {
+            if let Some(fragment) = fragment {
+                state.borrow_mut().chrome.search_open = Some((path.clone(), fragment));
+            }
+            open_document(hwnd, path);
+            // `note_render` took it, unless the document did not render.
+            state.borrow_mut().chrome.search_open = None;
+        }
     }
 }
 
@@ -3133,7 +3183,7 @@ fn finish_open_repository(hwnd: HWND, folder: &Path, exists: bool, readme: Optio
     if library_mode {
         library::add_folder(hwnd, folder);
         if let Some(readme) = readme {
-            finish_open(hwnd, readme, true);
+            finish_open(hwnd, readme, true, None);
         }
         return;
     }
@@ -3165,7 +3215,7 @@ fn finish_open_repository(hwnd: HWND, folder: &Path, exists: bool, readme: Optio
     }
     relayout(hwnd, &state);
     if let Some(readme) = readme {
-        finish_open(hwnd, readme, true);
+        finish_open(hwnd, readme, true, None);
     }
     sync_ui(hwnd);
 }
@@ -3454,8 +3504,12 @@ pub(super) fn apply_worker_results(hwnd: HWND) {
         // Opening continues outside the borrow: it selects tabs, starts
         // renders and talks to WebView2.
         match result {
-            WorkerResult::OpenChecked { path, exists } => {
-                finish_open(hwnd, path, exists);
+            WorkerResult::OpenChecked {
+                path,
+                exists,
+                fragment,
+            } => {
+                finish_open(hwnd, path, exists, fragment);
                 continue;
             }
             WorkerResult::FolderChecked {
@@ -3748,6 +3802,7 @@ fn sync_ui(hwnd: HWND) {
         chrome.outlines.retain(|tab, _| open_tabs.contains(tab));
         chrome.reloading.retain(|tab| open_tabs.contains(tab));
         chrome.pending_scroll.retain(|tab| open_tabs.contains(tab));
+        chrome.search_tabs.retain(|tab| open_tabs.contains(tab));
         chrome.navigating.retain(|tab, _| open_tabs.contains(tab));
         chrome.pending_top.retain(|tab, _| open_tabs.contains(tab));
         let outline_key = active.map(|tab| {

@@ -357,6 +357,13 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
         let view = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(view, MF_STRING, MENU_TOGGLE_SIDEBAR, w!("Toggle &sidebar"));
         let _ = AppendMenuW(view, MF_STRING, MENU_FIND, w!("&Find in document\tCtrl+F"));
+        // Rust edition only (FTS-7).
+        let _ = AppendMenuW(
+            view,
+            MF_STRING,
+            super::chrome::MENU_SEARCH_DOCUMENTS,
+            w!("Search &documents...\tCtrl+Shift+F"),
+        );
         let _ = AppendMenuW(view, MF_STRING, MENU_RELOAD, w!("&Reload document\tF5"));
         // Rust edition only (TDG-8); the check mark follows the setting.
         let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());

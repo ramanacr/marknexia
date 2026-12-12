@@ -436,6 +436,36 @@ impl Template {
         self.words[4] = self.count;
     }
 
+    /// An item of a window class named by `class` (for example
+    /// `SysListView32`) rather than by a predefined class atom.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn item_named(
+        &mut self,
+        style: u32,
+        x: i16,
+        y: i16,
+        width: i16,
+        height: i16,
+        id: u16,
+        class: &str,
+        text: &str,
+    ) {
+        if self.words.len() % 2 == 1 {
+            self.words.push(0);
+        }
+        push_u32(&mut self.words, style);
+        push_u32(&mut self.words, 0);
+        for value in [x, y, width, height] {
+            self.words.push(value as u16);
+        }
+        self.words.push(id);
+        push_text(&mut self.words, class);
+        push_text(&mut self.words, text);
+        self.words.push(0);
+        self.count += 1;
+        self.words[4] = self.count;
+    }
+
     /// Runs the dialog modally; the `EndDialog` value, or `None` when it
     /// could not be created.
     fn run(self, owner: HWND, list: Option<&[String]>) -> Option<isize> {

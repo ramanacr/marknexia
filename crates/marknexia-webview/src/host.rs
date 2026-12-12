@@ -339,16 +339,18 @@ impl ShellAccelerator {
     /// (reload, instead of a browser reload of the pinned page), and
     /// Alt+Left and Alt+Right (history, instead of browser navigation), and
     /// the interface zoom chords Ctrl+Shift+Plus, Ctrl+Shift+Minus and
-    /// Ctrl+Shift+0 (main row or number pad; Rust edition only), F1 (the
-    /// help for the screen, Rust edition only), and the side-by-side chords
-    /// Ctrl+\ and Ctrl+Shift+\ (`VK_OEM_5`; Rust edition only). Ctrl+Plus
-    /// and Ctrl+Minus without Shift stay with the document.
+    /// Ctrl+Shift+0 (main row or number pad; Rust edition only),
+    /// Ctrl+Shift+F (search documents; Rust edition only), F1 (the help for
+    /// the screen, Rust edition only), and the side-by-side chords Ctrl+\
+    /// and Ctrl+Shift+\ (`VK_OEM_5`; Rust edition only). Ctrl+Plus and
+    /// Ctrl+Minus without Shift stay with the document.
     #[must_use]
     pub fn is_command_chord(virtual_key: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
         const VK_LEFT: u16 = 0x25;
         const VK_RIGHT: u16 = 0x27;
         const VK_0: u16 = 0x30;
         const VK_D: u16 = 0x44;
+        const VK_F: u16 = 0x46;
         const VK_I: u16 = 0x49;
         const VK_L: u16 = 0x4C;
         const VK_O: u16 = 0x4F;
@@ -365,6 +367,7 @@ impl ShellAccelerator {
         matches!(
             (virtual_key, ctrl, shift, alt),
             (VK_O | VK_D | VK_OEM_5, true, _, false)
+                | (VK_F, true, true, false)
                 | (VK_I | VK_L | VK_T | VK_R, true, false, false)
                 | (VK_F1 | VK_F5, false, false, false)
                 | (VK_LEFT | VK_RIGHT, false, false, true)

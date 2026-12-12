@@ -37,6 +37,7 @@ pub enum HelpPage {
     Navigation,
     LibraryFolders,
     Collections,
+    Search,
     SideBySide,
     ReadingPreferences,
     DocumentDetails,
@@ -46,13 +47,14 @@ pub enum HelpPage {
 }
 
 impl HelpPage {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Index,
         Self::GettingStarted,
         Self::Reading,
         Self::Navigation,
         Self::LibraryFolders,
         Self::Collections,
+        Self::Search,
         Self::SideBySide,
         Self::ReadingPreferences,
         Self::DocumentDetails,
@@ -71,6 +73,7 @@ impl HelpPage {
             Self::Navigation => "navigation",
             Self::LibraryFolders => "library-folders",
             Self::Collections => "collections",
+            Self::Search => "search",
             Self::SideBySide => "side-by-side",
             Self::ReadingPreferences => "reading-preferences",
             Self::DocumentDetails => "document-details",
@@ -90,6 +93,7 @@ impl HelpPage {
             Self::Navigation => "Navigation and keyboard shortcuts",
             Self::LibraryFolders => "Folders and the library",
             Self::Collections => "Collections, favorites and bookmarks",
+            Self::Search => "Searching documents",
             Self::SideBySide => "Side-by-side reading",
             Self::ReadingPreferences => "Reading preferences",
             Self::DocumentDetails => "Document details",
@@ -108,6 +112,7 @@ impl HelpPage {
             Self::Navigation => include_str!("../handbook/navigation.md"),
             Self::LibraryFolders => include_str!("../handbook/library-folders.md"),
             Self::Collections => include_str!("../handbook/collections.md"),
+            Self::Search => include_str!("../handbook/search.md"),
             Self::SideBySide => include_str!("../handbook/side-by-side.md"),
             Self::ReadingPreferences => include_str!("../handbook/reading-preferences.md"),
             Self::DocumentDetails => include_str!("../handbook/document-details.md"),
@@ -187,6 +192,8 @@ pub enum HelpContext {
     ReadingPreferences,
     /// The Collections dialog.
     Collections,
+    /// The Search documents dialog.
+    Search,
     /// The two document panes and the divider of side-by-side reading.
     SideBySide,
     /// The Settings and Help menu dialogs: troubleshooting, software
@@ -195,7 +202,7 @@ pub enum HelpContext {
 }
 
 impl HelpContext {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Window,
         Self::StartPage,
         Self::Document,
@@ -209,6 +216,7 @@ impl HelpContext {
         Self::DocumentDetails,
         Self::ReadingPreferences,
         Self::Collections,
+        Self::Search,
         Self::SideBySide,
         Self::Settings,
     ];
@@ -225,6 +233,7 @@ impl HelpContext {
             Self::SideBySide => HelpPage::SideBySide,
             Self::Theme | Self::ReadingPreferences => HelpPage::ReadingPreferences,
             Self::Handbook => HelpPage::Index,
+            Self::Search => HelpPage::Search,
             Self::DocumentDetails => HelpPage::DocumentDetails,
             Self::Settings => HelpPage::Settings,
         }
@@ -556,6 +565,15 @@ pub const SHORTCUTS: &[Shortcut] = &[
         true,
         true,
         false,
+        "F",
+        VK_F,
+        "Search documents in the library",
+        Route::Chrome(ChromeCommand::SearchDocuments),
+    ),
+    chord(
+        true,
+        true,
+        false,
         "Plus",
         VK_OEM_PLUS,
         "Interface zoom in",
@@ -756,6 +774,7 @@ mod tests {
             HelpPage::ReadingPreferences
         );
         assert_eq!(HelpContext::Collections.page(), HelpPage::Collections);
+        assert_eq!(HelpContext::Search.page(), HelpPage::Search);
         assert_eq!(HelpContext::LibraryFolders.page(), HelpPage::LibraryFolders);
         assert_eq!(HelpContext::Settings.page(), HelpPage::Settings);
         assert_eq!(HelpContext::SideBySide.page(), HelpPage::SideBySide);

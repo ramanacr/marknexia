@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod contracts;
+pub mod full_text;
 pub mod library;
 pub mod reading;
 pub mod reading_state;

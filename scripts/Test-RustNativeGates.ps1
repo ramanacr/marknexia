@@ -176,6 +176,17 @@ Invoke-Gate 'uia-native-library' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_library -- --ignored --test-threads=1 --nocapture
 } -Attempts 2
+# View > Search documents (FTS-1 to FTS-12): the dialog's controls are named
+# for UIA and its buttons are full-size targets; a search (query set through
+# the UIA Value pattern, Search through Invoke) lists the match of the
+# document's folder with its heading and line, the query joins the shared
+# history in library.json, and Open opens the document in a new tab. No key
+# is sent. Two attempts like the other dialog gates: the WebView2 start-up
+# can be slow on a cold runner.
+Invoke-Gate 'uia-native-search' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_search -- --ignored --test-threads=1 --nocapture
+} -Attempts 2
 # Side-by-side reading (SBS-1 to SBS-9): View > Side by side, posted as the
 # menu bar would send it, shows panes named "Left document" and "Right
 # document" and a keyboard-focusable divider (a thumb); an arrow key posted

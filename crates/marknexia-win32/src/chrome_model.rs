@@ -238,6 +238,9 @@ pub enum ChromeCommand {
     BookmarkSection,
     /// File > Collections (Ctrl+L; Rust edition only, COL-5).
     ShowLibrary,
+    /// View > Search documents (Ctrl+Shift+F, Rust edition only, FTS-7):
+    /// full-text search across the library folders and open documents.
+    SearchDocuments,
     /// View > Side by side (Ctrl+\; Rust edition only, SBS-1).
     ToggleSideBySide,
     /// View > Show this tab in the right pane (Ctrl+Shift+\; SBS-2).
@@ -252,6 +255,7 @@ pub enum ChromeCommand {
 const VK_LEFT: u16 = 0x25;
 const VK_RIGHT: u16 = 0x27;
 const VK_D: u16 = 0x44;
+const VK_F: u16 = 0x46;
 const VK_I: u16 = 0x49;
 const VK_L: u16 = 0x4C;
 const VK_O: u16 = 0x4F;
@@ -299,6 +303,9 @@ pub fn route_chrome_key(
         (VK_OEM_PLUS | VK_ADD, true, true, false) => Some(ChromeCommand::ZoomIn),
         (VK_OEM_MINUS | VK_SUBTRACT, true, true, false) => Some(ChromeCommand::ZoomOut),
         (VK_0 | VK_NUMPAD0, true, true, false) => Some(ChromeCommand::ZoomReset),
+        // Full-text search (Rust edition only). Ctrl+F without Shift stays
+        // the find bar of the document.
+        (VK_F, true, true, false) => Some(ChromeCommand::SearchDocuments),
         // Side-by-side reading (Rust edition only, SBS-1, SBS-2).
         (VK_OEM_5, true, false, false) => Some(ChromeCommand::ToggleSideBySide),
         (VK_OEM_5, true, true, false) => Some(ChromeCommand::OpenInRightPane),
@@ -447,6 +454,7 @@ pub fn help_text() -> String {
         "Ctrl+Shift+O  Open repository",
         "Ctrl+T  Open a file picker for a new tab",
         "Ctrl+F  Find",
+        "Ctrl+Shift+F  Search documents in the library",
         "Enter / Shift+Enter  Next / previous match",
         "Alt+Left / Alt+Right  Back / forward",
         "Ctrl+Tab / Ctrl+Shift+Tab  Next / previous tab",
@@ -683,6 +691,14 @@ impl TabLocation {
             scroll_top: 0,
             history: NavigationHistory::new(),
         }
+    }
+
+    /// A new location that opens at `fragment` (a search result's heading,
+    /// FTS-8) without a history entry for the top of the document.
+    #[must_use]
+    pub fn with_fragment(mut self, fragment: Option<&str>) -> Self {
+        self.fragment = fragment.map(str::to_owned);
+        self
     }
 
     #[must_use]

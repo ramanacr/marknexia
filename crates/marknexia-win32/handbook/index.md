@@ -11,6 +11,7 @@ Press F1 at any time. Marknexia opens the page for the part of the window that h
 - [Navigation and keyboard shortcuts](#mx-help-navigation): tabs, history, and the list of shortcuts.
 - [Folders and the library](#mx-help-library-folders): open a folder, add library folders, and filter files.
 - [Collections, favorites and bookmarks](#mx-help-collections): recent documents, favorites, bookmarks and reading progress.
+- [Searching documents](#mx-help-search): find text in every document of your folders.
 - [Side-by-side reading](#mx-help-side-by-side): read two documents next to each other.
 - [Reading preferences](#mx-help-reading-preferences): theme, font, text size, width and line spacing.
 - [Document details](#mx-help-document-details): facts about the open document.
