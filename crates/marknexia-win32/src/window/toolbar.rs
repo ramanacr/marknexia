@@ -366,6 +366,27 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
             MENU_TEXT_DIAGRAMS,
             w!("Render &text diagrams"),
         );
+        // Rust edition only (SBS-1 to SBS-5): side-by-side reading; the
+        // check marks follow the split.
+        let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            view,
+            MF_STRING,
+            super::split::MENU_SIDE_BY_SIDE,
+            w!("Side &by side\tCtrl+\\"),
+        );
+        let _ = AppendMenuW(
+            view,
+            MF_STRING,
+            super::split::MENU_OPEN_RIGHT,
+            w!("Show this tab in the ri&ght pane\tCtrl+Shift+\\"),
+        );
+        let _ = AppendMenuW(
+            view,
+            MF_STRING | MF_GRAYED,
+            super::split::MENU_SYNC_SCROLL,
+            w!("Synchronize scro&lling"),
+        );
         // Rust edition only (ZOOM-1): the interface zoom steps.
         let zoom = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(

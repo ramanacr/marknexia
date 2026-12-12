@@ -586,6 +586,16 @@ fn active_tab(state: &Rc<RefCell<AppState>>) -> Result<Option<TabId>, Busy> {
     with_portable(state, crate::app::AppState::active_tab)
 }
 
+/// The tab find works on: the right pane's document while the reader is
+/// in it (split), else the active tab.
+fn find_tab(state: &Rc<RefCell<AppState>>) -> Result<Option<u64>, Busy> {
+    let pane = reentry::read(state, |state| state.split.focused_pane_tab()).ok_or(Busy)?;
+    if pane.is_some() {
+        return Ok(pane);
+    }
+    Ok(active_tab(state)?.map(TabId::get))
+}
+
 fn tab_by_raw(state: &Rc<RefCell<AppState>>, raw: u64) -> Result<Option<TabId>, Busy> {
     with_portable(state, |app| {
         app.tabs()
@@ -963,7 +973,7 @@ fn close_search(hwnd: HWND) {
     let Some((state, controls)) = find_context(hwnd) else {
         return;
     };
-    let Ok(active) = active_tab(&state) else {
+    let Ok(active) = find_tab(&state) else {
         defer(Work::Find(FindCommand::Close));
         return;
     };
@@ -979,7 +989,7 @@ fn close_search(hwnd: HWND) {
     set_find_bar_visible(hwnd, &state, false);
     set_find_text(&state, controls.edit, "");
     controls.set_count("");
-    if let Some(tab) = active.map(TabId::get) {
+    if let Some(tab) = active {
         state.borrow_mut().input.find.close(tab);
         let _ = post_to_page(&state, tab, |document_epoch| HostToPage::ClearFind {
             protocol: PROTOCOL,
@@ -1001,8 +1011,8 @@ fn find_in_document(hwnd: HWND, backwards: bool) {
     let Some((state, controls)) = find_context(hwnd) else {
         return;
     };
-    let tab = match active_tab(&state) {
-        Ok(Some(tab)) => tab.get(),
+    let tab = match find_tab(&state) {
+        Ok(Some(tab)) => tab,
         Ok(None) => return,
         Err(Busy) => {
             defer(Work::Find(if backwards {
@@ -1067,10 +1077,10 @@ fn on_find_text_changed(hwnd: HWND) {
     if state.borrow().input.find_text_programmatic {
         return;
     }
-    match active_tab(&state) {
+    match find_tab(&state) {
         Ok(Some(tab)) => {
             let query = controls.query();
-            state.borrow_mut().input.find.set_query(tab.get(), &query);
+            state.borrow_mut().input.find.set_query(tab, &query);
         }
         Ok(None) => {}
         Err(Busy) => {
@@ -1092,11 +1102,10 @@ pub(super) fn refresh_find(state: &Rc<RefCell<AppState>>) {
     let Some(controls) = state.borrow().input.find_controls else {
         return;
     };
-    let Ok(active) = active_tab(state) else {
+    let Ok(active) = find_tab(state) else {
         defer(Work::RefreshFind);
         return;
     };
-    let active = active.map(TabId::get);
     let (query, text) = {
         let state = state.borrow();
         (
@@ -1108,6 +1117,11 @@ pub(super) fn refresh_find(state: &Rc<RefCell<AppState>>) {
     };
     set_find_text(state, controls.edit, &query);
     controls.set_count(&text);
+}
+
+/// split: the right pane closed; its find state goes with it.
+pub(super) fn forget_find(state: &mut AppState, tab: u64) {
+    state.input.find.close(tab);
 }
 
 /// A new document joined `tab` (.NET `NavigationStarting`).
@@ -1131,10 +1145,9 @@ pub(super) fn after_poll(hwnd: HWND) {
     };
     // Read before the queue is drained: a busy state leaves the messages
     // for the next turn.
-    let Ok(active) = active_tab(&state) else {
+    let Ok(active) = find_tab(&state) else {
         return;
     };
-    let active = active.map(TabId::get);
     let messages: Vec<PageToHost> = {
         let queue = Rc::clone(&state.borrow().input.page_messages);
         queue.borrow_mut().drain(..).collect()
@@ -1188,7 +1201,12 @@ pub(super) fn after_poll(hwnd: HWND) {
     let tabs: Vec<u64> = {
         let portable = Rc::clone(&state.borrow().portable);
         let app = portable.borrow();
-        app.tabs().tabs().iter().map(|tab| tab.id().get()).collect()
+        let mut tabs: Vec<u64> = app.tabs().tabs().iter().map(|tab| tab.id().get()).collect();
+        // split: the right pane's document can be searched too.
+        if state.borrow().split.enabled() {
+            tabs.push(crate::split::PANE_TAB_ID);
+        }
+        tabs
     };
     let pending: Vec<u64> = {
         let state = state.borrow();

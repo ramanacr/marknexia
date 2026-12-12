@@ -238,6 +238,10 @@ pub enum ChromeCommand {
     BookmarkSection,
     /// File > Collections (Ctrl+L; Rust edition only, COL-5).
     ShowLibrary,
+    /// View > Side by side (Ctrl+\; Rust edition only, SBS-1).
+    ToggleSideBySide,
+    /// View > Show this tab in the right pane (Ctrl+Shift+\; SBS-2).
+    OpenInRightPane,
 }
 
 const VK_LEFT: u16 = 0x25;
@@ -255,6 +259,8 @@ const VK_ADD: u16 = 0x6B;
 const VK_SUBTRACT: u16 = 0x6D;
 const VK_OEM_PLUS: u16 = 0xBB;
 const VK_OEM_MINUS: u16 = 0xBD;
+/// The key left of Enter on most layouts (`\` on US English).
+const VK_OEM_5: u16 = 0xDC;
 
 /// The .NET accelerators: Ctrl+O and Ctrl+T open a file, Ctrl+Shift+O opens
 /// a folder, F5 and Ctrl+R reload, Alt+Left and Alt+Right go back and
@@ -285,6 +291,9 @@ pub fn route_chrome_key(
         (VK_OEM_PLUS | VK_ADD, true, true, false) => Some(ChromeCommand::ZoomIn),
         (VK_OEM_MINUS | VK_SUBTRACT, true, true, false) => Some(ChromeCommand::ZoomOut),
         (VK_0 | VK_NUMPAD0, true, true, false) => Some(ChromeCommand::ZoomReset),
+        // Side-by-side reading (Rust edition only, SBS-1, SBS-2).
+        (VK_OEM_5, true, false, false) => Some(ChromeCommand::ToggleSideBySide),
+        (VK_OEM_5, true, true, false) => Some(ChromeCommand::OpenInRightPane),
         _ => None,
     }
 }
@@ -438,6 +447,8 @@ pub fn help_text() -> String {
         "Ctrl+D  Add or remove a favorite",
         "Ctrl+Shift+D  Bookmark the current section",
         "Ctrl+L  Collections",
+        "Ctrl+\\  Side by side",
+        "Ctrl+Shift+\\  Show this tab in the right pane",
         "F5 / Ctrl+R  Reload",
         "Ctrl+Shift+Plus / Ctrl+Shift+Minus / Ctrl+Shift+0  Interface zoom in / out / reset",
         "Esc  Close search",

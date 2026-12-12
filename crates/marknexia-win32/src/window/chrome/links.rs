@@ -180,7 +180,11 @@ fn resolve_link(request: LinkRequest) -> NavigationOutcome {
 /// tab must also be the active one (a link acts on the active tab, as .NET
 /// `GetActiveTabState`).
 fn is_current(state: &Rc<RefCell<AppState>>, tab: u64, epoch: u64, active: bool) -> bool {
-    if active && active_tab(state) != Some(tab) {
+    // split: the right pane's document is shown like the active tab's.
+    let shown = active_tab(state) == Some(tab)
+        || (tab == crate::split::PANE_TAB_ID
+            && state.try_borrow().is_ok_and(|state| state.split.enabled()));
+    if active && !shown {
         return false;
     }
     let Some(session) = take_session(state) else {
@@ -251,7 +255,9 @@ pub(in crate::window) fn page_messages(hwnd: HWND, messages: Vec<PageToHost>) {
                 back,
                 ..
             } => {
+                // split: history steps belong to the tab strip's documents.
                 if let Some(state) = state_of(hwnd)
+                    && tab_id != crate::split::PANE_TAB_ID
                     && is_current(&state, tab_id, document_epoch, true)
                 {
                     mouse_step(back);
@@ -662,6 +668,8 @@ fn scrolled(hwnd: HWND, tab: u64, epoch: u64, top: u32, reading: Option<ReadingP
             location.path().to_path_buf()
         });
     if let (Some(path), Some(reading)) = (path, reading) {
+        // split: the other pane follows when scrolling is synchronized.
+        crate::window::split::scrolled(&state, tab, &reading);
         crate::window::reading_state::scrolled(tab, &path, reading);
     }
 }

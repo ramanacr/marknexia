@@ -174,6 +174,15 @@ Invoke-Gate 'uia-native-library' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_library -- --ignored --test-threads=1 --nocapture
 } -Attempts 2
+# Side-by-side reading (SBS-1 to SBS-9): View > Side by side, posted as the
+# menu bar would send it, shows panes named "Left document" and "Right
+# document" and a keyboard-focusable divider (a thumb); an arrow key posted
+# to the divider widens the left pane within the minimum widths; the command
+# again restores one pane. No input is synthesized.
+Invoke-Gate 'uia-native-split' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_split -- --ignored --test-threads=1 --nocapture
+} -Attempts 3
 Invoke-Gate 'shell-visible-contract' {
     pwsh -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-RustNativeShell.ps1') -ExePath $exe
 }

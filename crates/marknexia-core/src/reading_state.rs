@@ -15,7 +15,10 @@
 //! * The records are kept in least-recently-used order (the most recent
 //!   first) and capped at [`MAX_DOCUMENTS`].
 //! * One [`Session`]: the open tabs (path and position), in tab order, and
-//!   the active tab. It is capped at [`MAX_SESSION_TABS`].
+//!   the active tab. It is capped at [`MAX_SESSION_TABS`]. It may also hold
+//!   the side-by-side layout ([`SplitSession`]): the right pane's document
+//!   and position, the divider ratio, synchronized scrolling and which
+//!   pane had the focus. Files without it load as a single-pane session.
 //! * The "Restore open tabs at start" choice (default on).
 //!
 //! # Format
@@ -270,11 +273,88 @@ impl SessionTab {
     }
 }
 
+/// The narrowest share of the document area the left pane may have, in
+/// thousandths.
+pub const SPLIT_RATIO_MIN: u16 = 200;
+/// The widest share of the document area the left pane may have.
+pub const SPLIT_RATIO_MAX: u16 = 800;
+/// Two equal panes.
+pub const SPLIT_RATIO_DEFAULT: u16 = 500;
+
+/// `ratio` (thousandths of the document area for the left pane) within
+/// [`SPLIT_RATIO_MIN`] ..= [`SPLIT_RATIO_MAX`].
+#[must_use]
+pub fn clamp_split_ratio(ratio: u16) -> u16 {
+    ratio.clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX)
+}
+
+/// The side-by-side layout at exit (Rust edition only): the document in
+/// the right pane, where the reader was in it, the left pane's share of
+/// the width, synchronized scrolling, and whether the right pane had the
+/// keyboard focus. The left pane shows the active tab.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitSession {
+    path: String,
+    position: Option<ReadingPosition>,
+    ratio: u16,
+    sync_scroll: bool,
+    right_focused: bool,
+}
+
+impl SplitSession {
+    /// The layout, or `None` when `path` has no [`document_key`]. `ratio` is
+    /// clamped ([`clamp_split_ratio`]).
+    #[must_use]
+    pub fn new(
+        path: &str,
+        position: Option<ReadingPosition>,
+        ratio: u16,
+        sync_scroll: bool,
+        right_focused: bool,
+    ) -> Option<Self> {
+        document_key(path)?;
+        Some(Self {
+            path: path.to_owned(),
+            position,
+            ratio: clamp_split_ratio(ratio),
+            sync_scroll,
+            right_focused,
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn position(&self) -> Option<&ReadingPosition> {
+        self.position.as_ref()
+    }
+
+    /// The left pane's share of the document area, in thousandths.
+    #[must_use]
+    pub fn ratio(&self) -> u16 {
+        self.ratio
+    }
+
+    #[must_use]
+    pub fn sync_scroll(&self) -> bool {
+        self.sync_scroll
+    }
+
+    #[must_use]
+    pub fn right_focused(&self) -> bool {
+        self.right_focused
+    }
+}
+
 /// The tabs that were open, in tab order, and the active one.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Session {
     tabs: Vec<SessionTab>,
     active: Option<usize>,
+    split: Option<SplitSession>,
 }
 
 impl Session {
@@ -303,7 +383,24 @@ impl Session {
             kept.push(tab);
         }
         let active = active_key.and_then(|active| keys.iter().position(|key| *key == active));
-        Self { tabs: kept, active }
+        Self {
+            tabs: kept,
+            active,
+            split: None,
+        }
+    }
+
+    /// The session with the side-by-side layout `split` (or none).
+    #[must_use]
+    pub fn with_split(mut self, split: Option<SplitSession>) -> Self {
+        self.split = split;
+        self
+    }
+
+    /// The side-by-side layout, when the window was split.
+    #[must_use]
+    pub fn split(&self) -> Option<&SplitSession> {
+        self.split.as_ref()
     }
 
     #[must_use]
@@ -324,7 +421,7 @@ impl Session {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
+        self.tabs.is_empty() && self.split.is_none()
     }
 }
 
@@ -548,6 +645,13 @@ impl ReadingState {
                         position: tab.position.as_ref().map(StoredPosition::from),
                     })
                     .collect(),
+                split: self.session.split.as_ref().map(|split| StoredSplit {
+                    path: split.path.clone(),
+                    position: split.position.as_ref().map(StoredPosition::from),
+                    ratio: Some(split.ratio),
+                    sync_scroll: Some(split.sync_scroll),
+                    right_focused: Some(split.right_focused),
+                }),
             },
             documents: self.documents[..documents]
                 .iter()
@@ -608,9 +712,19 @@ impl ReadingState {
             .into_iter()
             .filter_map(|tab| SessionTab::new(&tab.path, tab.position.map(ReadingPosition::from)))
             .collect();
+        // A layout with an unusable path is dropped; the tabs still load.
+        let split = stored.session.split.and_then(|split| {
+            SplitSession::new(
+                &split.path,
+                split.position.map(ReadingPosition::from),
+                split.ratio.unwrap_or(SPLIT_RATIO_DEFAULT),
+                split.sync_scroll.unwrap_or(false),
+                split.right_focused.unwrap_or(false),
+            )
+        });
         Ok(Self {
             documents,
-            session: Session::new(tabs, stored.session.active),
+            session: Session::new(tabs, stored.session.active).with_split(split),
             restore_tabs: stored.restore_tabs.unwrap_or(true),
         })
     }
@@ -639,6 +753,37 @@ struct StoredSession {
     active: Option<usize>,
     #[serde(default)]
     tabs: Vec<StoredTab>,
+    /// Absent in files of earlier builds and for a single-pane window. A
+    /// malformed layout is dropped without losing the rest of the file.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_split"
+    )]
+    split: Option<StoredSplit>,
+}
+
+/// The stored layout, or `None` when it does not have the expected shape.
+fn lenient_split<'de, D>(deserializer: D) -> Result<Option<StoredSplit>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSplit {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position: Option<StoredPosition>,
+    #[serde(default)]
+    ratio: Option<u16>,
+    #[serde(default)]
+    sync_scroll: Option<bool>,
+    #[serde(default)]
+    right_focused: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
