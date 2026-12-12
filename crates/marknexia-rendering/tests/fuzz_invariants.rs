@@ -342,3 +342,17 @@ fn markdown_and_html_corpus_keeps_the_fuzz_invariants() {
         replay_markdown_and_html(&name, &std::fs::read(&path).unwrap());
     }
 }
+
+/// CI fuzz crash (run 48917727732): an `<option>` start tag inside a removed
+/// element inside an `<option>` left `<option><option>`, which re-parsing
+/// splits into siblings.
+#[test]
+fn nested_option_crash_input_is_a_fixed_point() {
+    const CRASH: &[u8] = include_bytes!(
+        "../../../fuzz/corpus/markdown_and_html/crash-6711308c2d6388ba69dc61ad5ae79e13671e7a29"
+    );
+    replay_markdown_and_html("crash-6711308c", CRASH);
+    let input = std::str::from_utf8(&CRASH[1..]).unwrap();
+    let once = policy(CRASH[0] & 1 != 0).sanitize_fragment(input).unwrap();
+    assert!(!once.as_str().contains("</option></option>"), "{once:?}");
+}
