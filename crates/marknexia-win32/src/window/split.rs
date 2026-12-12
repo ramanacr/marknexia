@@ -39,8 +39,9 @@ use windows::{
         },
         UI::{
             Accessibility::{
-                CAccPropServices, IAccPropServices, Name_Property_GUID, PROPID_ACC_DESCRIPTION,
-                PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_VALUE, ROLE_SYSTEM_GRIP,
+                CAccPropServices, ControlType_Property_GUID, IAccPropServices, Name_Property_GUID,
+                PROPID_ACC_DESCRIPTION, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_VALUE,
+                ROLE_SYSTEM_GRIP, UIA_ThumbControlTypeId,
             },
             Input::KeyboardAndMouse::{
                 GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU,
@@ -614,6 +615,19 @@ fn annotate(windows: &PaneWindows, ratio: u16) -> Option<IAccPropServices> {
             &VARIANT::from(ROLE_SYSTEM_GRIP as i32),
         )
     };
+    // UI Automation's own Win32 proxy can keep the pane control type and
+    // ignore the MSAA role, so the UIA control type is annotated as well
+    // (as the name is, through Name_Property_GUID).
+    // SAFETY: as above.
+    let _ = unsafe {
+        names.SetHwndProp(
+            windows.divider,
+            OBJID_CLIENT.0 as u32,
+            CHILDID_SELF,
+            ControlType_Property_GUID,
+            &VARIANT::from(UIA_ThumbControlTypeId.0),
+        )
+    };
     Some(names)
 }
 
@@ -644,6 +658,7 @@ fn clear_annotations(names: &IAccPropServices, windows: &PaneWindows) {
         PROPID_ACC_DESCRIPTION,
         PROPID_ACC_VALUE,
         PROPID_ACC_ROLE,
+        ControlType_Property_GUID,
     ];
     for window in [windows.left, windows.right, windows.divider] {
         // SAFETY: the property list outlives the call.
