@@ -53,12 +53,23 @@ function Invoke-Gate([string]$Name, [scriptblock]$Body, [int]$Attempts = 1) {
 # Windows then refuses to activate the shell under test (run 42106410645).
 # On GitHub Actions only, a watcher closes that prompt's process while the
 # gates run and logs each close. The ephemeral runner never signs in.
+#
+# The same image can also show a Windows toast ("New notification", a
+# ShellExperienceHost CoreWindow) that kept the foreground for a whole run, so
+# every desktop gate failed all its attempts (main run 48979775081, ARM64).
+# On GitHub Actions only, toasts are turned off for the runner's user before
+# the gates start, and the watcher closes a toast that is already showing;
+# Windows starts ShellExperienceHost again by itself.
 $promptWatcher = $null
 if ($env:GITHUB_ACTIONS -eq 'true') {
+    $pushNotifications = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'
+    New-Item -Path $pushNotifications -Force | Out-Null
+    Set-ItemProperty -Path $pushNotifications -Name ToastEnabled -Type DWord -Value 0
     $promptWatcher = Start-ThreadJob {
+        $blockers = @('Microsoft account', 'New notification')
         while ($true) {
-            foreach ($prompt in Get-Process | Where-Object { $_.MainWindowTitle -eq 'Microsoft account' }) {
-                "closed sign-in prompt: $($prompt.Id) $($prompt.ProcessName) $($prompt.Path)"
+            foreach ($prompt in Get-Process | Where-Object { $blockers -contains $_.MainWindowTitle }) {
+                "closed system prompt '$($prompt.MainWindowTitle)': $($prompt.Id) $($prompt.ProcessName) $($prompt.Path)"
                 Stop-Process -Id $prompt.Id -Force -ErrorAction SilentlyContinue
             }
             Start-Sleep -Milliseconds 500
