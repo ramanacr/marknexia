@@ -1285,27 +1285,18 @@ pub(super) fn draw_find_button(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
     };
     match fonts {
         Some(fonts) => {
-            super::toolbar::draw_button(
-                item,
-                theme,
-                colors,
-                colors.surface,
-                glyph,
-                None,
-                fonts,
-                dpi,
-            );
+            super::toolbar::draw_button(item, theme, colors, colors.sheet, glyph, None, fonts, dpi);
             // The find bar's bottom line runs under the button.
             super::toolbar::bar_line(item, theme, colors);
             true
         }
         None => {
             let colors = ButtonColors {
-                face: native_color(colors.elevated),
-                pressed: native_color(colors.accent_pressed),
+                face: native_color(colors.sheet_subtle),
+                pressed: native_color(colors.deck_pressed),
                 text: native_color(colors.text),
-                on_pressed: native_color(colors.on_accent),
-                border: native_color(colors.border),
+                on_pressed: native_color(colors.text),
+                border: native_color(colors.stroke_strong),
             };
             find_native::draw_button(&controls, item, &colors, dpi)
         }

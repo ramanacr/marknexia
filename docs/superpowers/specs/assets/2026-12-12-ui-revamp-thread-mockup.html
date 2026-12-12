@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marknexia UI revamp mockup: Thread</title>
+<style>
+/* Static mockup of the Rust + Win32 shell. Sizes are DIPs at 100% (1 CSS px = 1 DIP).
+   Only effects that Win32 + Direct2D + DWM can produce are used: solid fills, hairlines,
+   rounded rects, DWM window shadow and corners. The title band tint stands in for Mica Alt. */
+
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  background: #9AA6B6; /* desktop */
+  color: #0F172A;
+  padding: 32px 24px 64px;
+}
+.i { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-style: normal; font-weight: normal; line-height: 1; display: inline-block; }
+.page-head { max-width: 1880px; margin: 0 auto 24px; color: #0B1220; }
+.page-head h1 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 600; font-size: 26px; margin: 0 0 4px; }
+.page-head p { margin: 0; font-size: 14px; max-width: 900px; line-height: 1.5; }
+.row { display: flex; flex-wrap: wrap; gap: 24px; justify-content: center; margin: 0 auto 40px; max-width: 1880px; }
+.cap { width: 100%; text-align: center; font-size: 13px; color: #1B2536; margin: -24px 0 0; }
+figure { margin: 0; }
+figcaption { font-size: 13px; color: #142033; margin-top: 10px; text-align: center; }
+
+/* ---------- theme tokens (spec section 3) ---------- */
+.t-light {
+  --deck:#EDF1F6; --band:#E4E9F1; --deck-hover:#E1E7EF; --deck-pressed:#D6DEE8;
+  --sheet:#FFFFFF; --sheet-subtle:#F5F7FA; --raised:#FFFFFF;
+  --hairline:#D5DCE5; --stroke:#8592A3; --shade:rgba(15,23,42,.08);
+  --text:#0F172A; --text2:#4B5768; --text3:#8A95A5;
+  --primary:#2563EB; --primary-fill:#2563EB; --on-primary:#FFFFFF;
+  --selection:#DCE7FB; --thread:#0891B2;
+  --success:#1A7F37; --warning:#9A6700; --danger:#C42B1C; --important:#7C3AED;
+  --k-kw:#7C3AED; --k-str:#1A7F37; --k-num:#B45309; --k-type:#0E7490; --k-com:#64748B;
+  --frame:#B4BECB; color-scheme: light;
+}
+.t-dark {
+  --deck:#0C1320; --band:#0A1019; --deck-hover:#18212F; --deck-pressed:#1E2838;
+  --sheet:#111A29; --sheet-subtle:#172234; --raised:#1C2739;
+  --hairline:#233047; --stroke:#62728D; --shade:rgba(0,0,0,.35);
+  --text:#E6ECF4; --text2:#9DAABD; --text3:#66748A;
+  --primary:#7AAEFF; --primary-fill:#2563EB; --on-primary:#FFFFFF;
+  --selection:#1D3357; --thread:#22D3EE;
+  --success:#5BD98A; --warning:#F2C14E; --danger:#FF7A85; --important:#B79CFF;
+  --k-kw:#B79CFF; --k-str:#5BD98A; --k-num:#F2A25E; --k-type:#4FD1E8; --k-com:#8391A7;
+  --frame:#2B3850; color-scheme: dark;
+}
+.t-hc {
+  --deck:#000; --band:#000; --deck-hover:#000; --deck-pressed:#000;
+  --sheet:#000; --sheet-subtle:#000; --raised:#000;
+  --hairline:#FFF; --stroke:#FFF; --shade:transparent;
+  --text:#FFF; --text2:#FFF; --text3:#3FF23F;
+  --primary:#1AEBFF; --primary-fill:#1AEBFF; --on-primary:#000;
+  --selection:#1AEBFF; --thread:#1AEBFF; --frame:#FFF;
+}
+
+/* ---------- window frame ---------- */
+.win {
+  width: 900px; height: 640px;
+  border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--frame);
+  box-shadow: 0 2px 6px rgba(0,0,0,.14), 0 16px 40px rgba(0,0,0,.22); /* DWM shadow */
+  background: var(--deck); color: var(--text);
+  display: grid; grid-template-rows: 44px 44px 1fr 28px;
+  font-size: 14px; line-height: 20px;
+}
+.win.short { height: auto; grid-template-rows: auto; }
+
+/* title band */
+.band { background: var(--band); display: flex; align-items: stretch; padding-left: 12px; }
+.brand { display: flex; align-items: center; gap: 8px; margin-right: 16px; }
+.brand svg { width: 20px; height: 20px; display: block; }
+.wordmark { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 600; font-size: 14px; }
+.tabs { display: flex; align-items: flex-end; gap: 4px; padding-bottom: 4px; min-width: 0; }
+.tab {
+  position: relative; height: 32px; width: 168px; max-width: 240px;
+  border-radius: 6px; display: flex; align-items: center; padding: 0 6px 0 12px;
+  color: var(--text2); white-space: nowrap;
+}
+.tab .t { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.tab .x { width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center; font-size: 10px; visibility: hidden; color: var(--text2); }
+.tab.hover { background: var(--deck-hover); color: var(--text); }
+.tab.hover .x, .tab.sel .x { visibility: visible; }
+.tab.sel { background: var(--raised); color: var(--text); font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--hairline), 0 1px 0 var(--shade); }
+.thread { position: absolute; left: 12px; right: 12px; bottom: 3px; height: 2px; background: var(--thread); border-radius: 1px; }
+.thread::before, .thread::after { content: ""; position: absolute; top: -1.5px; width: 5px; height: 5px; border-radius: 50%; background: var(--thread); }
+.thread::before { left: -1px; } .thread::after { right: -1px; }
+.newtab { align-self: flex-end; margin: 0 0 4px 2px; width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--text2); font-size: 12px; }
+.drag { flex: 1; }
+.capbtn { width: 46px; display: grid; place-items: center; font-size: 10px; color: var(--text); }
+.capbtn.close:hover { background: #C42B1C; color: #fff; }
+
+/* command bar */
+.cmd { display: flex; align-items: center; padding: 0 6px; gap: 2px; }
+.ib { width: 36px; height: 32px; border-radius: 6px; display: grid; place-items: center; font-size: 16px; color: var(--text); }
+.ib.hover { background: var(--deck-hover); }
+.ib.dis { color: var(--text3); }
+.menu { height: 32px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center; color: var(--text); }
+.menu.hover { background: var(--deck-hover); }
+.div { width: 1px; height: 20px; background: var(--hairline); margin: 0 6px; }
+.lb { height: 32px; padding: 0 12px; border-radius: 6px; display: flex; align-items: center; gap: 8px;
+  background: var(--sheet); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text); }
+.lb .i { font-size: 16px; }
+.field { height: 32px; padding: 0 8px 0 10px; border-radius: 6px; display: flex; align-items: center; gap: 8px; color: var(--text); width: 120px; }
+.field .i { font-size: 16px; } .field .chev { font-size: 10px; margin-left: auto; color: var(--text2); }
+.grow { flex: 1; }
+
+/* body */
+.body { display: grid; grid-template-columns: 280px 1fr; min-height: 0; }
+.side { padding: 4px 8px 0; display: flex; flex-direction: column; min-height: 0; }
+.seg { height: 32px; background: var(--deck-hover); border-radius: 6px; display: grid; grid-template-columns: 1fr 1.2fr 1.25fr; padding: 2px; margin: 6px 0 4px; }
+.seg span { display: grid; place-items: center; color: var(--text2); border-radius: 5px; font-size: 13px; }
+.seg .on { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--hairline), 0 1px 0 var(--shade); }
+.shead { height: 36px; display: flex; align-items: center; padding-left: 8px; font-size: 12px; font-weight: 600; color: var(--text2); line-height: 16px; }
+.shead .ib { margin-left: auto; width: 28px; height: 28px; font-size: 14px; color: var(--text2); }
+
+/* outline: the reading thread */
+.outline { position: relative; list-style: none; margin: 0; padding: 0; }
+.outline li { position: relative; height: 36px; display: flex; align-items: center; padding-left: 36px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 6px; margin: 0 0 0 0; }
+.outline li .lbl { overflow: hidden; text-overflow: ellipsis; }
+.outline li::before { /* line segment */
+  content: ""; position: absolute; left: 19px; top: 0; bottom: 0; width: 2px; background: var(--hairline); }
+.outline li:first-child::before { top: 18px; }
+.outline li:last-child::before { bottom: 18px; }
+.outline li.read::before { background: var(--thread); }
+.outline li.cur::before { background: linear-gradient(var(--thread) 50%, var(--hairline) 50%); }
+.outline li .n { position: absolute; left: 20px; top: 18px; transform: translate(-50%,-50%); border-radius: 50%; background: var(--deck); box-shadow: inset 0 0 0 1.5px var(--stroke); }
+.outline li.l1 .n { width: 10px; height: 10px; }
+.outline li.l2 .n { width: 8px; height: 8px; }
+.outline li.l3 .n { width: 6px; height: 6px; }
+.outline li.l2 { padding-left: 36px; } .outline li.l3 { padding-left: 50px; color: var(--text2); }
+.outline li.read .n { background: var(--thread); box-shadow: none; }
+.outline li.cur { background: var(--selection); font-weight: 600; }
+.outline li.cur .n { width: 10px; height: 10px; background: var(--thread); box-shadow: 0 0 0 3px var(--selection); }
+.outline li.hover { background: var(--deck-hover); }
+
+/* tree */
+.filter { height: 32px; margin: 0 0 6px; border-radius: 4px; background: var(--sheet); box-shadow: inset 0 0 0 1px var(--stroke); display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--text3); }
+.filter .i { color: var(--text2); font-size: 14px; }
+.tree { list-style: none; margin: 0; padding: 0; }
+.tree li { height: 36px; display: flex; align-items: center; gap: 8px; border-radius: 6px; position: relative; white-space: nowrap; }
+.tree .ch { width: 12px; font-size: 10px; color: var(--text2); text-align: center; }
+.tree .g { font-size: 16px; color: var(--text2); }
+.tree li.sel { background: var(--selection); }
+.tree li.sel::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--primary); }
+.tree .root { font-weight: 600; }
+
+/* sheet */
+.sheet { background: var(--sheet); border-top-left-radius: 8px; box-shadow: inset 1px 1px 0 var(--hairline); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.dhead { height: 36px; flex: none; display: flex; align-items: center; padding: 0 8px 0 12px; gap: 2px; }
+.crumb { height: 28px; padding: 0 8px; border-radius: 4px; display: flex; align-items: center; color: var(--text2); }
+.crumb.doc { color: var(--text); font-weight: 600; }
+.sep { font-size: 10px; color: var(--text3); }
+.dhead .ib { width: 28px; height: 28px; font-size: 14px; color: var(--text2); }
+.dhead .ib.on { color: var(--primary); }
+.findbar { height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 12px; box-shadow: inset 0 1px 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
+.ffield { width: 280px; height: 32px; border-radius: 4px; background: var(--sheet); display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  box-shadow: inset 0 0 0 1px var(--primary), inset 0 -2px 0 var(--primary); }
+.ffield .i { color: var(--text2); font-size: 14px; }
+.caret { width: 1px; height: 16px; background: var(--text); margin-left: -6px; }
+.count { font-size: 12px; color: var(--text2); margin: 0 6px 0 8px; }
+.doc { flex: 1; overflow: hidden; position: relative; }
+
+/* ---------- document CSS layer (spec section 6) ---------- */
+.md { max-width: 620px; margin: 0 auto; padding: 28px 40px 40px 56px; font-size: 15px; line-height: 1.65; color: var(--text); }
+.md h1 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 600; font-size: 30px; line-height: 1.2; letter-spacing: -0.01em; margin: 0 0 12px; }
+.md h2 { position: relative; font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 600; font-size: 21px; line-height: 1.3; margin: 1.6em 0 .55em; }
+.md h2::before { content: ""; position: absolute; left: -28px; top: .42em; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--thread); }
+.md p { margin: 0 0 .9em; }
+.md .lede { color: var(--text2); font-size: 16.5px; }
+.md a { color: var(--primary); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--primary) 40%, transparent); text-underline-offset: 3px; }
+.md code { font-family: "Cascadia Code", "Cascadia Mono", Consolas, monospace; font-size: .86em; background: var(--sheet-subtle); border: 1px solid var(--hairline); border-radius: 4px; padding: .05em .35em; }
+.pre { border: 1px solid var(--hairline); border-radius: 8px; background: var(--sheet-subtle); margin: 0 0 1em; overflow: hidden; }
+.pre .ph { height: 32px; display: flex; align-items: center; padding: 0 6px 0 14px; font-size: 12px; color: var(--text2); box-shadow: inset 0 -1px 0 var(--hairline); }
+.pre .ph .ib { margin-left: auto; width: 28px; height: 28px; font-size: 13px; color: var(--text2); }
+.pre pre { margin: 0; padding: 12px 14px; font-family: "Cascadia Code", "Cascadia Mono", Consolas, monospace; font-size: 13px; line-height: 1.6; color: var(--text); white-space: pre; }
+.kw { color: var(--k-kw); } .str { color: var(--k-str); } .num { color: var(--k-num); } .ty { color: var(--k-type); } .com { color: var(--k-com); font-style: italic; }
+.callout { border-radius: 8px; padding: 10px 14px 4px; margin: 0 0 1em; --tone: var(--primary);
+  background: color-mix(in srgb, var(--tone) 8%, var(--sheet)); border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--sheet)); }
+.callout .ct { display: flex; align-items: center; gap: 8px; color: var(--tone); font-weight: 600; font-size: 14px; margin-bottom: 2px; }
+.callout.warn { --tone: var(--warning); }
+.callout.tip { --tone: var(--success); }
+.callout p { margin: 0 0 .6em; }
+.tbl { border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden; margin: 0 0 1em; }
+.tbl table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+.tbl th { background: var(--sheet-subtle); text-align: left; font-weight: 600; font-size: 13.5px; padding: 8px 12px; border-bottom: 1px solid var(--hairline); }
+.tbl td { padding: 8px 12px; border-bottom: 1px solid var(--hairline); }
+.tbl tr:last-child td { border-bottom: 0; }
+.tasks { list-style: none; padding: 0; margin: 0 0 1em; }
+.tasks li { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 4px; }
+.box { width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--stroke); margin-top: 4px; flex: none; display: grid; place-items: center; font-size: 10px; color: #fff; }
+.box.on { background: var(--primary-fill); box-shadow: none; }
+.tasks li.done { color: var(--text2); }
+.hr { height: 2px; background: var(--hairline); margin: 1.6em 0; position: relative; }
+.hr::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; transform: translate(-50%,-50%); border-radius: 50%; background: var(--sheet); box-shadow: inset 0 0 0 2px var(--thread); }
+.hit { background: color-mix(in srgb, var(--primary) 25%, transparent); border-radius: 2px; }
+.hit.cur { background: var(--thread); color: var(--deck); }
+kbd { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; border: 1px solid var(--stroke); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; color: var(--text2); background: var(--sheet); }
+
+/* status bar */
+.status { display: flex; align-items: center; padding: 0 12px; gap: 20px; font-size: 12px; line-height: 16px; color: var(--text2); }
+.meter { width: 96px; height: 4px; border-radius: 2px; background: var(--hairline); position: relative; }
+.meter b { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--thread); }
+.meter i { position: absolute; top: 50%; width: 6px; height: 6px; border-radius: 50%; background: var(--thread); transform: translate(-50%,-50%); }
+
+/* ---------- home page (spec section 7) ---------- */
+.home { max-width: 720px; margin: 0 auto; padding: 36px 40px; }
+.hero { display: flex; align-items: center; gap: 18px; margin-bottom: 28px; }
+.hero svg { width: 56px; height: 56px; flex: none; }
+.hero h1 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 600; font-size: 40px; line-height: 48px; letter-spacing: -0.015em; margin: 0; }
+.hero p { margin: 2px 0 0; color: var(--text2); font-size: 16px; }
+.home h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 28px; }
+.tile { height: 64px; border-radius: 8px; background: var(--sheet-subtle); box-shadow: inset 0 0 0 1px var(--hairline); display: flex; align-items: center; gap: 14px; padding: 0 14px; }
+.tile .i { font-size: 20px; color: var(--primary); }
+.tile .tt { font-weight: 600; }
+.tile kbd { margin-left: auto; }
+.tile.hover { box-shadow: inset 0 0 0 1px var(--primary); }
+.cols { display: grid; grid-template-columns: 1.3fr 1fr; gap: 28px; }
+.rl { list-style: none; margin: 0; padding: 0; }
+.rl li { display: flex; align-items: center; gap: 12px; height: 52px; border-radius: 6px; padding: 0 8px; margin: 0 -8px; }
+.rl .i { font-size: 16px; color: var(--text2); }
+.rl .nm { font-weight: 600; line-height: 18px; }
+.rl .fd { font-size: 12px; color: var(--text2); line-height: 16px; }
+.rl .pc { margin-left: auto; font-size: 12px; color: var(--text2); }
+.empty { color: var(--text2); font-size: 14px; border-radius: 8px; border: 1px dashed var(--stroke); padding: 14px 16px; }
+.drop { margin-top: 28px; padding-top: 14px; font-size: 12px; color: var(--text2); position: relative; }
+.drop::before { content: ""; position: absolute; left: 0; top: 0; width: 120px; height: 2px; background: var(--thread); border-radius: 1px; }
+.drop::after { content: ""; position: absolute; left: 118px; top: -2px; width: 6px; height: 6px; border-radius: 50%; background: var(--thread); }
+
+/* ---------- dialog (spec section 5.11) ---------- */
+.dlg { width: 600px; border-radius: 8px; overflow: hidden; border: 1px solid var(--frame); box-shadow: 0 2px 6px rgba(0,0,0,.2), 0 24px 56px rgba(0,0,0,.35); background: var(--sheet); color: var(--text); font-size: 14px; line-height: 20px; }
+.dcap { height: 32px; background: var(--band); display: flex; align-items: center; padding-left: 12px; font-size: 12px; }
+.dcap .capbtn { margin-left: auto; height: 32px; }
+.dbody { padding: 20px 24px 16px; display: grid; grid-template-columns: 1fr 168px; gap: 24px; }
+.dtitle { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-size: 20px; line-height: 28px; font-weight: 600; margin: 0 0 4px; grid-column: 1 / -1; }
+.grp { font-size: 12px; font-weight: 600; color: var(--text2); margin: 16px 0 8px; line-height: 16px; }
+.grp:first-child { margin-top: 0; }
+.frow { display: grid; grid-template-columns: 116px 1fr; align-items: center; gap: 12px; margin-bottom: 10px; }
+.combo { height: 32px; border-radius: 4px; background: var(--sheet-subtle); box-shadow: inset 0 0 0 1px var(--stroke); display: flex; align-items: center; gap: 8px; padding: 0 10px; }
+.combo .chev { margin-left: auto; font-size: 10px; color: var(--text2); }
+.combo.focus { box-shadow: inset 0 0 0 1px var(--primary), 0 0 0 2px var(--sheet), 0 0 0 4px var(--primary); }
+.sw { width: 16px; height: 12px; border-radius: 2px; background: #FFFFFF; box-shadow: inset 0 0 0 1px #8592A3; position: relative; }
+.sw::after { content: ""; position: absolute; left: 3px; right: 3px; bottom: 3px; height: 1.5px; background: #0891B2; }
+.sw.dk { background: #111A29; box-shadow: inset 0 0 0 1px #62728D; } .sw.dk::after { background: #22D3EE; }
+.toggle { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+.trk { width: 40px; height: 20px; border-radius: 10px; background: var(--primary-fill); position: relative; flex: none; }
+.trk::after { content: ""; position: absolute; right: 4px; top: 4px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+.trk.off { background: transparent; box-shadow: inset 0 0 0 1px var(--stroke); }
+.trk.off::after { right: auto; left: 4px; background: var(--text2); }
+.note { font-size: 12px; line-height: 16px; color: var(--text2); margin: 12px 0 0; }
+.preview { border-radius: 8px; background: var(--sheet-subtle); box-shadow: inset 0 0 0 1px var(--hairline); padding: 12px; align-self: start; }
+.preview .pl { font-size: 12px; color: var(--text2); margin-bottom: 8px; }
+.preview .ph2 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 600; font-size: 16px; margin-bottom: 4px; }
+.preview .pp { font-size: 13px; line-height: 1.65; }
+.dfoot { height: 64px; background: var(--sheet-subtle); box-shadow: inset 0 1px 0 var(--hairline); display: flex; align-items: center; gap: 8px; padding: 0 24px; }
+.btn { height: 32px; min-width: 96px; padding: 0 14px; border-radius: 6px; display: grid; place-items: center; background: var(--sheet); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text); }
+.btn.pri { background: var(--primary-fill); color: var(--on-primary); box-shadow: none; }
+
+/* ---------- component sheet ---------- */
+.comp { width: 900px; border-radius: 8px; padding: 20px 24px; background: var(--sheet); color: var(--text); border: 1px solid var(--frame); }
+.comp h3 { font-size: 12px; font-weight: 600; color: var(--text2); margin: 0 0 10px; line-height: 16px; }
+.cgrid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px 24px; }
+.cgrid > div { grid-column: auto !important; }
+.cgrid > .wide { grid-column: 1 / -1 !important; }
+.cbox { background: var(--deck); border-radius: 8px; padding: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 72px; }
+.cl { width: 100%; font-size: 11.5px; color: var(--text2); line-height: 14px; }
+.focusring { box-shadow: 0 0 0 1px var(--deck), 0 0 0 3px var(--primary) !important; }
+.splitdemo { display: flex; height: 92px; gap: 0; width: 100%; }
+.splitdemo .p { flex: 1; background: var(--sheet); border-radius: 8px 8px 0 0; box-shadow: inset 0 0 0 1px var(--hairline); position: relative; }
+.splitdemo .p.f::after { content: ""; position: absolute; left: 10px; right: 10px; top: 26px; height: 2px; background: var(--thread); }
+.splitdemo .gut { width: 8px; position: relative; }
+.splitdemo .gut::before { content: ""; position: absolute; left: 3px; width: 2px; top: 0; bottom: 0; background: var(--primary); }
+.splitdemo .gut::after { content: ""; position: absolute; left: 2px; top: 40px; width: 4px; height: 14px; border-radius: 2px; background: var(--primary); }
+.swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; width: 100%; }
+.swatch { height: 40px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--hairline); font-size: 10.5px; display: flex; align-items: flex-end; padding: 3px 6px; color: var(--text2); background: var(--c); }
+.info { border-radius: 8px; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 12px; width: 100%; --tone: var(--warning);
+  background: color-mix(in srgb, var(--tone) 10%, var(--sheet)); border: 1px solid color-mix(in srgb, var(--tone) 35%, var(--sheet)); }
+.info .i { color: var(--tone); font-size: 16px; }
+.info .ib { margin-left: auto; width: 32px; height: 32px; font-size: 12px; }
+
+/* high contrast classic strip */
+.hcwin { width: 900px; border: 1px solid #FFF; background: #000; color: #FFF; font-size: 14px; }
+.hccap { height: 32px; display: flex; align-items: center; padding-left: 12px; font-size: 12px; background: #000; border-bottom: 1px solid #FFF; }
+.hccap .capbtn { margin-left: auto; color: #FFF; height: 32px; } .hccap .capbtn + .capbtn { margin-left: 0; }
+.hcmenu { height: 20px; display: flex; gap: 14px; padding-left: 8px; font-size: 12px; align-items: center; border-bottom: 1px solid #FFF; }
+.hcmenu u { text-decoration: underline; }
+.t-hc .cmd { height: 44px; }
+.t-hc .ib, .t-hc .menu { color: #FFF; }
+.t-hc .lb { background: #000; box-shadow: inset 0 0 0 1px #FFF; color: #FFF; }
+.t-hc .tabrow { height: 44px; display: flex; align-items: flex-end; gap: 4px; padding: 0 0 4px 8px; border-top: 1px solid #FFF; border-bottom: 1px solid #FFF; }
+.t-hc .tab.sel { background: #000; box-shadow: inset 0 0 0 1px #FFF; color: #FFF; }
+.t-hc .tab.sel .thread { background: #1AEBFF; } .t-hc .tab.sel .thread::before, .t-hc .tab.sel .thread::after { background: #1AEBFF; }
+.t-hc .tab { color: #FFF; }
+.t-hc .tab.hover { background: #000; box-shadow: inset 0 0 0 1px #1AEBFF; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .tab, .ib, .menu, .tile { transition: background-color 83ms cubic-bezier(0,0,0,1); }
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="mxBlue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#60A5FA"/><stop offset="52%" stop-color="#2563EB"/><stop offset="100%" stop-color="#1E40AF"/>
+    </linearGradient>
+    <symbol id="mx" viewBox="0 0 512 512">
+      <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#mxBlue)"/>
+      <path d="M112 142h64v132l80-91 80 91V142h64v228h-64V281l-80 88-80-88v89h-64V142z" fill="#FFFFFF"/>
+      <path d="M192 173l64 72 64-72v79l-64 74-64-74z" fill="#DBEAFE" opacity=".95"/>
+      <circle cx="118" cy="398" r="14" fill="#06B6D4"/><circle cx="394" cy="398" r="14" fill="#06B6D4"/>
+      <path d="M132 398h248" stroke="#06B6D4" stroke-width="10" stroke-linecap="round" opacity=".9"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="page-head">
+  <h1>Marknexia, Rust + Win32 edition: "Thread" UI revamp</h1>
+  <p>Static mockup at 100% scale (1 px = 1 DIP). Light and Dark main windows, the home page, the Reading preferences dialog, the high-contrast fallback and component states. The cyan thread from the Marknexia symbol marks where you are: the selected tab, the outline's reading path, section markers and reading progress. Spec: <code>spec.md</code> in this folder.</p>
+</header>
+
+<!-- ===================== Light + Dark main windows ===================== -->
+<div class="row">
+
+<figure>
+<div class="win t-light" role="img" aria-label="Main window, light theme">
+  <div class="band">
+    <div class="brand"><svg><use href="#mx"/></svg><span class="wordmark">Marknexia</span></div>
+    <div class="tabs">
+      <div class="tab sel"><span class="t">getting-started.md</span><span class="x i">&#xE711;</span><span class="thread"></span></div>
+      <div class="tab hover"><span class="t">README.md</span><span class="x i">&#xE711;</span></div>
+      <div class="tab"><span class="t">architecture.md</span><span class="x i">&#xE711;</span></div>
+    </div>
+    <div class="drag"></div>
+    <div class="capbtn i">&#xE921;</div><div class="capbtn i">&#xE922;</div><div class="capbtn close i">&#xE8BB;</div>
+  </div>
+  <div class="cmd">
+    <div class="ib i" title="Toggle sidebar">&#xE8A0;</div>
+    <div class="menu">File</div><div class="menu hover">View</div><div class="menu">Settings</div><div class="menu">Help</div>
+    <div class="div"></div>
+    <div class="ib i">&#xE72B;</div><div class="ib i dis">&#xE72A;</div><div class="ib i">&#xE72C;</div>
+    <div class="grow"></div>
+    <div class="lb"><span class="i">&#xE8E5;</span>Open</div>
+    <div class="lb" style="margin-left:6px"><span class="i">&#xED25;</span>Folder</div>
+    <div class="div"></div>
+    <div class="ib i">&#xE721;</div>
+    <div class="field"><span class="i">&#xE793;</span>System<span class="chev i">&#xE70D;</span></div>
+  </div>
+  <div class="body">
+    <aside class="side">
+      <div class="seg"><span class="on">Outline</span><span>Repository</span><span>Recent files</span></div>
+      <div class="shead">Document map<span class="ib i" title="Copy heading anchor">&#xE8C8;</span></div>
+      <ul class="outline">
+        <li class="l1 read"><span class="n"></span><span class="lbl">Getting started</span></li>
+        <li class="l2 read"><span class="n"></span><span class="lbl">Before you begin</span></li>
+        <li class="l2 cur"><span class="n"></span><span class="lbl">Install</span></li>
+        <li class="l3 hover"><span class="n"></span><span class="lbl">Portable package</span></li>
+        <li class="l3"><span class="n"></span><span class="lbl">MSIX package</span></li>
+        <li class="l2"><span class="n"></span><span class="lbl">Open a repository</span></li>
+        <li class="l2"><span class="n"></span><span class="lbl">Keyboard shortcuts</span></li>
+        <li class="l2"><span class="n"></span><span class="lbl">Troubleshooting</span></li>
+        <li class="l3"><span class="n"></span><span class="lbl">WebView2 is missing</span></li>
+        <li class="l2"><span class="n"></span><span class="lbl">Next steps</span></li>
+      </ul>
+    </aside>
+    <main class="sheet">
+      <div class="dhead">
+        <span class="crumb">OpenPDF</span><span class="sep i">&#xE76C;</span>
+        <span class="crumb">docs</span><span class="sep i">&#xE76C;</span>
+        <span class="crumb doc">getting-started.md</span>
+        <span class="grow"></span>
+        <span class="ib i" title="Favorite document">&#xE734;</span>
+        <span class="ib i" title="Side by side">&#xE89A;</span>
+      </div>
+      <div class="doc">
+        <article class="md">
+          <h1>Getting started</h1>
+          <p class="lede">Open a Markdown file or a whole repository and read it the way it renders on the web, offline and on your own machine.</p>
+          <div class="callout"><div class="ct"><span class="i">&#xE946;</span>Note</div>
+            <p>Marknexia needs the WebView2 runtime. Windows 11 includes it.</p></div>
+          <h2>Install</h2>
+          <p>Unzip the portable package to any folder, then run <code>marknexia.exe</code>. To make it your Markdown reader, use <a href="#">Default apps</a>.</p>
+          <div class="pre"><div class="ph">powershell<span class="ib i" title="Copy code">&#xE8C8;</span></div>
+<pre><span class="com"># Open a repository from the command line</span>
+<span class="ty">marknexia</span> <span class="str">"D:\src\openpdf"</span> --line <span class="num">42</span></pre></div>
+          <div class="tbl"><table>
+            <tr><th>Package</th><th>Size</th><th>Updates</th></tr>
+            <tr><td>Portable zip</td><td>14.2 MB</td><td>Built-in updater</td></tr>
+            <tr><td>MSIX</td><td>15.8 MB</td><td>Microsoft Store</td></tr>
+          </table></div>
+        </article>
+      </div>
+    </main>
+  </div>
+  <div class="status">
+    <span>2,101 words</span><span>10 min read</span><span>Modified 12 Dec 2026</span>
+    <span class="grow"></span>
+    <span class="meter" title="18% read"><b style="width:18%"></b><i style="left:18%"></i></span><span>18%</span>
+  </div>
+</div>
+<figcaption>Light ("Daylight"): one deck, one sheet. Hovered tab and View menu shown.</figcaption>
+</figure>
+
+<figure>
+<div class="win t-dark" role="img" aria-label="Main window, dark theme, find bar open">
+  <div class="band">
+    <div class="brand"><svg><use href="#mx"/></svg><span class="wordmark">Marknexia</span></div>
+    <div class="tabs">
+      <div class="tab"><span class="t">getting-started.md</span><span class="x i">&#xE711;</span></div>
+      <div class="tab sel"><span class="t">architecture.md</span><span class="x i">&#xE711;</span><span class="thread"></span></div>
+      <div class="tab"><span class="t">CHANGELOG.md</span><span class="x i">&#xE711;</span></div>
+    </div>
+    <div class="newtab i" title="Open file in new tab (optional, D-4)">&#xE710;</div>
+    <div class="drag"></div>
+    <div class="capbtn i">&#xE921;</div><div class="capbtn i">&#xE922;</div><div class="capbtn close i">&#xE8BB;</div>
+  </div>
+  <div class="cmd">
+    <div class="ib i">&#xE8A0;</div>
+    <div class="menu">File</div><div class="menu">View</div><div class="menu">Settings</div><div class="menu">Help</div>
+    <div class="div"></div>
+    <div class="ib i">&#xE72B;</div><div class="ib i">&#xE72A;</div><div class="ib i">&#xE72C;</div>
+    <div class="grow"></div>
+    <div class="lb"><span class="i">&#xE8E5;</span>Open</div>
+    <div class="lb" style="margin-left:6px"><span class="i">&#xED25;</span>Folder</div>
+    <div class="div"></div>
+    <div class="ib i hover">&#xE721;</div>
+    <div class="field"><span class="i">&#xE708;</span>Dark<span class="chev i">&#xE70D;</span></div>
+  </div>
+  <div class="body">
+    <aside class="side">
+      <div class="seg"><span class="on">Outline</span><span>Repository</span><span>Recent files</span></div>
+      <div class="shead">Document map<span class="ib i">&#xE8C8;</span></div>
+      <ul class="outline">
+        <li class="l1 read"><span class="n"></span><span class="lbl">Architecture</span></li>
+        <li class="l2 read"><span class="n"></span><span class="lbl">Crates and layers</span></li>
+        <li class="l3 read"><span class="n"></span><span class="lbl">marknexia-core</span></li>
+        <li class="l3 read"><span class="n"></span><span class="lbl">marknexia-rendering</span></li>
+        <li class="l2 cur"><span class="n"></span><span class="lbl">Render pipeline</span></li>
+        <li class="l3"><span class="n"></span><span class="lbl">Sanitizer</span></li>
+        <li class="l3"><span class="n"></span><span class="lbl">Anchors and links</span></li>
+        <li class="l2"><span class="n"></span><span class="lbl">Threading model</span></li>
+        <li class="l2"><span class="n"></span><span class="lbl">Security boundaries</span></li>
+        <li class="l2"><span class="n"></span><span class="lbl">Release process</span></li>
+      </ul>
+    </aside>
+    <main class="sheet">
+      <div class="dhead">
+        <span class="crumb">OpenPDF</span><span class="sep i">&#xE76C;</span>
+        <span class="crumb">docs</span><span class="sep i">&#xE76C;</span>
+        <span class="crumb doc">architecture.md</span>
+        <span class="grow"></span>
+        <span class="ib i on" title="Favorite document (on)">&#xE735;</span>
+        <span class="ib i">&#xE89A;</span>
+      </div>
+      <div class="findbar">
+        <div class="ffield"><span class="i">&#xE721;</span>anchor<span class="caret"></span></div>
+        <span class="count">3 of 12</span>
+        <span class="ib i" title="Previous">&#xE70E;</span><span class="ib i" title="Next">&#xE70D;</span>
+        <span class="grow"></span>
+        <span class="ib i" style="font-size:12px" title="Close find">&#xE711;</span>
+      </div>
+      <div class="doc">
+        <article class="md">
+          <h2 style="margin-top:.4em">Render pipeline</h2>
+          <p>Each document passes through four stages on a worker thread. The shell only receives finished HTML and the heading <span class="hit">anchor</span> list.</p>
+          <div class="pre"><div class="ph">rust<span class="ib i">&#xE8C8;</span></div>
+<pre><span class="kw">pub fn</span> <span class="ty">render</span>(source: &amp;<span class="ty">str</span>, limits: <span class="ty">Limits</span>) -&gt; <span class="ty">Page</span> {
+    <span class="kw">let</span> html = <span class="ty">sanitize</span>(<span class="ty">parse</span>(source, limits));
+    <span class="ty">Page</span>::<span class="ty">with_anchors</span>(html, <span class="num">6</span>) <span class="com">// h1 to h6</span>
+}</pre></div>
+          <div class="callout warn"><div class="ct"><span class="i">&#xE7BA;</span>Warning</div>
+            <p>A heading <span class="hit cur">anchor</span> that repeats gets a numeric suffix, so links to the second copy end in <code>-1</code>.</p></div>
+          <ul class="tasks">
+            <li class="done"><span class="box on i">&#xE73E;</span>Cap nesting depth at 64</li>
+            <li class="done"><span class="box on i">&#xE73E;</span>Cancel stale renders on tab switch</li>
+            <li><span class="box"></span>Stream very large tables</li>
+          </ul>
+          <div class="hr"></div>
+        </article>
+      </div>
+    </main>
+  </div>
+  <div class="status">
+    <span>3,480 words</span><span>16 min read</span><span>Modified 9 Dec 2026</span>
+    <span class="grow"></span>
+    <span class="meter"><b style="width:41%"></b><i style="left:41%"></i></span><span>41%</span><span>110%</span>
+  </div>
+</div>
+<figcaption>Dark ("Ink"): find bar open, current match on the thread colour, favorite on.</figcaption>
+</figure>
+
+</div>
+
+<!-- ===================== Home page + Settings dialog ===================== -->
+<div class="row">
+
+<figure>
+<div class="win t-light" role="img" aria-label="Home page, light theme">
+  <div class="band">
+    <div class="brand"><svg><use href="#mx"/></svg><span class="wordmark">Marknexia</span></div>
+    <div class="tabs">
+      <div class="tab sel"><span class="t">Welcome</span><span class="x i">&#xE711;</span><span class="thread"></span></div>
+    </div>
+    <div class="drag"></div>
+    <div class="capbtn i">&#xE921;</div><div class="capbtn i">&#xE922;</div><div class="capbtn close i">&#xE8BB;</div>
+  </div>
+  <div class="cmd">
+    <div class="ib i">&#xE8A0;</div>
+    <div class="menu">File</div><div class="menu">View</div><div class="menu">Settings</div><div class="menu">Help</div>
+    <div class="div"></div>
+    <div class="ib i dis">&#xE72B;</div><div class="ib i dis">&#xE72A;</div><div class="ib i dis">&#xE72C;</div>
+    <div class="grow"></div>
+    <div class="lb"><span class="i">&#xE8E5;</span>Open</div>
+    <div class="lb" style="margin-left:6px"><span class="i">&#xED25;</span>Folder</div>
+    <div class="div"></div>
+    <div class="ib i">&#xE721;</div>
+    <div class="field"><span class="i">&#xE706;</span>Light<span class="chev i">&#xE70D;</span></div>
+  </div>
+  <div class="body">
+    <aside class="side">
+      <div class="seg"><span>Outline</span><span class="on">Repository</span><span>Recent files</span></div>
+      <div class="shead">Repository<span class="ib i" title="Reveal in File Explorer">&#xE8A7;</span></div>
+      <div class="filter"><span class="i">&#xE721;</span>Filter files</div>
+      <ul class="tree">
+        <li><span class="ch i">&#xE70D;</span><span class="g i">&#xE8B7;</span><span class="root">OpenPDF</span></li>
+        <li style="padding-left:16px"><span class="ch i">&#xE70D;</span><span class="g i">&#xE8B7;</span>docs</li>
+        <li style="padding-left:32px"><span class="ch"></span><span class="g i">&#xE8A5;</span>architecture.md</li>
+        <li class="sel" style="padding-left:32px"><span class="ch"></span><span class="g i">&#xE8A5;</span>getting-started.md</li>
+        <li style="padding-left:32px"><span class="ch"></span><span class="g i">&#xE8A5;</span>security.md</li>
+        <li style="padding-left:16px"><span class="ch i">&#xE76C;</span><span class="g i">&#xE8B7;</span>tests</li>
+        <li style="padding-left:16px"><span class="ch"></span><span class="g i">&#xE8A5;</span>CHANGELOG.md</li>
+        <li style="padding-left:16px"><span class="ch"></span><span class="g i">&#xE8A5;</span>README.md</li>
+      </ul>
+    </aside>
+    <main class="sheet">
+      <div class="doc">
+        <div class="home">
+          <div class="hero"><svg><use href="#mx"/></svg>
+            <div><h1>Marknexia</h1><p>Read. Explore. Understand.</p></div></div>
+          <h2>Start</h2>
+          <div class="tiles">
+            <div class="tile hover"><span class="i">&#xE8E5;</span><span class="tt">Open a Markdown file</span><kbd>Ctrl+O</kbd></div>
+            <div class="tile"><span class="i">&#xED25;</span><span class="tt">Open a folder</span><kbd>Ctrl+Shift+O</kbd></div>
+            <div class="tile"><span class="i">&#xE8F1;</span><span class="tt">Open collections</span><kbd>Ctrl+L</kbd></div>
+            <div class="tile"><span class="i">&#xE897;</span><span class="tt">Read the handbook</span><kbd>F1</kbd></div>
+          </div>
+          <div class="cols">
+            <section><h2>Recent documents</h2>
+              <ul class="rl">
+                <li><span class="i">&#xE8A5;</span><div><div class="nm">architecture.md</div><div class="fd">D:\src\openpdf\docs</div></div><span class="pc">41% read</span></li>
+                <li><span class="i">&#xE8A5;</span><div><div class="nm">getting-started.md</div><div class="fd">D:\src\openpdf\docs</div></div><span class="pc">18% read</span></li>
+                <li><span class="i">&#xE8A5;</span><div><div class="nm">release-notes.md</div><div class="fd">C:\Users\docs\notes</div></div><span class="pc">Finished</span></li>
+              </ul></section>
+            <section><h2>Favorites</h2>
+              <p class="empty">Press <kbd>Ctrl+D</kbd> in a document to add it to your favorites.</p></section>
+          </div>
+          <div class="drop">Drop a Markdown file or a folder on the window to open it.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <div class="status"><span>Ready</span></div>
+</div>
+<figcaption>Home page: built-in Markdown styled under <code>[data-page="home"]</code>; sidebar in Repository view (custom-drawn tree).</figcaption>
+</figure>
+
+<figure style="align-self:center">
+<div class="dlg t-dark" role="img" aria-label="Reading preferences dialog, dark theme">
+  <div class="dcap">Reading preferences<span class="capbtn close i">&#xE8BB;</span></div>
+  <div class="dbody">
+    <h2 class="dtitle">Reading preferences</h2>
+    <div>
+      <div class="grp">Appearance</div>
+      <div class="frow"><span>Color theme</span><div class="combo focus"><span class="sw dk"></span>Dark<span class="chev i">&#xE70D;</span></div></div>
+      <div class="grp">Text</div>
+      <div class="frow"><span>Body font</span><div class="combo">Sans serif (Segoe UI)<span class="chev i">&#xE70D;</span></div></div>
+      <div class="frow"><span>Text size</span><div class="combo">100% (default)<span class="chev i">&#xE70D;</span></div></div>
+      <div class="frow"><span>Line spacing</span><div class="combo">1.5 (default)<span class="chev i">&#xE70D;</span></div></div>
+      <div class="frow"><span>Reading width</span><div class="combo">Standard<span class="chev i">&#xE70D;</span></div></div>
+      <div class="grp">Motion</div>
+      <div class="toggle"><span class="trk off"></span>Reduce motion (no smooth scrolling or animations)</div>
+      <p class="note">Changes apply to open documents at once. Windows high contrast replaces the color theme, and Windows "Animation effects" off also reduces motion.</p>
+    </div>
+    <div class="preview" aria-label="Preview">
+      <div class="pl">Preview</div>
+      <div class="ph2">Render pipeline</div>
+      <div class="pp">Each document passes through four stages on a worker thread.</div>
+    </div>
+  </div>
+  <div class="dfoot">
+    <span class="btn">Restore defaults</span>
+    <span class="grow"></span>
+    <span class="btn">Help</span>
+    <span class="btn pri">OK</span>
+    <span class="btn">Cancel</span>
+  </div>
+</div>
+<figcaption>Settings dialog frame: system dialog from a template, custom-drawn controls, footer band, optional preview (D-6).</figcaption>
+</figure>
+
+</div>
+
+<!-- ===================== High contrast classic frame ===================== -->
+<div class="row">
+<figure>
+<div class="hcwin t-hc" role="img" aria-label="High contrast, classic frame">
+  <div class="hccap"><svg width="16" height="16"><use href="#mx"/></svg>&nbsp;&nbsp;Marknexia — architecture.md<span class="capbtn i">&#xE921;</span><span class="capbtn i">&#xE922;</span><span class="capbtn i">&#xE8BB;</span></div>
+  <div class="hcmenu"><span><u>F</u>ile</span><span><u>V</u>iew</span><span><u>S</u>ettings</span><span><u>H</u>elp</span></div>
+  <div class="cmd">
+    <div class="ib i">&#xE8A0;</div><span style="font-weight:600;margin:0 10px 0 6px">Marknexia</span>
+    <div class="div" style="background:#FFF"></div>
+    <div class="ib i">&#xE72B;</div><div class="ib i">&#xE72A;</div><div class="ib i">&#xE72C;</div>
+    <div class="grow"></div>
+    <div class="lb"><span class="i">&#xE8E5;</span>Open</div>
+    <div class="lb" style="margin-left:6px"><span class="i">&#xED25;</span>Folder</div>
+    <div class="ib i" style="margin-left:6px">&#xE721;</div>
+  </div>
+  <div class="tabrow">
+    <div class="tab"><span class="t">getting-started.md</span><span class="x i">&#xE711;</span></div>
+    <div class="tab sel"><span class="t">architecture.md</span><span class="x i" style="visibility:visible">&#xE711;</span><span class="thread"></span></div>
+    <div class="tab hover"><span class="t">CHANGELOG.md</span><span class="x i" style="visibility:visible">&#xE711;</span></div>
+  </div>
+</div>
+<figcaption>High contrast (Night sky shown): classic frame with the system caption and native menu bar, system colours only, no Mica; hover is a Highlight frame, the thread is Highlight.</figcaption>
+</figure>
+</div>
+
+<!-- ===================== Component states ===================== -->
+<div class="row">
+<figure>
+<div class="comp t-light">
+  <div class="cgrid">
+    <div><h3>Tab states</h3><div class="cbox">
+      <div class="tab" style="width:120px"><span class="t">Rest</span><span class="x i">&#xE711;</span></div>
+      <div class="tab hover" style="width:120px"><span class="t">Hover</span><span class="x i">&#xE711;</span></div>
+      <div class="tab sel" style="width:120px"><span class="t">Selected</span><span class="x i">&#xE711;</span><span class="thread"></span></div>
+      <div class="tab sel focusring" style="width:120px"><span class="t">Focused</span><span class="x i">&#xE711;</span><span class="thread"></span></div>
+    </div></div>
+    <div><h3>Command buttons</h3><div class="cbox">
+      <div class="ib i">&#xE72C;</div><div class="ib i hover">&#xE72C;</div>
+      <div class="ib i" style="background:var(--deck-pressed);color:var(--text2)">&#xE72C;</div>
+      <div class="ib i dis">&#xE72C;</div><div class="ib i focusring">&#xE72C;</div>
+      <span class="cl">Rest, hover, pressed, disabled, keyboard focus. Faces 36 × 32 inside 44 × 44 hit areas.</span>
+    </div></div>
+    <div><h3>Sidebar view selector</h3><div class="cbox">
+      <div class="seg" style="width:100%;margin:0"><span>Outline</span><span class="on">Repository</span><span>Recent files</span></div>
+      <span class="cl">Native tab control 1003, painted as a segmented control. Selection slides in 167 ms.</span>
+    </div></div>
+    <div><h3>Status meter</h3><div class="cbox">
+      <span class="meter"><b style="width:34%"></b><i style="left:34%"></i></span><span style="font-size:12px;color:var(--text2)">34%</span>
+      <span class="cl">Reading progress uses the thread. The status text 1005 already states the percentage.</span>
+    </div></div>
+    <div style="grid-column: span 2"><h3>Info bar (warning)</h3><div class="cbox">
+      <div class="info"><span class="i">&#xE7BA;</span>Warning: The repository tree was shortened by the scan limits.<span class="ib i">&#xE711;</span></div>
+    </div></div>
+    <div style="grid-column: span 2"><h3>Side-by-side divider (hover) and focused pane</h3><div class="cbox">
+      <div class="splitdemo"><div class="p f"></div><div class="gut"></div><div class="p"></div></div>
+    </div></div>
+    <div class="wide"><h3>Light tokens</h3><div class="cbox">
+      <div class="swatches">
+        <div class="swatch" style="--c:#EDF1F6">deck EDF1F6</div><div class="swatch" style="--c:#FFFFFF">sheet FFFFFF</div>
+        <div class="swatch" style="--c:#F5F7FA">sheet subtle</div><div class="swatch" style="--c:#DCE7FB">selection</div>
+        <div class="swatch" style="--c:#2563EB;color:#fff">primary 2563EB</div><div class="swatch" style="--c:#0891B2;color:#fff">thread 0891B2</div>
+      </div></div></div>
+  </div>
+</div>
+<figcaption>Component states (light). Dark uses the same geometry with the "Ink" tokens.</figcaption>
+</figure>
+</div>
+
+</body>
+</html>

@@ -2165,16 +2165,7 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             toolbar::theme_prefix(compact, bar_width, dpi),
         ),
         (_, Some((glyph, label))) => {
-            toolbar::draw_button(
-                item,
-                theme,
-                colors,
-                colors.surface,
-                glyph,
-                label,
-                buttons,
-                dpi,
-            );
+            toolbar::draw_button(item, theme, colors, colors.deck, glyph, label, buttons, dpi);
             // The command bar's bottom line runs under the button.
             toolbar::bar_line(item, theme, colors);
         }
@@ -2235,13 +2226,13 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
         {
             window_pair
         }
-        (WM_CTLCOLORSTATIC, ID_BRAND_NAME | crumbs::ID_CRUMB_DOCUMENT) => {
-            (colors.surface, colors.text)
-        }
-        (WM_CTLCOLORSTATIC, ID_BRAND_TAGLINE | ID_STATUS | ID_FIND_COUNT) => {
-            (colors.surface, colors.text_secondary)
-        }
-        (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER) => (colors.surface, colors.text),
+        // The command bar and the status bar are on the deck; the find bar
+        // and the document header are on the sheet (UI-1).
+        (WM_CTLCOLORSTATIC, ID_BRAND_NAME) => (colors.deck, colors.text),
+        (WM_CTLCOLORSTATIC, crumbs::ID_CRUMB_DOCUMENT) => (colors.sheet, colors.text),
+        (WM_CTLCOLORSTATIC, ID_BRAND_TAGLINE | ID_STATUS) => (colors.deck, colors.text_secondary),
+        (WM_CTLCOLORSTATIC, ID_FIND_COUNT) => (colors.sheet, colors.text_secondary),
+        (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER) => (colors.sheet, colors.text),
         _ => return None,
     };
     let (background, text) = (native_color(background), native_color(text));

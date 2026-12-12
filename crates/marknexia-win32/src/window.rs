@@ -1590,15 +1590,24 @@ fn paint_tabs(hwnd: HWND) {
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) }.is_ok() {
         let previous_font = font.map(|font| unsafe { SelectObject(dc, HGDIOBJ(font.0)) });
-        // The strip: the command bar's surface, a one-pixel line below.
-        fill(dc, &client, native_color(colors.surface));
+        // The strip: on the deck, a one-pixel hairline below; the selected
+        // tab is `raised` (UI-1). High contrast keeps ButtonFace for the
+        // strip and every tab, as before the revamp.
+        let high_contrast = theme == EffectiveTheme::HighContrast;
+        let (strip, raised) = if high_contrast {
+            let face = ColorSpec::System(SystemColorRole::ButtonFace);
+            (face, face)
+        } else {
+            (colors.deck, colors.raised)
+        };
+        fill(dc, &client, native_color(strip));
         fill(
             dc,
             &RECT {
                 top: client.bottom - 1,
                 ..client
             },
-            native_color(colors.border),
+            native_color(colors.hairline),
         );
         let width = client.right - client.left;
         let extent = tabs_extent(
@@ -1632,9 +1641,9 @@ fn paint_tabs(hwnd: HWND) {
             let body_hot =
                 matches!(hot_hit, Some(TabHit::Body(i) | TabHit::Close(i)) if i == index);
             let face = if active {
-                Some(colors.elevated)
-            } else if body_hot && theme != EffectiveTheme::HighContrast {
-                Some(colors.hover)
+                Some(raised)
+            } else if body_hot && !high_contrast {
+                Some(colors.deck_hover)
             } else {
                 None
             };
@@ -1677,8 +1686,7 @@ fn paint_tabs(hwnd: HWND) {
                 &slot,
                 title,
                 native_color(input::tab_text_color(theme, colors, active)),
-                (close_hot && theme != EffectiveTheme::HighContrast)
-                    .then(|| native_color(colors.hover)),
+                (close_hot && !high_contrast).then(|| native_color(colors.deck_pressed)),
                 dpi,
             );
             if active && focus_visible && has_focus {
@@ -2398,7 +2406,7 @@ fn update_theme(hwnd: HWND) {
         apply_control_themes(c, theme);
     }
     if let Some(mut session) = take_session(&state) {
-        let _ = session.set_background(webview_color(palette(theme).background));
+        let _ = session.set_background(webview_color(palette(theme).sheet));
         restore_session(&state, session);
     }
     if let Some(c) = controls {
@@ -2426,8 +2434,8 @@ impl ThemeBrushes {
             return None;
         }
         let colors = palette(theme);
-        let control_color = native_color(colors.surface);
-        let background_color = native_color(colors.background);
+        let control_color = native_color(colors.sheet);
+        let background_color = native_color(colors.deck);
         let control = unsafe { CreateSolidBrush(control_color) };
         let background = unsafe { CreateSolidBrush(background_color) };
         if control.is_invalid() || background.is_invalid() {
@@ -2493,16 +2501,16 @@ fn draw_command_button(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
     let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
     let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
     let (face, text) = if pressed {
-        (colors.accent_pressed, colors.on_accent)
+        (colors.deck_pressed, colors.text)
     } else if disabled {
-        (colors.surface, colors.text_disabled)
+        (colors.sheet, colors.text_tertiary)
     } else {
-        (colors.elevated, colors.text)
+        (colors.sheet, colors.text)
     };
     let dc = item.hDC;
     let rect = item.rcItem;
     fill(dc, &rect, native_color(face));
-    let border = unsafe { CreateSolidBrush(native_color(colors.border)) };
+    let border = unsafe { CreateSolidBrush(native_color(colors.stroke_strong)) };
     if !border.is_invalid() {
         unsafe {
             FrameRect(dc, &rect, border);
@@ -2561,11 +2569,11 @@ fn to_rect(rect: PixelRect) -> RECT {
     }
 }
 
-/// Paints the shell window's background in every theme: the page color,
-/// the command bar and the find bar on the surface color with a one-pixel
-/// line below (.NET command grid `BorderThickness="0,0,0,1"`), the sidebar
-/// on its pane color, and the status bar on the surface with a line above.
-/// High contrast uses system colors only.
+/// Paints the shell window's background in every theme (UI-1): the deck
+/// behind everything, the command bar and the status bar on the deck, the
+/// find bar and the document header on the sheet, each band with a
+/// one-pixel hairline (below, or above for the status bar), and the sidebar
+/// on its pane color. High contrast uses system colors only.
 fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     let Some(state) = (unsafe { app_state_handle(hwnd) }) else {
         return false;
@@ -2579,22 +2587,23 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     }
     let colors = palette(theme);
     let high_contrast = theme == EffectiveTheme::HighContrast;
-    let (page, bar, line) = if high_contrast {
+    let (page, bar, sheet, line) = if high_contrast {
         (
+            ColorSpec::System(SystemColorRole::Window),
             ColorSpec::System(SystemColorRole::Window),
             ColorSpec::System(SystemColorRole::Window),
             ColorSpec::System(SystemColorRole::WindowText),
         )
     } else {
-        (colors.background, colors.surface, colors.border)
+        (colors.deck, colors.deck, colors.sheet, colors.hairline)
     };
     let sidebar = style::sidebar_colors(theme, colors);
     let [command, side, find, status, breadcrumb] = BANDS.with(Cell::get);
     fill(dc, &client, native_color(page));
-    for band in [command, find, breadcrumb] {
+    for (band, fill_color) in [(command, bar), (find, sheet), (breadcrumb, sheet)] {
         if band.height > 0 {
             let rect = to_rect(band);
-            fill(dc, &rect, native_color(bar));
+            fill(dc, &rect, native_color(fill_color));
             fill(
                 dc,
                 &RECT {
@@ -2643,8 +2652,8 @@ fn system_prefers_dark() -> bool {
 /// The title bar follows the theme (Windows 11; Windows 10 ignores the
 /// color attributes, and every failure is ignored): immersive dark mode in
 /// the dark theme, and the caption, caption text and border colors of the
-/// palette (the caption on the command bar's surface color, so the two
-/// read as one band). High contrast restores the system colors
+/// palette (the caption on the deck, the command bar's color, so the two
+/// read as one band; the border is the hairline, UI-1). High contrast restores the system colors
 /// (`DWMWA_COLOR_DEFAULT`). The system caption buttons stay.
 fn apply_window_theme(hwnd: HWND, theme: EffectiveTheme) {
     use windows::Win32::Graphics::Dwm::{
@@ -2668,9 +2677,9 @@ fn apply_window_theme(hwnd: HWND, theme: EffectiveTheme) {
         (COLOR_DEFAULT, COLOR_DEFAULT, COLOR_DEFAULT)
     } else {
         (
-            native_color(colors.surface).0,
+            native_color(colors.deck).0,
             native_color(colors.text).0,
-            native_color(colors.border).0,
+            native_color(colors.hairline).0,
         )
     };
     set(DWMWA_CAPTION_COLOR, caption);

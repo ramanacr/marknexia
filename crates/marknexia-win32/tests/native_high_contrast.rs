@@ -619,31 +619,35 @@ fn colorref(spec: ColorSpec) -> Option<u32> {
     }
 }
 
-/// The brand theme whose tab fills these are: the active tab is `elevated`,
-/// the inactive one `surface`, or `hover` while the runner's pointer rests
-/// on it (CI run 42446447292, x64).
+/// The brand theme whose tab fills these are: the active tab is `raised`,
+/// the inactive one shows the strip's `deck`, or `deck_hover` while the
+/// runner's pointer rests on it (CI run 42446447292, x64; UI-1 colours).
 fn brand_theme_of(fills: (u32, u32)) -> Option<EffectiveTheme> {
     [EffectiveTheme::Light, EffectiveTheme::Dark]
         .into_iter()
         .find(|theme| {
             let colors: Palette = palette(*theme);
-            let inactive = [colors.surface, colors.hover].map(colorref);
-            colorref(colors.elevated) == Some(fills.1) && inactive.contains(&Some(fills.0))
+            let inactive = [colors.deck, colors.deck_hover].map(colorref);
+            colorref(colors.raised) == Some(fills.1) && inactive.contains(&Some(fills.0))
         })
 }
 
-/// The brand-only colors: accents and fills of both brand palettes.
+/// The brand-only colors: action colours, the thread and the deck fills of
+/// both brand palettes (UI-1). `raised` and `sheet` are left out: in the
+/// light palette they are white, which a high-contrast theme may use.
 fn brand_colors() -> Vec<u32> {
     [EffectiveTheme::Light, EffectiveTheme::Dark]
         .into_iter()
         .flat_map(|theme| {
             let colors = palette(theme);
             [
-                colors.accent,
-                colors.accent_hover,
+                colors.primary,
+                colors.primary_hover,
                 colors.info,
-                colors.elevated,
-                colors.hover,
+                colors.thread,
+                colors.deck,
+                colors.sheet_subtle,
+                colors.deck_hover,
             ]
         })
         .filter_map(colorref)
