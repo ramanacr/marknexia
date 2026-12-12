@@ -2718,8 +2718,17 @@ fn webview_color(spec: ColorSpec) -> HostColor {
     }
 }
 
+/// Checks the WebView session out of the shell state. Returns `None` when
+/// there is no session, when an outer call has it checked out, and when an
+/// outer frame still borrows the state (`reentry`): every caller already
+/// treats `None` as "not available now". A plain `borrow_mut` here panicked
+/// inside the window procedure and aborted the process when a sent message
+/// reached a caller under an outer shared borrow (PR 27 CI run 48920574620, x64,
+/// `native_high_contrast`).
 fn take_session(state: &Rc<RefCell<AppState>>) -> Option<WebViewSession> {
-    let mut state = state.borrow_mut();
+    let Ok(mut state) = state.try_borrow_mut() else {
+        return None;
+    };
     let session = state.webview.take();
     if session.is_some() {
         state.webview_checked_out = true;
@@ -2737,7 +2746,10 @@ fn restore_session(state: &Rc<RefCell<AppState>>, session: WebViewSession) {
 /// checked out by an outer call or rejects the selection. Without a WebView
 /// session (runtime unavailable) there is no controller to disagree with.
 fn select_webview(state: &Rc<RefCell<AppState>>, tab_id: u64) -> bool {
-    if state.borrow().webview_checked_out {
+    // A borrowed state counts as checked out: the switch cannot be made now,
+    // and `None` from `take_session` below must keep meaning "no runtime".
+    let checked_out = crate::reentry::read(state, |state| state.webview_checked_out);
+    if checked_out != Some(false) || !crate::reentry::is_free(state) {
         return false;
     }
     let Some(mut session) = take_session(state) else {
