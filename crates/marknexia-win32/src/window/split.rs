@@ -50,11 +50,12 @@ use windows::{
                 CHILDID_SELF, CheckMenuItem, CreateWindowExW, DefWindowProcW, DestroyWindow,
                 EnableMenuItem, GetClientRect, GetCursorPos, GetMenu, GetParent, HMENU, IDC_ARROW,
                 IDC_SIZEWE, IsChild, LoadCursorW, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED,
-                MF_UNCHECKED, OBJID_CLIENT, PostMessageW, RegisterClassW, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS,
-                WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_TABSTOP, WS_VISIBLE,
+                MF_UNCHECKED, OBJID_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow,
+                WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND,
+                WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+                WM_SETCURSOR, WM_SETFOCUS, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+                WS_EX_CONTROLPARENT, WS_TABSTOP,
             },
         },
     },
@@ -503,7 +504,7 @@ fn ensure_windows(hwnd: HWND, state: &Rc<RefCell<AppState>>) -> bool {
                 ex,
                 class,
                 PCWSTR::from_raw(title.as_ptr()),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | style),
+                WINDOW_STYLE(WS_CHILD.0 | style),
                 0,
                 0,
                 0,
@@ -560,7 +561,14 @@ fn ensure_windows(hwnd: HWND, state: &Rc<RefCell<AppState>>) -> bool {
         }
         previous = Some(window);
     }
+    // Annotated before they are shown, so UI Automation never sees the
+    // windows without their names and the divider's role.
     let names = annotate(&windows, state.borrow().split.ratio);
+    for window in [left, divider, right] {
+        // SAFETY: shows this thread's own child window without
+        // activating it.
+        let _ = unsafe { ShowWindow(window, SW_SHOWNA) };
+    }
     let mut state = state.borrow_mut();
     state.split.windows = Some(windows);
     state.split.names = names;

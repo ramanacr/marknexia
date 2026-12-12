@@ -38,8 +38,8 @@ use windows::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement,
                 IUIAutomationLegacyIAccessiblePattern, ROLE_SYSTEM_GRIP, TreeScope_Descendants,
-                UIA_AutomationIdPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-                UIA_ThumbControlTypeId,
+                UIA_AutomationIdPropertyId, UIA_CONTROLTYPE_ID, UIA_LegacyIAccessiblePatternId,
+                UIA_NamePropertyId, UIA_ThumbControlTypeId,
             },
             HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
@@ -210,21 +210,32 @@ fn side_by_side_names_both_panes_and_the_divider_resizes_them() {
     let right = until_ready("the Right document pane", || {
         shell.find_named("Right document")
     });
-    let divider = until_ready("the Document divider", || {
-        shell.find_named("Document divider")
-    });
     // The annotated MSAA role is a grip. UIA's Win32 proxy may report the
     // window as a thumb, or keep the pane type and expose the role only
-    // through LegacyIAccessible.
-    let control_type = unsafe { divider.CurrentControlType() }.unwrap_or_default();
-    let legacy_role = unsafe { divider.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) }
-        .ok()
-        .and_then(|pattern| pattern.cast::<IUIAutomationLegacyIAccessiblePattern>().ok())
-        .and_then(|pattern| unsafe { pattern.CurrentRole() }.ok());
-    assert!(
-        control_type == UIA_ThumbControlTypeId || legacy_role == Some(ROLE_SYSTEM_GRIP),
-        "the divider is a grip: control type {control_type:?}, role {legacy_role:?}"
-    );
+    // through LegacyIAccessible. The element is looked up again until the
+    // role shows, so a proxy created before the annotation does not count.
+    let mut seen = (UIA_CONTROLTYPE_ID::default(), None);
+    let deadline = Instant::now() + TIMEOUT;
+    let divider = loop {
+        if let Some(divider) = shell.find_named("Document divider") {
+            let control_type = unsafe { divider.CurrentControlType() }.unwrap_or_default();
+            let legacy_role = unsafe { divider.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) }
+                .ok()
+                .and_then(|pattern| pattern.cast::<IUIAutomationLegacyIAccessiblePattern>().ok())
+                .and_then(|pattern| unsafe { pattern.CurrentRole() }.ok());
+            if control_type == UIA_ThumbControlTypeId || legacy_role == Some(ROLE_SYSTEM_GRIP) {
+                break divider;
+            }
+            seen = (control_type, legacy_role);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the divider is a grip: last control type {:?}, role {:?}",
+            seen.0,
+            seen.1
+        );
+        thread::sleep(Duration::from_millis(100));
+    };
     assert!(
         unsafe { divider.CurrentIsKeyboardFocusable() }.is_ok_and(|value| value.as_bool()),
         "the divider is a keyboard stop"
