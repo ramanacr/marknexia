@@ -29,16 +29,10 @@ use std::{
     },
 };
 
-use marknexia_core::{
-    full_text::{
-        FullTextIndex, MAX_QUERY_CHARS, Query, SearchOptions, SearchOutcome, SearchResult,
-    },
-    search_history::SearchHistory,
+use marknexia_core::full_text::{
+    FullTextIndex, MAX_QUERY_CHARS, Query, SearchOptions, SearchOutcome, SearchResult,
 };
-use marknexia_files::{
-    full_text_walk::{RefreshReport, WalkLimits, refresh_index},
-    search_history_store,
-};
+use marknexia_files::full_text_walk::{RefreshReport, WalkLimits, refresh_index};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
@@ -158,16 +152,8 @@ struct Remembered {
     scope: String,
 }
 
-/// The history and where it is saved.
-struct HistoryFile {
-    history: SearchHistory,
-    path: Option<PathBuf>,
-    writable: bool,
-}
-
 thread_local! {
     static REMEMBERED: RefCell<Remembered> = RefCell::new(Remembered::default());
-    static HISTORY: RefCell<Option<HistoryFile>> = const { RefCell::new(None) };
 }
 
 /// The process-wide index. Only worker threads lock it.
@@ -203,6 +189,8 @@ struct DialogState {
     remembered: Remembered,
     /// True once a search ran, so option changes search again.
     searched: bool,
+    /// The shell window (for the shared search history).
+    owner: isize,
 }
 
 impl DialogState {
@@ -219,7 +207,7 @@ pub(super) fn show(hwnd: HWND) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
-    let (context, settings_path) = {
+    let context = {
         let Ok(app) = state.try_borrow() else {
             return;
         };
@@ -230,20 +218,13 @@ pub(super) fn show(hwnd: HWND) {
                 .get(&tab)
                 .map(|location| location.path().to_path_buf())
         });
-        (
-            SearchContext {
-                library: chrome.library_paths(),
-                repository: chrome.repository_root.clone(),
-                document,
-            },
-            chrome
-                .store
-                .as_ref()
-                .map(|store| store.path().to_path_buf()),
-        )
+        SearchContext {
+            library: chrome.library_paths(),
+            repository: chrome.repository_root.clone(),
+            document,
+        }
     };
     drop(state);
-    load_history(settings_path.as_deref());
 
     let classes = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -270,6 +251,7 @@ pub(super) fn show(hwnd: HWND) {
             chosen: None,
             remembered: REMEMBERED.with(|remembered| remembered.borrow().clone()),
             searched: false,
+            owner: hwnd.0 as isize,
         }),
     };
     let template = template();
@@ -286,53 +268,8 @@ pub(super) fn show(hwnd: HWND) {
     }
 }
 
-/// Loads the history file once per session (it is small and local, next
-/// to the settings file).
-fn load_history(settings_path: Option<&std::path::Path>) {
-    HISTORY.with(|history| {
-        let mut history = history.borrow_mut();
-        if history.is_some() {
-            return;
-        }
-        let path = settings_path.map(search_history_store::search_history_path);
-        let loaded = path.as_deref().map(search_history_store::load).map_or(
-            (SearchHistory::new(), false),
-            |loaded| {
-                if let Some(notice) = loaded.notice {
-                    eprintln!("marknexia: {notice}");
-                }
-                (loaded.history, loaded.writable)
-            },
-        );
-        *history = Some(HistoryFile {
-            history: loaded.0,
-            path,
-            writable: loaded.1,
-        });
-    });
-}
-
 fn history_entries() -> Vec<String> {
-    HISTORY.with(|history| {
-        history
-            .borrow()
-            .as_ref()
-            .map(|file| file.history.queries().to_vec())
-            .unwrap_or_default()
-    })
-}
-
-/// Records `query`; returns the file to write and its new contents when
-/// the history changed and may be saved.
-fn record_history(query: &str) -> Option<(PathBuf, SearchHistory)> {
-    HISTORY.with(|history| {
-        let mut history = history.borrow_mut();
-        let file = history.as_mut()?;
-        if !file.history.record(query) || !file.writable {
-            return None;
-        }
-        file.path.clone().map(|path| (path, file.history.clone()))
-    })
+    super::bookmarks::search_queries()
 }
 
 fn template() -> Template {
@@ -607,13 +544,12 @@ fn start_search(dialog: HWND, data: &Dialog, record: bool) {
         set_status(dialog, EMPTY_QUERY_TEXT, true);
         return;
     };
-    let save = if record {
-        let save = record_history(query.text());
+    if record {
+        // FTS-10: the shared search history of the Collections page.
+        let owner = HWND(data.state.borrow().owner as *mut core::ffi::c_void);
+        super::bookmarks::record_search(owner, query.text());
         fill_history(dialog);
-        save
-    } else {
-        None
-    };
+    }
     let job = {
         let mut state = data.state.borrow_mut();
         state.cancel_job();
@@ -648,7 +584,6 @@ fn start_search(dialog: HWND, data: &Dialog, record: bool) {
                 alive: Arc::clone(&state.alive),
                 sender: state.sender.clone(),
                 dialog: dialog.0 as isize,
-                save,
             })
         }
     };
@@ -678,8 +613,6 @@ struct Job {
     sender: mpsc::Sender<(u64, JobMessage)>,
     /// The dialog window (an `HWND` is not `Send`).
     dialog: isize,
-    /// The history file to write first.
-    save: Option<(PathBuf, SearchHistory)>,
 }
 
 impl Job {
@@ -702,11 +635,6 @@ impl Job {
     }
 
     fn run(self) {
-        if let Some((path, history)) = &self.save
-            && let Err(error) = search_history_store::save(path, history)
-        {
-            eprintln!("marknexia: the search history could not be saved: {error}");
-        }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.search()));
         match outcome {
             Ok(Some(result)) => self.post(JobMessage::Done(Box::new(result))),

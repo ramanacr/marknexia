@@ -89,6 +89,35 @@ fn dotnet_accelerators_route_to_chrome_commands() {
     assert_eq!(route(0x4F, true, false, true), None);
 }
 
+/// COL-1: the library chords (Rust edition only), and the WebView hands
+/// each of them back to the shell.
+#[test]
+fn library_chords_route_to_chrome_commands() {
+    use marknexia_webview::host::ShellAccelerator;
+    let route = |key, ctrl, shift, alt| route_chrome_key(key, ctrl, shift, alt);
+    for (key, shift, command) in [
+        (0x44, false, ChromeCommand::ToggleFavorite),
+        (0x44, true, ChromeCommand::BookmarkSection),
+        (0x4C, false, ChromeCommand::ShowLibrary),
+    ] {
+        assert_eq!(route(key, true, shift, false), Some(command));
+        assert!(ShellAccelerator::from_key(key, true, shift, false).is_some());
+    }
+    assert_eq!(route(0x44, false, false, false), None);
+    assert_eq!(route(0x4C, true, true, false), None);
+    assert_eq!(route(0x4C, true, false, true), None);
+    assert!(ShellAccelerator::from_key(0x4C, true, true, false).is_none());
+    assert!(ShellAccelerator::from_key(0x44, false, false, false).is_none());
+    let help = help_text();
+    for line in [
+        "Ctrl+D  Add or remove a favorite",
+        "Ctrl+Shift+D  Bookmark the current section",
+        "Ctrl+L  Collections",
+    ] {
+        assert!(help.lines().any(|candidate| candidate == line), "{line}");
+    }
+}
+
 #[test]
 fn outline_indent_follows_the_heading_level() {
     let entry = |level| OutlineEntry {

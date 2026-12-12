@@ -1,6 +1,6 @@
 //! Property tests for full-text search (FTS-1 to FTS-10): the token index
 //! never loses a match that a plain scan finds, matches honor the options,
-//! snippets stay bounded, and the history stays bounded and unique.
+//! and snippets stay bounded.
 //!
 //! A small deterministic generator (SplitMix64) drives the cases, so the
 //! tests need no extra dependency and every failure reproduces from its
@@ -14,7 +14,6 @@ use marknexia_core::full_text::{
     SearchOptions, find_in_line, fold, is_word_char, parse_document, search_document, snippet,
     tokenize,
 };
-use marknexia_core::search_history::{MAX_HISTORY_ENTRIES, SearchHistory};
 
 const CASES: u64 = 120;
 
@@ -232,26 +231,5 @@ fn headings_are_unique_anchors() {
         slugs.sort_unstable();
         slugs.dedup();
         assert_eq!(slugs.len(), count, "case {case}");
-    }
-}
-
-#[test]
-fn the_history_stays_bounded_unique_and_round_trips() {
-    for case in 0..CASES {
-        let mut rng = Rng(case);
-        let mut history = SearchHistory::new();
-        for _ in 0..rng.below(120) {
-            history.record(&rng.query());
-        }
-        let queries = history.queries();
-        assert!(queries.len() <= MAX_HISTORY_ENTRIES);
-        for (position, query) in queries.iter().enumerate() {
-            assert!(!queries[..position].contains(query), "case {case}");
-        }
-        assert_eq!(
-            SearchHistory::parse(&history.to_json()).unwrap(),
-            history,
-            "case {case}"
-        );
     }
 }

@@ -97,6 +97,7 @@ mod diagnostics;
 mod dialogs;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
+mod library_page;
 mod preferences;
 mod settings_bridge;
 mod shell_ops;
@@ -332,6 +333,9 @@ pub fn run() -> Result<(), WindowError> {
     size_for_dpi(hwnd);
     // reading: load the reading state before startup renders arrive.
     reading_state::install(hwnd, health.is_some(), &paths);
+    // library: favorites, bookmarks and search history (COL-2), before
+    // the home page renders.
+    chrome::library_install();
     if let Err(error) = initialize(hwnd, instance, paths, health) {
         let _ = unsafe { DestroyWindow(hwnd) };
         return Err(error);
@@ -648,6 +652,7 @@ fn initialize(
     chrome::after_startup(hwnd, &state, document_mode);
     // reading: restore the saved tabs (checked off the UI thread).
     reading_state::start_restore(hwnd, &state);
+    chrome::library_after_startup(&state);
     Ok(())
 }
 
@@ -720,7 +725,7 @@ fn start_session(hwnd: HWND, state: &Rc<RefCell<AppState>>, apartment: Rc<StaApa
         // A tab without a pending render (the start page after a
         // WebView2 install): its shell page, on the themed template.
         let markdown = if state.borrow().welcome_tab == Some(tab_id.get()) {
-            documents::WELCOME_MARKDOWN.to_owned()
+            chrome::home_page()
         } else {
             documents::markdown_text(&title)
         };
@@ -805,17 +810,12 @@ fn app_theme(state: &Rc<RefCell<AppState>>) -> AppTheme {
     preference.document_theme()
 }
 
-/// Renders (or re-renders, after a theme change) the start page in `tab`
-/// on the render pool, like a document but from built-in Markdown: no
+/// Renders (or re-renders, after a theme change or a change of the
+/// library lists) the start page in `tab` on the render pool, like a
+/// document but from the shell's own Markdown (the home page, COL-6): no
 /// file, no recent-file entry, no repository detection.
 fn render_welcome(hwnd: HWND, state: &Rc<RefCell<AppState>>, tab: u64) {
-    queue_render(
-        hwnd,
-        state,
-        tab,
-        PathBuf::new(),
-        Some(documents::WELCOME_MARKDOWN.to_owned()),
-    );
+    queue_render(hwnd, state, tab, PathBuf::new(), Some(chrome::home_page()));
 }
 
 /// chrome: after a theme change, the start page follows the new theme

@@ -2,7 +2,7 @@
 
 //! The full-text walk and refresh on disk (FTS-3 to FTS-6, FTS-10): skip
 //! rules, links never followed, incremental refresh by time and size,
-//! unreachable roots, cancellation, caps, and the history file.
+//! unreachable roots, cancellation, and caps.
 
 use std::{
     fs,
@@ -13,9 +13,7 @@ use std::{
 };
 
 use marknexia_core::full_text::{FullTextIndex, IndexLimits, Query, SearchOptions};
-use marknexia_core::search_history::{MAX_HISTORY_BYTES, SearchHistory};
 use marknexia_files::full_text_walk::{WalkError, WalkLimits, refresh_index, walk_root};
-use marknexia_files::search_history_store::{load, save, search_history_path};
 
 struct TempTree {
     root: PathBuf,
@@ -204,7 +202,7 @@ fn a_refresh_is_incremental_and_survives_missing_roots() {
     );
     assert_eq!(report.documents, 2);
     assert_eq!(report.read, 2);
-    assert_eq!(report.unavailable, [missing.clone()]);
+    assert_eq!(report.unavailable, std::slice::from_ref(&missing));
     assert_eq!(count(&index, "alpha"), 1);
 
     // Nothing changed: nothing is read again.
@@ -294,36 +292,4 @@ fn index_caps_skip_large_files_and_stop_when_full() {
     assert_eq!(report.too_large, 1);
     assert_eq!(report.index_full, 1);
     assert_eq!(report.documents, 2);
-}
-
-#[test]
-fn the_history_file_round_trips_and_tolerates_damage() {
-    let tree = TempTree::new("history");
-    let path = search_history_path(&tree.root.join("settings.json"));
-    assert_eq!(
-        path.file_name().unwrap().to_str().unwrap(),
-        "rust-search-history.json"
-    );
-    let loaded = load(&path);
-    assert!(loaded.writable && loaded.notice.is_none());
-    assert!(loaded.history.queries().is_empty());
-
-    let mut history = SearchHistory::new();
-    history.record("first");
-    history.record("second");
-    save(&path, &history).unwrap();
-    assert_eq!(load(&path).history, history);
-
-    fs::write(&path, b"{not json").unwrap();
-    let loaded = load(&path);
-    assert!(loaded.writable && loaded.notice.is_some());
-    assert!(loaded.history.queries().is_empty());
-
-    fs::write(&path, vec![b' '; MAX_HISTORY_BYTES + 10]).unwrap();
-    let loaded = load(&path);
-    assert!(loaded.writable && loaded.notice.is_some());
-
-    fs::write(&path, br#"{"version":7,"queries":["x"]}"#).unwrap();
-    let loaded = load(&path);
-    assert!(!loaded.writable && loaded.notice.is_some());
 }

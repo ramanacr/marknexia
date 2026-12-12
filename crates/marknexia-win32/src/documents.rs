@@ -602,6 +602,155 @@ Open a file or folder to begin:
 Your recent files are in the sidebar, under **Recent files**.
 ";
 
+/// The most recent documents and favorites the home page lists (COL-6).
+pub const HOME_LIST_LIMIT: usize = 8;
+
+/// The fragment prefix of the home page's actions. The page is the shell's
+/// own Markdown: its links are same-page anchors that no heading uses, and
+/// the shell runs the action instead of scrolling (COL-6).
+const HOME_LINK_PREFIX: &str = "mx-home-";
+
+/// An action link of the home page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HomeLink {
+    OpenFile,
+    OpenFolder,
+    /// Collections, showing all recent documents.
+    Library,
+    /// Collections, showing the favorites.
+    Favorites,
+    /// The recent document at this position of the page's list.
+    Recent(usize),
+    /// The favorite at this position of the page's list.
+    Favorite(usize),
+}
+
+impl HomeLink {
+    /// The fragment (without `#`) of the link.
+    #[must_use]
+    pub fn fragment(self) -> String {
+        match self {
+            Self::OpenFile => format!("{HOME_LINK_PREFIX}open-file"),
+            Self::OpenFolder => format!("{HOME_LINK_PREFIX}open-folder"),
+            Self::Library => format!("{HOME_LINK_PREFIX}collections"),
+            Self::Favorites => format!("{HOME_LINK_PREFIX}favorites"),
+            Self::Recent(index) => format!("{HOME_LINK_PREFIX}recent-{index}"),
+            Self::Favorite(index) => format!("{HOME_LINK_PREFIX}favorite-{index}"),
+        }
+    }
+
+    /// The action of a link's `href` on the home page, `None` for any other
+    /// link. Only the exact forms of [`Self::fragment`] are accepted.
+    #[must_use]
+    pub fn parse(href: &str) -> Option<Self> {
+        let name = href.strip_prefix('#')?.strip_prefix(HOME_LINK_PREFIX)?;
+        let index = |text: &str| -> Option<usize> {
+            if text.is_empty()
+                || text.len() > 3
+                || !text.bytes().all(|byte| byte.is_ascii_digit())
+                || (text.len() > 1 && text.starts_with('0'))
+            {
+                return None;
+            }
+            text.parse().ok().filter(|index| *index < HOME_LIST_LIMIT)
+        };
+        match name {
+            "open-file" => Some(Self::OpenFile),
+            "open-folder" => Some(Self::OpenFolder),
+            "collections" => Some(Self::Library),
+            "favorites" => Some(Self::Favorites),
+            _ => {
+                if let Some(rest) = name.strip_prefix("recent-") {
+                    index(rest).map(Self::Recent)
+                } else {
+                    index(name.strip_prefix("favorite-")?).map(Self::Favorite)
+                }
+            }
+        }
+    }
+}
+
+/// "name (folder)" for a list entry: the file name, then the folder that
+/// holds it.
+#[must_use]
+pub fn document_label(path: &str) -> String {
+    let path = Path::new(path);
+    let name = tab_title(path);
+    match path
+        .parent()
+        .map(Path::as_os_str)
+        .filter(|parent| !parent.is_empty())
+    {
+        Some(parent) => format!("{name} ({})", parent.to_string_lossy()),
+        None => name,
+    }
+}
+
+/// The home page (COL-6): the start page shown while no document is open,
+/// with its action links, the recent documents (path and share read) and
+/// the favorites. At most [`HOME_LIST_LIMIT`] of each are listed; link
+/// `n` of a list is entry `n`. Paths are escaped ([`markdown_text`]).
+///
+/// The page has one heading, like the start page before it, so the outline
+/// stays the same; the parts are bold paragraphs.
+#[must_use]
+pub fn home_markdown(recent: &[(String, Option<u8>)], favorites: &[String]) -> String {
+    let mut page = String::from(
+        "\
+# Marknexia
+
+**Read. Explore. Understand.**
+
+GitHub-style Markdown. Native on Windows.
+
+**Start**
+
+",
+    );
+    for (link, text, hint) in [
+        (HomeLink::OpenFile, "Open a Markdown file", "Ctrl+O"),
+        (HomeLink::OpenFolder, "Open a folder", "Ctrl+Shift+O"),
+        (HomeLink::Library, "Open collections", "Ctrl+L"),
+    ] {
+        page.push_str(&format!("- [{text}](#{}) ({hint})\n", link.fragment()));
+    }
+    page.push_str("- Drop a Markdown file or a folder on the window.\n\n**Recent documents**\n\n");
+    if recent.is_empty() {
+        page.push_str("The documents you open appear here.\n\n");
+    } else {
+        for (index, (path, progress)) in recent.iter().take(HOME_LIST_LIMIT).enumerate() {
+            let read = progress.map_or_else(String::new, |percent| format!(", {percent}% read"));
+            page.push_str(&format!(
+                "- [{}](#{}){}\n",
+                markdown_text(&document_label(path)),
+                HomeLink::Recent(index).fragment(),
+                markdown_text(&read),
+            ));
+        }
+        page.push_str(&format!(
+            "\n[All recent documents and reading progress](#{})\n\n",
+            HomeLink::Library.fragment()
+        ));
+    }
+    page.push_str("**Favorites**\n\n");
+    if favorites.is_empty() {
+        page.push_str("Press Ctrl+D in a document to add it to your favorites.\n");
+    } else {
+        for (index, path) in favorites.iter().take(HOME_LIST_LIMIT).enumerate() {
+            page.push_str(&format!(
+                "- [{}](#{})\n",
+                markdown_text(&document_label(path)),
+                HomeLink::Favorite(index).fragment(),
+            ));
+        }
+        page.push_str(&format!(
+            "\n[All favorites and bookmarks](#{})\n",
+            HomeLink::Favorites.fragment()
+        ));
+    }
+    page
+}
+
 /// The tab title of the start page (.NET has no tab for it; CHROME-27).
 pub const WELCOME_TITLE: &str = "Welcome";
 

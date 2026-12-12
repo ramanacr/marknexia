@@ -133,14 +133,13 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         shell_file: &[u8],
     ) -> Self {
-        Self::launch_inner_with_shell_file(
+        Self::launch_inner(
             executable,
             args,
             settings,
             &unique_instance_key(),
             None,
-            Some(shell_file),
-            None,
+            &[("rust-shell.json", shell_file)],
         )
     }
 
@@ -164,7 +163,7 @@ impl ShellProcess {
             None,
             &unique_instance_key(),
             Some(browser_folder),
-            None,
+            &[],
         )
     }
 
@@ -182,7 +181,21 @@ impl ShellProcess {
             None,
             &unique_instance_key(),
             None,
-            Some(reading_state),
+            &[("reading-state.json", reading_state)],
+        )
+    }
+
+    /// Like [`Self::launch`], with `library` written to the isolated
+    /// `library.json` (beside the settings file, COL-2) before the shell
+    /// starts.
+    pub fn launch_with_library(executable: &OsStr, args: &[&OsStr], library: &[u8]) -> Self {
+        Self::launch_inner(
+            executable,
+            args,
+            None,
+            &unique_instance_key(),
+            None,
+            &[("library.json", library)],
         )
     }
 
@@ -192,36 +205,18 @@ impl ShellProcess {
         settings: Option<&[u8]>,
         instance_key: &str,
     ) -> Self {
-        Self::launch_inner(executable, args, settings, instance_key, None, None)
+        Self::launch_inner(executable, args, settings, instance_key, None, &[])
     }
 
+    /// `files` are written to the isolated profile folder, beside the
+    /// settings file, before the shell starts.
     fn launch_inner(
         executable: &OsStr,
         args: &[&OsStr],
         settings: Option<&[u8]>,
         instance_key: &str,
         browser_folder: Option<&str>,
-        reading_state: Option<&[u8]>,
-    ) -> Self {
-        Self::launch_inner_with_shell_file(
-            executable,
-            args,
-            settings,
-            instance_key,
-            browser_folder,
-            None,
-            reading_state,
-        )
-    }
-
-    fn launch_inner_with_shell_file(
-        executable: &OsStr,
-        args: &[&OsStr],
-        settings: Option<&[u8]>,
-        instance_key: &str,
-        browser_folder: Option<&str>,
-        shell_file: Option<&[u8]>,
-        reading_state: Option<&[u8]>,
+        files: &[(&str, &[u8])],
     ) -> Self {
         let profile =
             std::env::temp_dir().join(format!("marknexia-native-test-{}", unique_suffix()));
@@ -233,13 +228,9 @@ impl ShellProcess {
         if let Some(settings) = settings {
             std::fs::write(&settings_path, settings).expect("write test settings");
         }
-        if let Some(shell_file) = shell_file {
-            std::fs::write(profile.join("rust-shell.json"), shell_file)
-                .expect("write test shell file");
-        }
-        if let Some(reading_state) = reading_state {
-            std::fs::write(profile.join("reading-state.json"), reading_state)
-                .expect("write test reading state");
+        for (name, contents) in files {
+            std::fs::write(profile.join(name), contents)
+                .unwrap_or_else(|error| panic!("write test {name}: {error}"));
         }
         let mut command = Command::new(executable);
         command
@@ -285,6 +276,12 @@ impl ShellProcess {
     /// test writes it.
     pub fn reading_state_path(&self) -> PathBuf {
         self.profile.join("reading-state.json")
+    }
+
+    /// The isolated library file (COL-2); absent until the shell saves a
+    /// favorite or a bookmark.
+    pub fn library_path(&self) -> PathBuf {
+        self.profile.join("library.json")
     }
 
     /// The isolated SBOM path (`MARKNEXIA_SBOM_PATH`); absent until a test

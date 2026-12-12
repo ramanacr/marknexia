@@ -164,6 +164,27 @@ Invoke-Gate 'uia-native-details' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_details -- --ignored --test-threads=1 --nocapture
 } -Attempts 2
+# Favorites, section bookmarks, the library and the home page (COL-1 to
+# COL-6): menu commands posted as the menu bar would send them save to the
+# isolated library.json; the Library dialog's controls are named, its rows
+# and buttons are full-size targets, and Close works through UIA Invoke; the
+# home page's links (UIA Invoke) open the library and a favorite. No key is
+# sent.
+Invoke-Gate 'uia-native-library' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_library -- --ignored --test-threads=1 --nocapture
+} -Attempts 2
+# View > Search documents (FTS-1 to FTS-12): the dialog's controls are named
+# for UIA and its buttons are full-size targets; a search (query set through
+# the UIA Value pattern, Search through Invoke) lists the match of the
+# document's folder with its heading and line, the query joins the shared
+# history in library.json, and Open opens the document in a new tab. No key
+# is sent. Two attempts like the other dialog gates: the WebView2 start-up
+# can be slow on a cold runner.
+Invoke-Gate 'uia-native-search' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_search -- --ignored --test-threads=1 --nocapture
+} -Attempts 2
 Invoke-Gate 'shell-visible-contract' {
     pwsh -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-RustNativeShell.ps1') -ExePath $exe
 }
