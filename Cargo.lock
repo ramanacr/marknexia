@@ -379,6 +379,7 @@ name = "marknexia-webview"
 version = "0.1.0"
 dependencies = [
  "marknexia-core",
+ "marknexia-files",
  "marknexia-markdown",
  "marknexia-rendering",
  "marknexia-security",

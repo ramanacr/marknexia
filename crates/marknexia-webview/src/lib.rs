@@ -18,6 +18,9 @@ pub mod environment;
 #[allow(unsafe_code)] // Controller ownership and calls stay in the native adapter.
 pub mod host;
 #[cfg(windows)]
+#[allow(unsafe_code)] // Handle queries and the message-loop wake for image reads.
+pub mod local_images;
+#[cfg(windows)]
 pub mod panic_flag;
 pub mod policy;
 pub mod probe;

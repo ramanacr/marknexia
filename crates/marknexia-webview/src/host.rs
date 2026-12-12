@@ -641,6 +641,20 @@ impl WebViewHost {
             .map_err(|_| HostError::InvalidDocument)?;
         let core = self.core.as_ref().ok_or(HostError::Closed)?.clone();
         let controller = self.controller.as_ref().ok_or(HostError::Closed)?.clone();
+        // Image reads wake the shell's top-level window when they finish,
+        // so the message loop polls the session even when idle. The split
+        // pane reparents the controller under the same top-level window.
+        let wake_window = self
+            .parent_window()
+            .ok()
+            // SAFETY: a handle query on the owning STA; no pointers kept.
+            .map(|parent| unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                    parent,
+                    windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+                )
+            })
+            .map_or(0, |root| root.0 as isize);
         let security_abort: Rc<dyn Fn() -> windows::core::Result<()>> =
             Rc::new(move || unsafe { controller.Close() });
         let document = Rc::new(document);
@@ -654,6 +668,7 @@ impl WebViewHost {
             &self.document_slot,
             Rc::downgrade(&self.page_messages),
             &self.callback_panics,
+            wake_window,
         ) {
             // Retain failed removal tokens in the host if cleanup itself
             // fails. The session can retry `close` before releasing COM.
@@ -855,6 +870,13 @@ impl WebViewHost {
         let json: Vec<u16> = json.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe { core.PostWebMessageAsJson(windows::core::PCWSTR::from_raw(json.as_ptr())) }
             .map_err(HostError::from_com)
+    }
+
+    /// Answers document image requests whose reads finished (on the STA).
+    pub(crate) fn complete_local_reads(&self) {
+        if let Some(callbacks) = self.callbacks.as_ref() {
+            callbacks.complete_local_reads();
+        }
     }
 
     pub(crate) fn resource_boundary_failed(&self) -> bool {

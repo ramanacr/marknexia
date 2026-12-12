@@ -313,3 +313,83 @@ fn every_single_edit_of_the_runtime_uri_is_denied() {
         BrokerDecision::BundledRuntime(marknexia_webview::broker::BundledRuntime::Mermaid)
     );
 }
+
+#[test]
+fn local_images_route_image_requests_on_the_origin_to_disk_paths() {
+    let local = broker().with_local_images(true);
+    let image = |uri| local.resolve(&request("GET", uri, 7));
+    assert_eq!(
+        image("https://tab-7.marknexia.invalid/branding-docs/icons/marknexia-128.png"),
+        BrokerDecision::LocalImage {
+            relative_path: "branding-docs/icons/marknexia-128.png".to_owned()
+        }
+    );
+    // Decoded exactly once: `%2520` is a literal `%20` in the file name.
+    // The query and fragment are not part of the path.
+    assert_eq!(
+        image("https://tab-7.marknexia.invalid/a%20b/c%2520d.png?v=1#x"),
+        BrokerDecision::LocalImage {
+            relative_path: "a b/c%20d.png".to_owned()
+        }
+    );
+    // A repository folder named `assets` is a document folder too.
+    assert_eq!(
+        image("https://tab-7.marknexia.invalid/assets/logo.png"),
+        BrokerDecision::LocalImage {
+            relative_path: "assets/logo.png".to_owned()
+        }
+    );
+    for denied in [
+        "https://tab-7.marknexia.invalid/",
+        "https://tab-7.marknexia.invalid/a//b.png",
+        "https://tab-7.marknexia.invalid/%2e%2e/secret.png",
+        "https://tab-7.marknexia.invalid/a%2Fb.png",
+        "https://tab-7.marknexia.invalid/a%5Cb.png",
+        "https://tab-7.marknexia.invalid/a%00.png",
+        "https://tab-7.marknexia.invalid/a:b.png",
+        "https://tab-7.marknexia.invalid/CON.png",
+        "https://tab-7.marknexia.invalid/dir./a.png",
+        "https://tab-7.marknexia.invalid/%FF.png",
+        "https://tab-7.marknexia.invalid.evil.example/a.png",
+        "https://tab-8.marknexia.invalid/a.png",
+        "https://example.com/a.png",
+    ] {
+        assert_eq!(
+            image(denied),
+            BrokerDecision::Deny { status: 403 },
+            "{denied}"
+        );
+    }
+}
+
+#[test]
+fn local_images_are_for_image_requests_only() {
+    let local = broker().with_local_images(true);
+    for kind in [
+        ResourceKind::Document,
+        ResourceKind::Script,
+        ResourceKind::Stylesheet,
+        ResourceKind::Other,
+    ] {
+        let mut other = request("GET", "https://tab-7.marknexia.invalid/docs/a.svg", 7);
+        other.kind = kind;
+        assert_eq!(
+            local.resolve(&other),
+            BrokerDecision::Deny { status: 403 },
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        local.resolve(&request("POST", "https://tab-7.marknexia.invalid/a.png", 7)),
+        BrokerDecision::Deny { status: 405 }
+    );
+    assert_eq!(
+        local.resolve(&request("GET", "https://tab-7.marknexia.invalid/a.png", 8)),
+        BrokerDecision::Deny { status: 403 }
+    );
+    // Without an asset root the origin serves no disk images.
+    assert_eq!(
+        broker().resolve(&request("GET", "https://tab-7.marknexia.invalid/a.png", 7)),
+        BrokerDecision::Deny { status: 403 }
+    );
+}

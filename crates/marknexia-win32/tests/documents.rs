@@ -290,6 +290,7 @@ fn job(tab_id: u64, path: PathBuf) -> (RenderJob, Arc<AtomicBool>) {
             render_text_diagrams: true,
             reading: marknexia_core::reading::ReadingPreferences::default(),
             builtin: None,
+            asset_root_hint: None,
             cancelled: Arc::clone(&cancelled),
         },
         cancelled,
@@ -629,4 +630,67 @@ fn first_document_takes_over_the_open_start_page_tab() {
         reusable_start_page(Some(other.get() + 1), &app),
         Some(other)
     );
+}
+
+/// .NET `DocumentAssetContext.Create` with `ResolveRepositoryRootForDocument`
+/// (local images, `compat/decisions/local-images.md`).
+#[test]
+fn the_asset_root_is_the_holding_root_else_the_repository_else_the_parent() {
+    use marknexia_win32::documents::document_asset_context;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let base = std::path::absolute(std::env::temp_dir().join(format!(
+        "marknexia-asset-root-{}-{nanos}",
+        std::process::id()
+    )))
+    .unwrap();
+    let repo = base.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("docs").join("guide book")).unwrap();
+    let page = repo.join("docs").join("guide book").join("page.md");
+    std::fs::write(&page, "![logo](../../icons/logo.png)\n").unwrap();
+    std::fs::create_dir_all(base.join("loose").join("notes")).unwrap();
+    let loose = base.join("loose").join("notes").join("a.md");
+    std::fs::write(&loose, "x").unwrap();
+    let root_page = repo.join("README.md");
+    std::fs::write(&root_page, "x").unwrap();
+
+    // The detected repository.
+    assert_eq!(
+        document_asset_context(&page, None),
+        Some((repo.clone(), "docs/guide book".to_owned()))
+    );
+    assert_eq!(
+        document_asset_context(&root_page, None),
+        Some((repo.clone(), String::new()))
+    );
+    // An open library folder or repository that holds the document wins.
+    assert_eq!(
+        document_asset_context(&page, Some(&repo.join("docs"))),
+        Some((repo.join("docs"), "guide book".to_owned()))
+    );
+    // One that does not hold it is ignored.
+    assert_eq!(
+        document_asset_context(&page, Some(&base.join("loose"))),
+        Some((repo.clone(), "docs/guide book".to_owned()))
+    );
+    // A standalone document: its folder's parent.
+    assert_eq!(
+        document_asset_context(&loose, None),
+        Some((base.join("loose"), "notes".to_owned()))
+    );
+
+    // The built page names the folder in its base and reads images below
+    // the root.
+    let (job, _) = job(91, page.clone());
+    let document = build_document(&job, fixed_identity).unwrap();
+    assert!(
+        document.base_uri().ends_with("/docs/guide%20book/"),
+        "{}",
+        document.base_uri()
+    );
+    assert_eq!(document.local_image_root(), Some(repo.as_path()));
+    let _ = std::fs::remove_dir_all(&base);
 }

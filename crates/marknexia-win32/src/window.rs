@@ -922,6 +922,12 @@ fn queue_render(
     let allow_remote_assets = state_ref.chrome.allow_remote_assets();
     let render_text_diagrams = state_ref.chrome.render_text_diagrams();
     let reading = state_ref.chrome.reading();
+    // The document's asset root (.NET `ResolveRepositoryRootForDocument`);
+    // the worker falls back to detection.
+    let asset_root_hint = builtin
+        .is_none()
+        .then(|| state_ref.chrome.asset_root_hint(&path))
+        .flatten();
     let pool = state_ref.render_pool.get_or_insert_with(|| {
         let window = hwnd.0 as isize;
         let notify: documents::Notify = Arc::new(move || {
@@ -954,6 +960,7 @@ fn queue_render(
         render_text_diagrams,
         reading,
         builtin,
+        asset_root_hint,
         cancelled,
     });
     if let Err(error) = submitted {

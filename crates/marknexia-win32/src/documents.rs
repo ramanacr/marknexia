@@ -20,6 +20,7 @@ use marknexia_core::reading::ReadingPreferences;
 use marknexia_files::{
     bounded_read::{BoundedReadError, BoundedReader},
     path::GatedPath,
+    repository::detect_repository_root,
 };
 use marknexia_rendering::{PageIdentity, RenderContext, RenderError, Renderer};
 use marknexia_webview::policy::HostDocument;
@@ -537,6 +538,17 @@ pub fn build_document_full(
         }
     };
     let mut context = RenderContext::new(job.theme, identity);
+    // .NET `DocumentAssetContext`: the page's `<base href>` names the
+    // document's folder below its asset root, and relative images are read
+    // from disk below that root. A shell page has no folder and no images.
+    let asset_context = job
+        .builtin
+        .is_none()
+        .then(|| document_asset_context(&job.path, job.asset_root_hint.as_deref()))
+        .flatten();
+    if let Some((_, directory)) = &asset_context {
+        context.document_directory.clone_from(directory);
+    }
     // The .NET `AllowRemoteAssets` setting selects the sanitizer's
     // `RemoteImagePolicy` (`AllowHttps` or `Blank`).
     context.allow_remote_assets = job.allow_remote_assets;
@@ -573,12 +585,60 @@ pub fn build_document_full(
         &identity,
         job.allow_remote_assets,
     )
+    .map(|document| match asset_context {
+        Some((root, _)) => document.with_local_images(root),
+        None => document,
+    })
     .map(|document| BuiltDocument {
         document,
         outline,
         details,
     })
     .map_err(|error| OpenError::Display(format!("{error:?}")))
+}
+
+/// .NET `DocumentAssetContext.Create` with `ResolveRepositoryRootForDocument`:
+/// the asset root is the open library folder or repository (`hint`) when
+/// it holds the document, else the detected repository root, else the
+/// document folder's parent (so a sibling folder reached with one `../`
+/// loads). Returns the root and the document folder relative to it, `/`-
+/// separated (empty at the root). `None` when the folder is not inside the
+/// root or cannot be named in a URL path; the page then has no local
+/// images. Runs on the render worker (repository detection reads the disk).
+#[must_use]
+pub fn document_asset_context(path: &Path, hint: Option<&Path>) -> Option<(PathBuf, String)> {
+    let directory = path.parent().filter(|directory| directory.is_absolute())?;
+    let root = hint
+        .filter(|root| crate::chrome_model::reveal_allowed(path, Some(root)))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            path.to_str()
+                .and_then(|text| detect_repository_root(text).ok().flatten())
+        })
+        .unwrap_or_else(|| directory.parent().unwrap_or(directory).to_path_buf());
+    let directory_text = directory.to_str()?.replace('/', "\\");
+    let root_text = root.to_str()?.replace('/', "\\");
+    let directory_text = directory_text.trim_end_matches('\\');
+    let root_text = root_text.trim_end_matches('\\');
+    let relative = if directory_text.eq_ignore_ascii_case(root_text) {
+        String::new()
+    } else {
+        let head = directory_text.get(..root_text.len())?;
+        let rest = directory_text.get(root_text.len()..)?.strip_prefix('\\')?;
+        if !head.eq_ignore_ascii_case(root_text) {
+            return None;
+        }
+        rest.replace('\\', "/")
+    };
+    // `RenderContext::document_directory` refuses these segments.
+    if !relative.is_empty()
+        && relative.split('/').any(|segment| {
+            segment.is_empty() || segment == "." || segment == ".." || segment.contains(':')
+        })
+    {
+        return None;
+    }
+    Some((root, relative))
 }
 
 /// The start page (.NET `WelcomePanel`, shown while no document is open):
@@ -812,6 +872,7 @@ pub fn build_shell_page(
         render_text_diagrams: false,
         reading: ReadingPreferences::default(),
         builtin: Some(markdown.to_owned()),
+        asset_root_hint: None,
         cancelled: Arc::new(AtomicBool::new(false)),
     };
     build_document(&job, identity)
@@ -977,6 +1038,9 @@ pub struct RenderJob {
     /// Shell-generated Markdown (the start page) rendered instead of the
     /// file at `path`, through the same renderer, template and theme.
     pub builtin: Option<String>,
+    /// The open library folder or repository, used as the document's asset
+    /// root when it holds the document ([`document_asset_context`]).
+    pub asset_root_hint: Option<PathBuf>,
     pub cancelled: Arc<AtomicBool>,
 }
 

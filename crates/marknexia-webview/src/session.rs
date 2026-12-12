@@ -447,8 +447,8 @@ impl WebViewSession {
     }
 
     /// User-initiated navigations that a tab's page started without the
-    /// link adapter (and that were cancelled), as (tab, epoch, document
-    /// URI, requested URI).
+    /// link adapter (and that were cancelled), as (tab, epoch, the page's
+    /// base URI (`{origin}/` or `{origin}/docs/sub/`), requested URI).
     pub fn drain_navigation_requests(&self) -> Vec<(u64, u64, String, String)> {
         let mut requests = Vec::new();
         for (tab_id, host) in &self.hosts {
@@ -456,12 +456,7 @@ impl WebViewSession {
                 continue;
             };
             for uri in host.drain_navigation_requests() {
-                requests.push((
-                    *tab_id,
-                    document.document_epoch(),
-                    document.document_uri(),
-                    uri,
-                ));
+                requests.push((*tab_id, document.document_epoch(), document.base_uri(), uri));
             }
         }
         requests
@@ -556,6 +551,10 @@ impl WebViewSession {
     pub fn poll(&mut self) -> Result<(), SessionError> {
         if self.closed {
             return Err(SessionError::Closed);
+        }
+        // Document images read off the UI thread since the last poll.
+        for host in self.hosts.values() {
+            host.complete_local_reads();
         }
         self.abort_failed_resources()?;
         if self.security_failed {
@@ -1994,5 +1993,137 @@ mod native_tests {
         );
         session.close().unwrap();
         unsafe { DestroyWindow(parent) }.unwrap();
+    }
+
+    /// A rendered page in a subfolder loads its relative PNG and SVG from
+    /// disk (read off the UI thread, completed on the next poll), while a
+    /// missing image and one clamped above the asset root show the bridge
+    /// fallback. Two tabs load at once, as the shell's side-by-side pane.
+    #[test]
+    #[ignore = "requires an interactive x64/ARM64 Windows host with Evergreen"]
+    fn native_relative_local_images_load_from_the_asset_root() {
+        use marknexia_core::contracts::AppTheme;
+        use marknexia_rendering::{DocumentRenderer, PageIdentity, RenderContext, Renderer};
+
+        use crate::policy::HostDocument;
+
+        /// A valid 1x1 RGBA PNG.
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47,
+            0xba, 0x92, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"3\"><script>window.parent.__svgRan = 1;</script><rect width=\"2\" height=\"3\" fill=\"red\"/></svg>";
+
+        let scratch = std::env::temp_dir().join(format!(
+            "marknexia-webview-local-images-{}",
+            std::process::id()
+        ));
+        let root = scratch.join("repo");
+        std::fs::create_dir_all(root.join("img")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("img").join("pic.png"), PNG).unwrap();
+        std::fs::write(root.join("img").join("badge.svg"), SVG).unwrap();
+        std::fs::write(scratch.join("outside.png"), PNG).unwrap();
+        // The reparse walk checks every folder from the volume root: use
+        // the final path of the temp folder.
+        let root = std::fs::canonicalize(&root).unwrap();
+        let root = std::path::PathBuf::from(
+            root.to_string_lossy()
+                .strip_prefix(r"\\?\")
+                .map(str::to_owned)
+                .unwrap_or_else(|| root.to_string_lossy().into_owned()),
+        );
+
+        let apartment = Rc::new(StaApartment::enter().unwrap());
+        let parent = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("Marknexia local images test"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                100,
+                100,
+                900,
+                700,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let observer: Rc<dyn Fn(PageToHost)> = Rc::new(|_| {});
+        let folder = std::env::temp_dir()
+            .join("marknexia-webview-native-tests")
+            .join(format!("images-{}", std::process::id()));
+        let mut session = WebViewSession::new(apartment, parent, folder, Rc::downgrade(&observer));
+        let source = "# Images\n\n![png](../img/pic.png)\n\n![svg](../img/badge.svg)\n\n\
+                      ![missing](../img/none.png)\n\n![escape](../../outside.png)\n";
+        for tab_id in [41_u64, 42] {
+            let seed = u8::try_from(tab_id).unwrap();
+            let identity = PageIdentity::new([seed; 16], [seed ^ 0x5A; 16]).unwrap();
+            let mut context = RenderContext::new(AppTheme::Light, identity);
+            context.document_directory = "docs".to_owned();
+            let rendered = Renderer::new().render(source, &context).unwrap();
+            let document =
+                HostDocument::from_rendered(tab_id, 1, "page.md", rendered, &identity, false)
+                    .unwrap()
+                    .with_local_images(root.clone());
+            session.add_document(document).unwrap();
+        }
+        session.select_tab(41).unwrap();
+        session.start().unwrap();
+
+        const PROBE: &str = r#"JSON.stringify((() => {
+  const result = { svgRan: window.__svgRan || null };
+  for (const alt of ['png', 'svg', 'missing', 'escape']) {
+    const image = document.querySelector('img[alt="' + alt + '"]');
+    result[alt] = image ? (image.complete ? image.naturalWidth : 'loading') : 'fallback';
+  }
+  return result;
+})())"#;
+        for tab_id in [41_u64, 42] {
+            session.select_tab(tab_id).unwrap();
+            pump_until(&mut session, Duration::from_secs(30), |session| {
+                session
+                    .host(tab_id)
+                    .is_some_and(crate::host::WebViewHost::document_loaded)
+            });
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let outcome = loop {
+                let result = Rc::new(RefCell::new(None));
+                session
+                    .host(tab_id)
+                    .unwrap()
+                    .evaluate_for_test(PROBE, Rc::clone(&result))
+                    .unwrap();
+                pump_until(&mut session, Duration::from_secs(10), |_| {
+                    result.borrow().is_some()
+                });
+                let json = result.borrow_mut().take().unwrap();
+                assert_ne!(json, "error", "ExecuteScript failed in tab {tab_id}");
+                let text: String = serde_json::from_str(&json).unwrap();
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let settled = ["png", "svg", "missing", "escape"]
+                    .iter()
+                    .all(|alt| value[alt] != "loading");
+                if settled || Instant::now() > deadline {
+                    break value;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            eprintln!("tab {tab_id}: {outcome}");
+            assert_eq!(outcome["png"], 1, "the relative PNG loaded");
+            assert_eq!(outcome["svg"], 2, "the relative SVG loaded");
+            assert_eq!(outcome["missing"], "fallback");
+            assert_eq!(outcome["escape"], "fallback", "nothing above the root");
+            assert_eq!(outcome["svgRan"], serde_json::Value::Null);
+        }
+        session.close().unwrap();
+        unsafe { DestroyWindow(parent) }.unwrap();
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

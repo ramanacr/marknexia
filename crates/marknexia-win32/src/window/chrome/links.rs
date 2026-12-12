@@ -269,17 +269,17 @@ pub(in crate::window) fn page_messages(hwnd: HWND, messages: Vec<PageToHost>) {
 }
 
 /// `chrome::after_poll`: navigations that bypassed the link adapter, as
-/// (tab, epoch, document URI, requested URI). Each is followed like a
-/// click on a link (LNK-7).
+/// (tab, epoch, the page's base URI, requested URI). Each is followed like
+/// a click on a link (LNK-7).
 pub(in crate::window) fn navigation_requests(
     hwnd: HWND,
     requests: Vec<(u64, u64, String, String)>,
 ) {
-    for (tab, epoch, document_uri, uri) in requests {
-        let Some(origin) = document_origin(&document_uri) else {
+    for (tab, epoch, base_uri, uri) in requests {
+        if document_origin(&base_uri).is_none() {
             continue;
-        };
-        open_link(hwnd, tab, epoch, fallback_link_href(origin, &uri));
+        }
+        open_link(hwnd, tab, epoch, fallback_link_href(&base_uri, &uri));
     }
 }
 
