@@ -1017,12 +1017,12 @@ fn paint_pane(hwnd: HWND) {
     if let (Some((colors, theme, focused, dpi)), Ok(())) =
         (colors, unsafe { GetClientRect(hwnd, &mut client) })
     {
-        fill(dc, &client, native_color(colors.background));
+        fill(dc, &client, native_color(colors.deck));
         let band = i32::try_from(PANE_BAND.to_pixels(dpi)).unwrap_or(3);
         let color = match (focused, theme) {
-            (true, _) => colors.accent,
-            (false, EffectiveTheme::HighContrast) => colors.background,
-            (false, _) => colors.subtle_border,
+            (true, _) => colors.primary,
+            (false, EffectiveTheme::HighContrast) => colors.deck,
+            (false, _) => colors.hairline,
         };
         fill(
             dc,
@@ -1218,16 +1218,16 @@ fn paint_divider(hwnd: HWND) {
         // SAFETY: reads this thread's focus window.
         let focused = unsafe { GetFocus() } == hwnd;
         if focused {
-            fill(dc, &client, native_color(colors.accent));
+            fill(dc, &client, native_color(colors.primary));
         } else {
-            fill(dc, &client, native_color(colors.surface));
+            fill(dc, &client, native_color(colors.deck));
             let middle = (client.left + client.right) / 2;
             let line = RECT {
                 left: middle,
                 right: middle + 1,
                 ..client
             };
-            fill(dc, &line, native_color(colors.border));
+            fill(dc, &line, native_color(colors.hairline));
         }
     }
     // SAFETY: ends the paint started above.

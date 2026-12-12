@@ -114,47 +114,80 @@ pub enum ColorSpec {
     System(SystemColorRole),
 }
 
+/// The colour roles of the "Thread" design (`compat/decisions/ui-revamp.md`,
+/// UI-1). The chrome is two layers: the `deck` (command bar, sidebar,
+/// status bar, title band) and the `sheet` (the document column, find bar,
+/// dialog content). `primary` is the only action colour; `thread` (the
+/// symbol's cyan line) marks "where you are" and nothing else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Palette {
-    pub background: ColorSpec,
-    pub surface: ColorSpec,
-    pub elevated: ColorSpec,
-    pub hover: ColorSpec,
-    pub border: ColorSpec,
-    pub subtle_border: ColorSpec,
+    /// Base layer: title band, command bar, sidebar, status bar.
+    pub deck: ColorSpec,
+    /// Hover fill on the deck (buttons, rows, tabs).
+    pub deck_hover: ColorSpec,
+    /// Pressed fill on the deck.
+    pub deck_pressed: ColorSpec,
+    /// Document column, find bar, dialog content, popups.
+    pub sheet: ColorSpec,
+    /// Code blocks, table headers, dialog footer band, input fields.
+    pub sheet_subtle: ColorSpec,
+    /// Selected tab, selected segment, tooltip.
+    pub raised: ColorSpec,
+    /// Dividers and edges (decorative, no contrast floor).
+    pub hairline: ColorSpec,
+    /// Input and control borders (at least 3:1 against their background).
+    pub stroke_strong: ColorSpec,
+    /// Primary text (at least 4.5:1).
     pub text: ColorSpec,
+    /// Captions, inactive tabs, metadata (at least 4.5:1).
     pub text_secondary: ColorSpec,
-    pub text_disabled: ColorSpec,
-    pub accent: ColorSpec,
-    pub accent_hover: ColorSpec,
-    pub accent_pressed: ColorSpec,
-    pub on_accent: ColorSpec,
+    /// Disabled text and placeholders (no contrast floor).
+    pub text_tertiary: ColorSpec,
+    /// Links, focus ring, selected-state marks (text and marks).
+    pub primary: ColorSpec,
+    /// Primary button fill (differs from `primary` only in dark themes).
+    pub primary_fill: ColorSpec,
+    pub primary_hover: ColorSpec,
+    pub primary_pressed: ColorSpec,
+    /// Text on `primary_fill`.
+    pub on_primary: ColorSpec,
+    /// Selected list row fill.
+    pub selection: ColorSpec,
+    /// The thread line and its nodes (at least 3:1 against deck and sheet).
+    pub thread: ColorSpec,
     pub success: ColorSpec,
-    pub info: ColorSpec,
     pub warning: ColorSpec,
-    pub error: ColorSpec,
+    pub danger: ColorSpec,
+    pub info: ColorSpec,
+    pub important: ColorSpec,
 }
 
 impl Palette {
-    pub fn all(self) -> [ColorSpec; 17] {
+    pub fn all(self) -> [ColorSpec; 23] {
         [
-            self.background,
-            self.surface,
-            self.elevated,
-            self.hover,
-            self.border,
-            self.subtle_border,
+            self.deck,
+            self.deck_hover,
+            self.deck_pressed,
+            self.sheet,
+            self.sheet_subtle,
+            self.raised,
+            self.hairline,
+            self.stroke_strong,
             self.text,
             self.text_secondary,
-            self.text_disabled,
-            self.accent,
-            self.accent_hover,
-            self.accent_pressed,
-            self.on_accent,
+            self.text_tertiary,
+            self.primary,
+            self.primary_fill,
+            self.primary_hover,
+            self.primary_pressed,
+            self.on_primary,
+            self.selection,
+            self.thread,
             self.success,
-            self.info,
             self.warning,
-            self.error,
+            self.danger,
+            self.info,
+            self.important,
         ]
     }
 }
@@ -182,104 +215,333 @@ pub fn palette(theme: EffectiveTheme) -> Palette {
     use SystemColorRole as S;
 
     match theme {
+        // "Ink": blue-ink navy from the brand Dark colour (UI-1, owner
+        // decision D-1 replaces the former lime-on-near-black palette).
         EffectiveTheme::Dark => Palette {
-            background: Rgb(0x171A1C),
-            surface: Rgb(0x24292C),
-            elevated: Rgb(0x303639),
-            hover: Rgb(0x383F42),
-            border: Rgb(0x485054),
-            subtle_border: Rgb(0x353B3E),
-            text: Rgb(0xF1F4EF),
-            text_secondary: Rgb(0xAAB2B0),
-            text_disabled: Rgb(0x707876),
-            accent: Rgb(0xB7FF3C),
-            accent_hover: Rgb(0xC9FF70),
-            accent_pressed: Rgb(0x8FD622),
-            on_accent: Rgb(0x172000),
-            success: Rgb(0x68E875),
-            info: Rgb(0x62C3FF),
-            warning: Rgb(0xFFC857),
-            error: Rgb(0xFF6577),
+            deck: Rgb(0x0C1320),
+            deck_hover: Rgb(0x18212F),
+            deck_pressed: Rgb(0x1E2838),
+            sheet: Rgb(0x111A29),
+            sheet_subtle: Rgb(0x172234),
+            raised: Rgb(0x1C2739),
+            hairline: Rgb(0x233047),
+            stroke_strong: Rgb(0x62728D),
+            text: Rgb(0xE6ECF4),
+            text_secondary: Rgb(0x9DAABD),
+            text_tertiary: Rgb(0x66748A),
+            primary: Rgb(0x7AAEFF),
+            primary_fill: Rgb(0x2563EB),
+            primary_hover: Rgb(0x8DB8FF),
+            primary_pressed: Rgb(0x5C95F5),
+            on_primary: Rgb(0xFFFFFF),
+            selection: Rgb(0x1D3357),
+            thread: Rgb(0x22D3EE),
+            success: Rgb(0x5BD98A),
+            warning: Rgb(0xF2C14E),
+            danger: Rgb(0xFF7A85),
+            info: Rgb(0x7AAEFF),
+            important: Rgb(0xB79CFF),
         },
+        // "Daylight": blue-grey inks, brand blue as the only action colour.
         EffectiveTheme::Light => Palette {
-            background: Rgb(0xF8FAFC),
-            surface: Rgb(0xFFFFFF),
-            elevated: Rgb(0xF1F5F9),
-            hover: Rgb(0xE2E8F0),
-            border: Rgb(0xCBD5E1),
-            subtle_border: Rgb(0xCBD5E1),
+            deck: Rgb(0xEDF1F6),
+            deck_hover: Rgb(0xE1E7EF),
+            deck_pressed: Rgb(0xD6DEE8),
+            sheet: Rgb(0xFFFFFF),
+            sheet_subtle: Rgb(0xF5F7FA),
+            raised: Rgb(0xFFFFFF),
+            hairline: Rgb(0xD5DCE5),
+            stroke_strong: Rgb(0x7A8799),
             text: Rgb(0x0F172A),
-            text_secondary: Rgb(0x64748B),
-            text_disabled: Rgb(0x94A3B8),
-            accent: Rgb(0x06B6D4),
-            accent_hover: Rgb(0x0891B2),
-            accent_pressed: Rgb(0x0E7490),
-            on_accent: Rgb(0x0F172A),
-            success: Rgb(0x1A7F37),
+            text_secondary: Rgb(0x4B5768),
+            text_tertiary: Rgb(0x8A95A5),
+            primary: Rgb(0x2563EB),
+            primary_fill: Rgb(0x2563EB),
+            primary_hover: Rgb(0x1D4ED8),
+            primary_pressed: Rgb(0x1E40AF),
+            on_primary: Rgb(0xFFFFFF),
+            selection: Rgb(0xDCE7FB),
+            thread: Rgb(0x0891B2),
+            success: Rgb(0x187A35),
+            warning: Rgb(0x8F6000),
+            danger: Rgb(0xC42B1C),
             info: Rgb(0x2563EB),
-            warning: Rgb(0x9A6700),
-            error: Rgb(0xCF222E),
+            important: Rgb(0x7C3AED),
         },
-        // Warm paper: brown ink on cream. Every text color keeps at least
-        // 4.5:1 against `background` and `surface`.
+        // Warm paper: brown ink on cream (RP-1). Every text colour keeps at
+        // least 4.5:1 against every fill.
         EffectiveTheme::Sepia => Palette {
-            background: Rgb(0xF4ECDD),
-            surface: Rgb(0xFBF6EC),
-            elevated: Rgb(0xEFE5D2),
-            hover: Rgb(0xE6D9C0),
-            border: Rgb(0xCDBB9A),
-            subtle_border: Rgb(0xDCCDB0),
+            deck: Rgb(0xEFE6D4),
+            deck_hover: Rgb(0xE6D9C0),
+            deck_pressed: Rgb(0xDED0B4),
+            sheet: Rgb(0xFBF6EC),
+            sheet_subtle: Rgb(0xF4ECDD),
+            raised: Rgb(0xFFFCF5),
+            hairline: Rgb(0xDCCDB0),
+            stroke_strong: Rgb(0x8C7B60),
             text: Rgb(0x3B2F22),
             text_secondary: Rgb(0x6B5C48),
-            text_disabled: Rgb(0x9C8C74),
-            accent: Rgb(0x9A5B1E),
-            accent_hover: Rgb(0x84491A),
-            accent_pressed: Rgb(0x6B3A12),
-            on_accent: Rgb(0xFFFFFF),
+            text_tertiary: Rgb(0x9C8C74),
+            primary: Rgb(0x925418),
+            primary_fill: Rgb(0x925418),
+            primary_hover: Rgb(0x84491A),
+            primary_pressed: Rgb(0x6B3A12),
+            on_primary: Rgb(0xFFFFFF),
+            selection: Rgb(0xEADBC0),
+            thread: Rgb(0x2F7A80),
             success: Rgb(0x3D6B21),
-            info: Rgb(0x8A4B14),
             warning: Rgb(0x855600),
-            error: Rgb(0xA8261E),
+            danger: Rgb(0xA8261E),
+            info: Rgb(0x8A4B14),
+            important: Rgb(0x7A3E8F),
         },
         // Low-contrast dark: soft grey-blue text on slate, for long reading
-        // in a dim room. Text still keeps at least 4.5:1.
+        // in a dim room (RP-1). Text still keeps at least 4.5:1.
         EffectiveTheme::Dusk => Palette {
-            background: Rgb(0x1F232B),
-            surface: Rgb(0x262A33),
-            elevated: Rgb(0x2E333D),
-            hover: Rgb(0x383E4A),
-            border: Rgb(0x4A515E),
-            subtle_border: Rgb(0x363B46),
+            deck: Rgb(0x1A1E26),
+            deck_hover: Rgb(0x262B34),
+            deck_pressed: Rgb(0x30353F),
+            sheet: Rgb(0x222730),
+            sheet_subtle: Rgb(0x2A2F38),
+            raised: Rgb(0x2E333D),
+            hairline: Rgb(0x363B46),
+            stroke_strong: Rgb(0x7A8394),
             text: Rgb(0xC9CDD4),
             text_secondary: Rgb(0x979CA6),
-            text_disabled: Rgb(0x6C717B),
-            accent: Rgb(0x8FB8DE),
-            accent_hover: Rgb(0xA6C8E8),
-            accent_pressed: Rgb(0x6F9CC6),
-            on_accent: Rgb(0x1C2027),
+            text_tertiary: Rgb(0x6C717B),
+            primary: Rgb(0x8FB8DE),
+            primary_fill: Rgb(0x8FB8DE),
+            primary_hover: Rgb(0xA6C8E8),
+            primary_pressed: Rgb(0x6F9CC6),
+            on_primary: Rgb(0x1C2027),
+            selection: Rgb(0x283447),
+            thread: Rgb(0x7FC8D6),
             success: Rgb(0x8FC79A),
-            info: Rgb(0x8FB8DE),
             warning: Rgb(0xD9B46A),
-            error: Rgb(0xE08A8A),
+            danger: Rgb(0xE08A8A),
+            info: Rgb(0x8FB8DE),
+            important: Rgb(0xB9A3E3),
         },
+        // System colours only (gate `uia-native-high-contrast`): no brand
+        // colour and no thread colour; the thread is a Highlight line.
         EffectiveTheme::HighContrast => Palette {
-            background: System(S::Window),
-            surface: System(S::ButtonFace),
-            elevated: System(S::ButtonFace),
-            hover: System(S::Highlight),
-            border: System(S::ButtonText),
-            subtle_border: System(S::ButtonText),
+            deck: System(S::Window),
+            deck_hover: System(S::Highlight),
+            deck_pressed: System(S::Highlight),
+            sheet: System(S::Window),
+            sheet_subtle: System(S::Window),
+            raised: System(S::ButtonFace),
+            hairline: System(S::WindowText),
+            stroke_strong: System(S::WindowText),
             text: System(S::WindowText),
             text_secondary: System(S::WindowText),
-            text_disabled: System(S::GrayText),
-            accent: System(S::Highlight),
-            accent_hover: System(S::Highlight),
-            accent_pressed: System(S::Highlight),
-            on_accent: System(S::HighlightText),
+            text_tertiary: System(S::GrayText),
+            primary: System(S::Highlight),
+            primary_fill: System(S::Highlight),
+            primary_hover: System(S::Highlight),
+            primary_pressed: System(S::Highlight),
+            on_primary: System(S::HighlightText),
+            selection: System(S::Highlight),
+            thread: System(S::Highlight),
             success: System(S::WindowText),
-            info: System(S::WindowText),
             warning: System(S::WindowText),
-            error: System(S::WindowText),
+            danger: System(S::WindowText),
+            info: System(S::WindowText),
+            important: System(S::WindowText),
         },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Design tokens beyond colour (UI-1). Sizes are DIPs (device-independent
+// pixels); code converts them with the window DPI and the interface zoom.
+// Phase P0 only defines them: the layout keeps its current metrics until the
+// later phases of the revamp adopt these values.
+// ---------------------------------------------------------------------------
+
+/// The face family of a type token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypeFace {
+    /// Segoe UI Variable Small (optical size for 12 DIPs and below).
+    Small,
+    /// Segoe UI Variable Text.
+    Text,
+    /// Segoe UI Variable Display.
+    Display,
+    /// Segoe Fluent Icons, else Segoe MDL2 Assets.
+    Icons,
+}
+
+impl TypeFace {
+    /// The preferred face name, then the fallback when it is not installed.
+    #[must_use]
+    pub fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Small => ("Segoe UI Variable Small", "Segoe UI"),
+            Self::Text => ("Segoe UI Variable Text", "Segoe UI"),
+            Self::Display => ("Segoe UI Variable Display", "Segoe UI"),
+            Self::Icons => ("Segoe Fluent Icons", "Segoe MDL2 Assets"),
+        }
+    }
+}
+
+/// One step of the type scale.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TypeToken {
+    pub face: TypeFace,
+    /// Font size in DIPs.
+    pub size: u32,
+    /// Line height in DIPs.
+    pub line: u32,
+    /// Font weight (400 regular, 600 semibold).
+    pub weight: u32,
+}
+
+/// The type scale. Sentence case everywhere; no all-caps labels.
+pub mod type_scale {
+    use super::{TypeFace, TypeToken};
+
+    /// Status bar, secondary row text, shortcut hints.
+    pub const CAPTION: TypeToken = TypeToken {
+        face: TypeFace::Small,
+        size: 12,
+        line: 16,
+        weight: 400,
+    };
+    /// Buttons, tabs, lists, inputs.
+    pub const BODY: TypeToken = TypeToken {
+        face: TypeFace::Text,
+        size: 14,
+        line: 20,
+        weight: 400,
+    };
+    /// Selected tab, current outline row, dialog labels.
+    pub const BODY_STRONG: TypeToken = TypeToken {
+        weight: 600,
+        ..BODY
+    };
+    /// Sidebar headings and dialog group headings.
+    pub const SECTION: TypeToken = TypeToken {
+        face: TypeFace::Text,
+        size: 12,
+        line: 16,
+        weight: 600,
+    };
+    /// "Marknexia" in the title band.
+    pub const WORDMARK: TypeToken = TypeToken {
+        face: TypeFace::Display,
+        size: 14,
+        line: 20,
+        weight: 600,
+    };
+    /// Dialog headline.
+    pub const DIALOG_TITLE: TypeToken = TypeToken {
+        face: TypeFace::Display,
+        size: 20,
+        line: 28,
+        weight: 600,
+    };
+    /// Command and row glyphs.
+    pub const ICON: TypeToken = TypeToken {
+        face: TypeFace::Icons,
+        size: 16,
+        line: 16,
+        weight: 400,
+    };
+    /// Chevrons and the close-tab glyph.
+    pub const ICON_SMALL: TypeToken = TypeToken {
+        face: TypeFace::Icons,
+        size: 12,
+        line: 12,
+        weight: 400,
+    };
+}
+
+/// The spacing scale (DIPs, 4-DIP grid with a 2-DIP half step).
+pub mod spacing {
+    pub const XXS: u32 = 2;
+    pub const XS: u32 = 4;
+    pub const S: u32 = 8;
+    pub const M: u32 = 12;
+    pub const L: u32 = 16;
+    pub const XL: u32 = 20;
+    pub const XXL: u32 = 24;
+    pub const XXXL: u32 = 32;
+    pub const HUGE: u32 = 40;
+    pub const MAX: u32 = 48;
+    /// Every step, smallest first.
+    pub const SCALE: [u32; 10] = [XXS, XS, S, M, L, XL, XXL, XXXL, HUGE, MAX];
+}
+
+/// Corner radii (DIPs).
+pub mod radius {
+    /// Inputs, check boxes, crumbs.
+    pub const CONTROL: u32 = 4;
+    /// Buttons, tabs, list-row pills, segments.
+    pub const BUTTON: u32 = 6;
+    /// Sheet corner, dialogs, cards, code blocks, callouts.
+    pub const SURFACE: u32 = 8;
+
+    /// A pill: half the height (progress track, thread nodes).
+    #[must_use]
+    pub const fn pill(height: u32) -> u32 {
+        height / 2
+    }
+}
+
+/// Target component metrics (DIPs). Owner decision D-3: list rows and
+/// dialog buttons are 36; chrome (toolbar) buttons keep the 44-DIP hit area.
+pub mod metrics {
+    /// Minimum hit area of a chrome button.
+    pub const CHROME_TARGET: u32 = 44;
+    pub const TITLE_BAND: u32 = 44;
+    pub const COMMAND_BAR: u32 = 44;
+    /// Command button face (the hit area stays `CHROME_TARGET`).
+    pub const BUTTON_FACE: u32 = 32;
+    pub const TAB_PILL_HEIGHT: u32 = 32;
+    pub const SIDEBAR_WIDTH: u32 = 280;
+    /// Sidebar list and tree rows, and dialog list rows (D-3).
+    pub const LIST_ROW: u32 = 36;
+    /// Two-line list rows (recent files, search results).
+    pub const LIST_ROW_TWO_LINE: u32 = 52;
+    pub const DOCUMENT_HEADER: u32 = 36;
+    pub const FIND_BAR: u32 = 44;
+    pub const STATUS_BAR: u32 = 28;
+    /// Splitter hit width (the visible line is one hairline).
+    pub const SPLITTER_HIT: u32 = 6;
+    /// Dialog push button face, hit height (D-3) and minimum width.
+    pub const DIALOG_BUTTON_FACE: u32 = 32;
+    pub const DIALOG_BUTTON_HIT: u32 = 36;
+    pub const DIALOG_BUTTON_MIN_WIDTH: u32 = 96;
+    /// The thread line width and its end-node diameter.
+    pub const THREAD_WIDTH: u32 = 2;
+    pub const THREAD_NODE: u32 = 5;
+    /// The keyboard focus ring width.
+    pub const FOCUS_RING: u32 = 2;
+}
+
+/// Motion durations. Motion runs only when Windows client-area animation is
+/// on and Reading preferences "Reduce motion" is off; otherwise state changes
+/// are instant. No idle or looping animation.
+pub mod motion {
+    use std::time::Duration;
+
+    /// Hover fill in, pressed.
+    pub const FAST: Duration = Duration::from_millis(83);
+    /// Thread slide between tabs, segment slide, selection move.
+    pub const NORMAL: Duration = Duration::from_millis(167);
+    /// Sidebar show and hide, find bar reveal.
+    pub const SLOW: Duration = Duration::from_millis(250);
+    /// The animation clock period while a transition runs.
+    pub const TICK: Duration = Duration::from_millis(15);
+    /// Enter curve (cubic Bézier control points): decelerate.
+    pub const DECELERATE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+    /// Exit curve: accelerate.
+    pub const ACCELERATE: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+
+    /// An exit (hover out, close) runs at 0.6 times its enter duration.
+    #[must_use]
+    pub fn exit(enter: Duration) -> Duration {
+        enter * 3 / 5
     }
 }

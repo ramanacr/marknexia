@@ -461,9 +461,10 @@ fn colorref(spec: ColorSpec) -> u32 {
     }
 }
 
-/// (inactive tab fill, active tab fill) as the shell paints them.
+/// (inactive tab fill, active tab fill) as the shell paints them: an
+/// inactive tab shows the strip's deck, the active tab is `raised` (UI-1).
 fn tab_fills(colors: Palette) -> (u32, u32) {
-    (colorref(colors.surface), colorref(colors.elevated))
+    (colorref(colors.deck), colorref(colors.raised))
 }
 
 /// Samples the inactive and active tab fills from a DWM capture of the

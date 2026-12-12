@@ -1268,7 +1268,7 @@ fn paint_splitter(hwnd: HWND, parent: Option<HWND>) {
         // SAFETY: reads this thread's focus window.
         let focused = unsafe { GetFocus() } == hwnd;
         if focused {
-            fill(dc, &client, native_color(colors.accent));
+            fill(dc, &client, native_color(colors.primary));
         } else {
             // The pane color, then the one-pixel divider between the pane
             // and the document (.NET pane `BorderThickness="0,0,1,0"`).

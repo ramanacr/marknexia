@@ -258,11 +258,11 @@ pub(super) fn draw_crumb(
         )
     } else {
         (
-            colors.surface,
+            colors.sheet,
             if pressed {
-                Some(colors.elevated)
+                Some(colors.deck_hover)
             } else if hot {
-                Some(colors.hover)
+                Some(colors.sheet_subtle)
             } else {
                 None
             },

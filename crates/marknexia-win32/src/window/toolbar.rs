@@ -902,26 +902,30 @@ pub(super) fn draw_button(
         }
     } else if disabled {
         (
-            label.map(|_| colors.surface),
-            label.map(|_| colors.subtle_border),
-            colors.text_disabled,
+            label.map(|_| colors.sheet),
+            label.map(|_| colors.hairline),
+            colors.text_tertiary,
         )
     } else if pressed {
         (
-            Some(colors.elevated),
-            label.map(|_| colors.subtle_border),
+            Some(colors.deck_pressed),
+            label.map(|_| colors.hairline),
             colors.text_secondary,
         )
     } else if hot {
         (
-            Some(colors.hover),
-            label.map(|_| colors.subtle_border),
+            Some(if label.is_some() {
+                colors.sheet_subtle
+            } else {
+                colors.deck_hover
+            }),
+            label.map(|_| colors.hairline),
             colors.text,
         )
     } else {
         (
-            label.map(|_| colors.elevated),
-            label.map(|_| colors.subtle_border),
+            label.map(|_| colors.sheet),
+            label.map(|_| colors.hairline),
             colors.text,
         )
     };
@@ -1004,7 +1008,7 @@ pub(super) fn bar_line(item: &DRAWITEMSTRUCT, theme: EffectiveTheme, colors: Pal
     let line = if theme == EffectiveTheme::HighContrast {
         ColorSpec::System(SystemColorRole::WindowText)
     } else {
-        colors.border
+        colors.hairline
     };
     let rect = item.rcItem;
     fill(
@@ -1040,8 +1044,9 @@ pub(super) fn draw_theme_item(
         match (high_contrast, selected) {
             (true, true) => (System(S::Highlight), System(S::HighlightText)),
             (true, false) => (System(S::Window), System(S::WindowText)),
-            (false, true) => (colors.hover, colors.text),
-            (false, false) => (colors.surface, colors.text),
+            (false, true) => (colors.deck_hover, colors.text),
+            (false, false) if field => (colors.deck, colors.text),
+            (false, false) => (colors.sheet, colors.text),
         }
     };
     let dc = item.hDC;

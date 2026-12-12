@@ -342,27 +342,23 @@ pub(super) fn sidebar_colors(theme: EffectiveTheme, colors: Palette) -> SidebarC
             border: System(S::WindowText),
         },
         _ => SidebarColors {
-            background: colors.elevated,
+            background: colors.deck,
             text: colors.text,
             muted: colors.text_secondary,
-            hover: colors.hover,
-            selected: colors.hover,
+            hover: colors.deck_hover,
+            selected: colors.selection,
             selected_text: colors.text,
-            accent: colors.accent,
-            border: colors.border,
+            accent: colors.primary,
+            border: colors.hairline,
         },
     }
 }
 
-/// The selected-tab and selector accent: the .NET primary blue in the
-/// light theme (`MarknexiaPrimaryBrush` #2563EB, the cyan accent is too
-/// light for a 2-DIP line), the Radium accent in the dark theme, and
-/// Highlight in high contrast.
-pub(super) fn indicator(theme: EffectiveTheme, colors: Palette) -> ColorSpec {
-    match theme {
-        EffectiveTheme::Light => colors.info,
-        _ => colors.accent,
-    }
+/// The selected-tab and selector mark: the thread colour of the "Thread"
+/// design (UI-1; at least 3:1 against the deck and the sheet in every
+/// brand theme), Highlight in high contrast.
+pub(super) fn indicator(_theme: EffectiveTheme, colors: Palette) -> ColorSpec {
+    colors.thread
 }
 
 // ---------------------------------------------------------------------------

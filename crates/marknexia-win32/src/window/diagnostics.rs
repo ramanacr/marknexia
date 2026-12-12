@@ -150,7 +150,7 @@ fn severity_glyph(severity: DiagnosticSeverity) -> char {
 /// otherwise the system button face, which is also the high-contrast pair).
 pub(super) fn background(theme: EffectiveTheme, colors: Palette) -> ColorSpec {
     if theme.paints_controls() {
-        colors.surface
+        colors.sheet
     } else {
         ColorSpec::System(SystemColorRole::ButtonFace)
     }
@@ -177,7 +177,7 @@ pub(super) fn draw_icon(
     let accent = match message.severity {
         DiagnosticSeverity::Info => colors.info,
         DiagnosticSeverity::Warning => colors.warning,
-        DiagnosticSeverity::Error => colors.error,
+        DiagnosticSeverity::Error => colors.danger,
     };
     // High contrast: ButtonText on ButtonFace.
     let accent = super::chrome::readable_on(background, accent);

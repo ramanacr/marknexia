@@ -41,75 +41,100 @@ fn windows_high_contrast_overrides_all_brand_preferences() {
 }
 
 #[test]
-fn dark_palette_uses_the_approved_metallic_radium_tokens() {
+/// Owner decision D-1 (UI-1): the "Ink" palette replaces the former
+/// lime-on-near-black dark palette.
+fn dark_palette_uses_the_thread_ink_tokens() {
     let colors = palette(EffectiveTheme::Dark);
-    assert_eq!(colors.background, ColorSpec::Rgb(0x171A1C));
-    assert_eq!(colors.surface, ColorSpec::Rgb(0x24292C));
-    assert_eq!(colors.elevated, ColorSpec::Rgb(0x303639));
-    assert_eq!(colors.hover, ColorSpec::Rgb(0x383F42));
-    assert_eq!(colors.border, ColorSpec::Rgb(0x485054));
-    assert_eq!(colors.subtle_border, ColorSpec::Rgb(0x353B3E));
-    assert_eq!(colors.text, ColorSpec::Rgb(0xF1F4EF));
-    assert_eq!(colors.text_secondary, ColorSpec::Rgb(0xAAB2B0));
-    assert_eq!(colors.text_disabled, ColorSpec::Rgb(0x707876));
-    assert_eq!(colors.accent, ColorSpec::Rgb(0xB7FF3C));
-    assert_eq!(colors.accent_hover, ColorSpec::Rgb(0xC9FF70));
-    assert_eq!(colors.accent_pressed, ColorSpec::Rgb(0x8FD622));
-    assert_eq!(colors.on_accent, ColorSpec::Rgb(0x172000));
-    assert_eq!(colors.success, ColorSpec::Rgb(0x68E875));
-    assert_eq!(colors.info, ColorSpec::Rgb(0x62C3FF));
-    assert_eq!(colors.warning, ColorSpec::Rgb(0xFFC857));
-    assert_eq!(colors.error, ColorSpec::Rgb(0xFF6577));
+    assert_eq!(colors.deck, ColorSpec::Rgb(0x0C1320));
+    assert_eq!(colors.deck_hover, ColorSpec::Rgb(0x18212F));
+    assert_eq!(colors.deck_pressed, ColorSpec::Rgb(0x1E2838));
+    assert_eq!(colors.sheet, ColorSpec::Rgb(0x111A29));
+    assert_eq!(colors.sheet_subtle, ColorSpec::Rgb(0x172234));
+    assert_eq!(colors.raised, ColorSpec::Rgb(0x1C2739));
+    assert_eq!(colors.hairline, ColorSpec::Rgb(0x233047));
+    assert_eq!(colors.stroke_strong, ColorSpec::Rgb(0x62728D));
+    assert_eq!(colors.text, ColorSpec::Rgb(0xE6ECF4));
+    assert_eq!(colors.text_secondary, ColorSpec::Rgb(0x9DAABD));
+    assert_eq!(colors.text_tertiary, ColorSpec::Rgb(0x66748A));
+    assert_eq!(colors.primary, ColorSpec::Rgb(0x7AAEFF));
+    assert_eq!(colors.primary_fill, ColorSpec::Rgb(0x2563EB));
+    assert_eq!(colors.primary_hover, ColorSpec::Rgb(0x8DB8FF));
+    assert_eq!(colors.primary_pressed, ColorSpec::Rgb(0x5C95F5));
+    assert_eq!(colors.on_primary, ColorSpec::Rgb(0xFFFFFF));
+    assert_eq!(colors.selection, ColorSpec::Rgb(0x1D3357));
+    assert_eq!(colors.thread, ColorSpec::Rgb(0x22D3EE));
+    assert_eq!(colors.success, ColorSpec::Rgb(0x5BD98A));
+    assert_eq!(colors.warning, ColorSpec::Rgb(0xF2C14E));
+    assert_eq!(colors.danger, ColorSpec::Rgb(0xFF7A85));
+    assert_eq!(colors.info, ColorSpec::Rgb(0x7AAEFF));
+    assert_eq!(colors.important, ColorSpec::Rgb(0xB79CFF));
 }
 
 #[test]
-fn light_palette_preserves_existing_marknexia_tokens() {
+/// UI-1 "Daylight": brand blue is the only action colour; the thread is
+/// the darker cyan, so it keeps 3:1 on the deck.
+fn light_palette_uses_the_thread_daylight_tokens() {
     let colors = palette(EffectiveTheme::Light);
-    assert_eq!(colors.background, ColorSpec::Rgb(0xF8FAFC));
-    assert_eq!(colors.surface, ColorSpec::Rgb(0xFFFFFF));
-    assert_eq!(colors.elevated, ColorSpec::Rgb(0xF1F5F9));
-    assert_eq!(colors.hover, ColorSpec::Rgb(0xE2E8F0));
-    assert_eq!(colors.border, ColorSpec::Rgb(0xCBD5E1));
-    assert_eq!(colors.subtle_border, ColorSpec::Rgb(0xCBD5E1));
+    assert_eq!(colors.deck, ColorSpec::Rgb(0xEDF1F6));
+    assert_eq!(colors.deck_hover, ColorSpec::Rgb(0xE1E7EF));
+    assert_eq!(colors.deck_pressed, ColorSpec::Rgb(0xD6DEE8));
+    assert_eq!(colors.sheet, ColorSpec::Rgb(0xFFFFFF));
+    assert_eq!(colors.sheet_subtle, ColorSpec::Rgb(0xF5F7FA));
+    assert_eq!(colors.raised, ColorSpec::Rgb(0xFFFFFF));
+    assert_eq!(colors.hairline, ColorSpec::Rgb(0xD5DCE5));
+    assert_eq!(colors.stroke_strong, ColorSpec::Rgb(0x7A8799));
     assert_eq!(colors.text, ColorSpec::Rgb(0x0F172A));
-    assert_eq!(colors.text_secondary, ColorSpec::Rgb(0x64748B));
-    assert_eq!(colors.text_disabled, ColorSpec::Rgb(0x94A3B8));
-    assert_eq!(colors.accent, ColorSpec::Rgb(0x06B6D4));
-    assert_eq!(colors.accent_hover, ColorSpec::Rgb(0x0891B2));
-    assert_eq!(colors.accent_pressed, ColorSpec::Rgb(0x0E7490));
-    assert_eq!(colors.on_accent, ColorSpec::Rgb(0x0F172A));
-    assert_eq!(colors.success, ColorSpec::Rgb(0x1A7F37));
+    assert_eq!(colors.text_secondary, ColorSpec::Rgb(0x4B5768));
+    assert_eq!(colors.text_tertiary, ColorSpec::Rgb(0x8A95A5));
+    assert_eq!(colors.primary, ColorSpec::Rgb(0x2563EB));
+    assert_eq!(colors.primary_fill, ColorSpec::Rgb(0x2563EB));
+    assert_eq!(colors.primary_hover, ColorSpec::Rgb(0x1D4ED8));
+    assert_eq!(colors.primary_pressed, ColorSpec::Rgb(0x1E40AF));
+    assert_eq!(colors.on_primary, ColorSpec::Rgb(0xFFFFFF));
+    assert_eq!(colors.selection, ColorSpec::Rgb(0xDCE7FB));
+    assert_eq!(colors.thread, ColorSpec::Rgb(0x0891B2));
+    assert_eq!(colors.success, ColorSpec::Rgb(0x187A35));
+    assert_eq!(colors.warning, ColorSpec::Rgb(0x8F6000));
+    assert_eq!(colors.danger, ColorSpec::Rgb(0xC42B1C));
     assert_eq!(colors.info, ColorSpec::Rgb(0x2563EB));
-    assert_eq!(colors.warning, ColorSpec::Rgb(0x9A6700));
-    assert_eq!(colors.error, ColorSpec::Rgb(0xCF222E));
+    assert_eq!(colors.important, ColorSpec::Rgb(0x7C3AED));
 }
 
 #[test]
 fn high_contrast_uses_system_colors_not_fixed_brand_colors() {
+    use SystemColorRole as S;
     let colors = palette(EffectiveTheme::HighContrast);
-    assert_eq!(
-        colors.background,
-        ColorSpec::System(SystemColorRole::Window)
-    );
-    assert_eq!(colors.text, ColorSpec::System(SystemColorRole::WindowText));
-    assert_eq!(
-        colors.surface,
-        ColorSpec::System(SystemColorRole::ButtonFace)
-    );
-    assert_eq!(
-        colors.border,
-        ColorSpec::System(SystemColorRole::ButtonText)
-    );
-    assert_eq!(colors.hover, ColorSpec::System(SystemColorRole::Highlight));
-    assert_eq!(
-        colors.text_disabled,
-        ColorSpec::System(SystemColorRole::GrayText)
-    );
-    assert_eq!(colors.accent, ColorSpec::System(SystemColorRole::Highlight));
-    assert_eq!(
-        colors.on_accent,
-        ColorSpec::System(SystemColorRole::HighlightText)
-    );
+    for fill in [colors.deck, colors.sheet, colors.sheet_subtle] {
+        assert_eq!(fill, ColorSpec::System(S::Window));
+    }
+    assert_eq!(colors.raised, ColorSpec::System(S::ButtonFace));
+    for color in [
+        colors.hairline,
+        colors.stroke_strong,
+        colors.text,
+        colors.text_secondary,
+    ] {
+        assert_eq!(color, ColorSpec::System(S::WindowText));
+    }
+    assert_eq!(colors.text_tertiary, ColorSpec::System(S::GrayText));
+    for color in [
+        colors.primary,
+        colors.primary_fill,
+        colors.thread,
+        colors.selection,
+    ] {
+        assert_eq!(color, ColorSpec::System(S::Highlight));
+    }
+    assert_eq!(colors.on_primary, ColorSpec::System(S::HighlightText));
+    for severity in [
+        colors.success,
+        colors.warning,
+        colors.danger,
+        colors.info,
+        colors.important,
+    ] {
+        assert_eq!(severity, ColorSpec::System(S::WindowText));
+    }
     assert!(
         colors
             .all()
@@ -169,34 +194,128 @@ fn reading_themes_resolve_and_yield_to_high_contrast() {
     assert_eq!(ThemePreference::from_index(99), ThemePreference::System);
 }
 
+const BRAND_THEMES: [EffectiveTheme; 4] = [
+    EffectiveTheme::Light,
+    EffectiveTheme::Dark,
+    EffectiveTheme::Sepia,
+    EffectiveTheme::Dusk,
+];
+
+/// UI-1 and the spec's accessibility rule 4: every text colour keeps
+/// 4.5:1 on every fill it can sit on, and control borders and state marks
+/// (stroke, thread, focus) keep 3:1 (WCAG 2.2 SC 1.4.3 and 1.4.11).
 #[test]
-fn reading_theme_text_keeps_readable_contrast() {
-    for theme in [EffectiveTheme::Sepia, EffectiveTheme::Dusk] {
-        let colors = palette(theme);
-        for surface in [colors.background, colors.surface, colors.elevated] {
-            for text in [colors.text, colors.text_secondary] {
-                let ratio = contrast(text, surface);
+fn contrast_floor_holds_for_every_theme() {
+    for theme in BRAND_THEMES {
+        let c = palette(theme);
+        let fills = [
+            ("deck", c.deck),
+            ("deck_hover", c.deck_hover),
+            ("sheet", c.sheet),
+            ("sheet_subtle", c.sheet_subtle),
+            ("raised", c.raised),
+        ];
+        let texts = [
+            ("text", c.text),
+            ("text_secondary", c.text_secondary),
+            ("primary", c.primary),
+            ("success", c.success),
+            ("warning", c.warning),
+            ("danger", c.danger),
+            ("info", c.info),
+            ("important", c.important),
+        ];
+        for (fill_name, fill) in fills {
+            for (text_name, text) in texts {
+                // Severity and link colours sit on the deck, the sheet and
+                // its subtle fill; only body text sits on hover fills.
+                if fill_name == "deck_hover" && !text_name.starts_with("text") {
+                    continue;
+                }
+                let ratio = contrast(text, fill);
                 assert!(
                     ratio >= 4.5,
-                    "{theme:?}: {text:?} on {surface:?} is {ratio:.2}"
+                    "{theme:?}: {text_name} on {fill_name} is {ratio:.2}"
                 );
             }
         }
-        let ratio = contrast(colors.on_accent, colors.accent);
-        assert!(ratio >= 4.5, "{theme:?}: on-accent is {ratio:.2}");
-        let ratio = contrast(colors.accent, colors.background);
-        assert!(ratio >= 3.0, "{theme:?}: accent is {ratio:.2}");
+        for (text_name, text) in [("text", c.text), ("text_secondary", c.text_secondary)] {
+            let ratio = contrast(text, c.selection);
+            assert!(
+                ratio >= 4.5,
+                "{theme:?}: {text_name} on selection is {ratio:.2}"
+            );
+        }
+        let ratio = contrast(c.on_primary, c.primary_fill);
+        assert!(ratio >= 4.5, "{theme:?}: on_primary is {ratio:.2}");
+        for (mark_name, mark) in [
+            ("stroke_strong", c.stroke_strong),
+            ("thread", c.thread),
+            ("primary", c.primary),
+        ] {
+            for (fill_name, fill) in [
+                ("deck", c.deck),
+                ("sheet", c.sheet),
+                ("sheet_subtle", c.sheet_subtle),
+                ("raised", c.raised),
+            ] {
+                let ratio = contrast(mark, fill);
+                assert!(
+                    ratio >= 3.0,
+                    "{theme:?}: {mark_name} on {fill_name} is {ratio:.2}"
+                );
+            }
+        }
     }
     // Dusk is the low-contrast choice: softer than Dark.
-    assert!(
-        contrast(
-            palette(EffectiveTheme::Dusk).text,
-            palette(EffectiveTheme::Dusk).background
-        ) < contrast(
-            palette(EffectiveTheme::Dark).text,
-            palette(EffectiveTheme::Dark).background
-        )
+    let (dusk, dark) = (palette(EffectiveTheme::Dusk), palette(EffectiveTheme::Dark));
+    assert!(contrast(dusk.text, dusk.deck) < contrast(dark.text, dark.deck));
+}
+
+#[test]
+fn brand_palettes_use_fixed_colors_and_distinct_layers() {
+    for theme in BRAND_THEMES {
+        let c = palette(theme);
+        assert!(
+            c.all()
+                .iter()
+                .all(|color| matches!(color, ColorSpec::Rgb(_)))
+        );
+        // The deck and the sheet are two visible layers.
+        assert_ne!(c.deck, c.sheet, "{theme:?}");
+        assert_ne!(c.deck, c.deck_hover, "{theme:?}");
+        assert_ne!(c.deck_hover, c.deck_pressed, "{theme:?}");
+    }
+}
+
+#[test]
+fn non_colour_tokens_follow_the_thread_spec() {
+    use marknexia_win32::theme::{TypeFace, metrics, motion, radius, spacing, type_scale};
+    use std::time::Duration;
+    assert_eq!(spacing::SCALE, [2, 4, 8, 12, 16, 20, 24, 32, 40, 48]);
+    assert!(spacing::SCALE.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(
+        (radius::CONTROL, radius::BUTTON, radius::SURFACE),
+        (4, 6, 8)
     );
+    assert_eq!(radius::pill(4), 2);
+    assert_eq!((type_scale::BODY.size, type_scale::BODY.line), (14, 20));
+    assert_eq!(type_scale::BODY_STRONG.weight, 600);
+    assert_eq!(type_scale::CAPTION.face, TypeFace::Small);
+    assert_eq!(type_scale::DIALOG_TITLE.size, 20);
+    assert_eq!(
+        TypeFace::Icons.names(),
+        ("Segoe Fluent Icons", "Segoe MDL2 Assets")
+    );
+    // D-3: list rows and dialog buttons 36; chrome buttons keep 44.
+    assert_eq!(metrics::LIST_ROW, 36);
+    assert_eq!(metrics::DIALOG_BUTTON_HIT, 36);
+    assert_eq!(metrics::CHROME_TARGET, 44);
+    assert_eq!(motion::FAST, Duration::from_millis(83));
+    assert_eq!(motion::NORMAL, Duration::from_millis(167));
+    assert_eq!(motion::SLOW, Duration::from_millis(250));
+    assert_eq!(motion::exit(motion::SLOW), Duration::from_millis(150));
+    assert!(motion::FAST < motion::NORMAL && motion::NORMAL < motion::SLOW);
 }
 
 #[test]
