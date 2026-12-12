@@ -1,13 +1,14 @@
 //! One native controller and its CoreWebView2 interface on the owning STA.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     rc::{Rc, Weak},
 };
 
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    FocusChangedEventHandler,
     Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_COLOR, COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
         COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
@@ -20,7 +21,7 @@ use webview2_com::{
 };
 use windows::{
     Win32::{
-        Foundation::RECT,
+        Foundation::{HWND, RECT},
         UI::Input::KeyboardAndMouse::{
             GetKeyState, VK_CONTROL, VK_F, VK_F3, VK_F6, VK_MENU, VK_SHIFT, VK_TAB, VK_W,
         },
@@ -283,6 +284,11 @@ pub struct WebViewHost {
     page_messages: Rc<RefCell<VecDeque<PageToHost>>>,
     accelerator_token: Option<i64>,
     accelerators: Rc<RefCell<VecDeque<ShellAccelerator>>>,
+    /// The `GotFocus` registration (side-by-side reading: the shell
+    /// follows which pane the reader is in).
+    focus_token: Option<i64>,
+    /// Set by `GotFocus`; read and cleared by [`Self::take_focus_gained`].
+    focus_gained: Rc<Cell<bool>>,
     /// Where panics caught in this controller's callbacks are recorded (the
     /// owning session's flag once `share_callback_panics` ran).
     callback_panics: PanicFlag,
@@ -334,9 +340,10 @@ impl ShellAccelerator {
     /// Alt+Left and Alt+Right (history, instead of browser navigation), and
     /// the interface zoom chords Ctrl+Shift+Plus, Ctrl+Shift+Minus and
     /// Ctrl+Shift+0 (main row or number pad; Rust edition only),
-    /// Ctrl+Shift+F (search documents; Rust edition only), and F1 (the help
-    /// for the screen, Rust edition only). Ctrl+Plus and Ctrl+Minus without
-    /// Shift stay with the document.
+    /// Ctrl+Shift+F (search documents; Rust edition only), F1 (the help for
+    /// the screen, Rust edition only), and the side-by-side chords Ctrl+\
+    /// and Ctrl+Shift+\ (`VK_OEM_5`; Rust edition only). Ctrl+Plus and
+    /// Ctrl+Minus without Shift stay with the document.
     #[must_use]
     pub fn is_command_chord(virtual_key: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
         const VK_LEFT: u16 = 0x25;
@@ -356,9 +363,10 @@ impl ShellAccelerator {
         const VK_F5: u16 = 0x74;
         const VK_OEM_PLUS: u16 = 0xBB;
         const VK_OEM_MINUS: u16 = 0xBD;
+        const VK_OEM_5: u16 = 0xDC;
         matches!(
             (virtual_key, ctrl, shift, alt),
-            (VK_O | VK_D, true, _, false)
+            (VK_O | VK_D | VK_OEM_5, true, _, false)
                 | (VK_F, true, true, false)
                 | (VK_I | VK_L | VK_T | VK_R, true, false, false)
                 | (VK_F1 | VK_F5, false, false, false)
@@ -410,6 +418,8 @@ impl WebViewHost {
             page_messages: Rc::new(RefCell::new(VecDeque::new())),
             accelerator_token: None,
             accelerators: Rc::new(RefCell::new(VecDeque::new())),
+            focus_token: None,
+            focus_gained: Rc::new(Cell::new(false)),
             callback_panics: PanicFlag::default(),
             _environment: environment,
         })
@@ -472,7 +482,56 @@ impl WebViewHost {
         unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut token) }
             .map_err(HostError::from_com)?;
         self.accelerator_token = Some(token);
+        self.observe_focus()
+    }
+
+    /// Records each time the controller gains keyboard focus (a click into
+    /// the page, Tab into it, `move_focus`). The callback only sets a flag;
+    /// the shell reads it after dispatch through `take_focus_gained`.
+    fn observe_focus(&mut self) -> Result<(), HostError> {
+        if self.focus_token.is_some() {
+            return Ok(());
+        }
+        let controller = self.controller.as_ref().ok_or(HostError::Closed)?;
+        let flag = Rc::downgrade(&self.focus_gained);
+        let panics = self.callback_panics.clone();
+        let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            panics.guard(|| {
+                if let Some(flag) = flag.upgrade() {
+                    flag.set(true);
+                }
+            });
+            Ok(())
+        }));
+        let mut token = 0;
+        // SAFETY: registered on the creating STA; the token is removed before
+        // the controller is closed (see `close`).
+        unsafe { controller.add_GotFocus(&handler, &mut token) }.map_err(HostError::from_com)?;
+        self.focus_token = Some(token);
         Ok(())
+    }
+
+    /// True once after the controller gained keyboard focus.
+    pub fn take_focus_gained(&self) -> bool {
+        self.focus_gained.replace(false)
+    }
+
+    /// Moves the controller's window under `parent` (a document pane of
+    /// the shell). Bounds are then relative to `parent`'s client area.
+    pub fn set_parent_window(&self, parent: HWND) -> Result<(), HostError> {
+        let controller = self.controller.as_ref().ok_or(HostError::Closed)?;
+        // SAFETY: both windows belong to the owning STA's thread; the call
+        // copies the handle and retains no Rust state.
+        unsafe { controller.SetParentWindow(parent) }.map_err(HostError::from_com)
+    }
+
+    /// The window the controller's window is a child of.
+    pub fn parent_window(&self) -> Result<HWND, HostError> {
+        let controller = self.controller.as_ref().ok_or(HostError::Closed)?;
+        let mut parent = HWND::default();
+        // SAFETY: COM writes one handle into this live local on its STA.
+        unsafe { controller.ParentWindow(&mut parent) }.map_err(HostError::from_com)?;
+        Ok(parent)
     }
 
     /// Drain shell accelerators recorded by the page callback.
@@ -884,6 +943,15 @@ impl WebViewHost {
                 }
             }
         }
+        if let (Some(controller), Some(token)) = (self.controller.as_ref(), self.focus_token) {
+            // SAFETY: as above.
+            match unsafe { controller.remove_GotFocus(token) } {
+                Ok(()) => self.focus_token = None,
+                Err(error) => {
+                    first_error.get_or_insert(HostError::from_com(error));
+                }
+            }
+        }
         if let Some(error) = first_error {
             return Err(error);
         }
@@ -923,6 +991,10 @@ impl WebViewHost {
             (self.controller.as_ref(), self.accelerator_token.take())
         {
             let _ = unsafe { controller.remove_AcceleratorKeyPressed(token) };
+        }
+        if let (Some(controller), Some(token)) = (self.controller.as_ref(), self.focus_token.take())
+        {
+            let _ = unsafe { controller.remove_GotFocus(token) };
         }
         if let Some(controller) = self.controller.as_ref() {
             unsafe { controller.Close() }.map_err(HostError::from_com)?;

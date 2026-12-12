@@ -63,7 +63,7 @@ use shell_support::{ShellProcess, find_shell_window};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// `MENU_SEARCH_DOCUMENTS` in `window/chrome.rs`.
-const MENU_SEARCH_DOCUMENTS: usize = 2180;
+const MENU_SEARCH_DOCUMENTS: usize = 2190;
 /// The dialog's controls (`window/chrome/search.rs`).
 const SEARCH_ID: &str = "1";
 const CLOSE_ID: &str = "2";

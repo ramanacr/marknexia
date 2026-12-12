@@ -241,6 +241,10 @@ pub enum ChromeCommand {
     /// View > Search documents (Ctrl+Shift+F, Rust edition only, FTS-7):
     /// full-text search across the library folders and open documents.
     SearchDocuments,
+    /// View > Side by side (Ctrl+\; Rust edition only, SBS-1).
+    ToggleSideBySide,
+    /// View > Show this tab in the right pane (Ctrl+Shift+\; SBS-2).
+    OpenInRightPane,
     /// Help > Handbook (Rust edition only, HELP-1): the contents page.
     ShowHandbook,
     /// Help > Help for this screen (F1; Rust edition only, HELP-2): the
@@ -265,6 +269,8 @@ const VK_ADD: u16 = 0x6B;
 const VK_SUBTRACT: u16 = 0x6D;
 const VK_OEM_PLUS: u16 = 0xBB;
 const VK_OEM_MINUS: u16 = 0xBD;
+/// The key left of Enter on most layouts (`\` on US English).
+const VK_OEM_5: u16 = 0xDC;
 
 /// The .NET accelerators: Ctrl+O and Ctrl+T open a file, Ctrl+Shift+O opens
 /// a folder, F5 and Ctrl+R reload, Alt+Left and Alt+Right go back and
@@ -300,6 +306,9 @@ pub fn route_chrome_key(
         // Full-text search (Rust edition only). Ctrl+F without Shift stays
         // the find bar of the document.
         (VK_F, true, true, false) => Some(ChromeCommand::SearchDocuments),
+        // Side-by-side reading (Rust edition only, SBS-1, SBS-2).
+        (VK_OEM_5, true, false, false) => Some(ChromeCommand::ToggleSideBySide),
+        (VK_OEM_5, true, true, false) => Some(ChromeCommand::OpenInRightPane),
         _ => None,
     }
 }
@@ -454,6 +463,8 @@ pub fn help_text() -> String {
         "Ctrl+D  Add or remove a favorite",
         "Ctrl+Shift+D  Bookmark the current section",
         "Ctrl+L  Collections",
+        "Ctrl+\\  Side by side",
+        "Ctrl+Shift+\\  Show this tab in the right pane",
         "F5 / Ctrl+R  Reload",
         "Ctrl+Shift+Plus / Ctrl+Shift+Minus / Ctrl+Shift+0  Interface zoom in / out / reset",
         "Esc  Close search",

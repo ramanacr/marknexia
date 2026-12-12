@@ -187,7 +187,7 @@ pub(super) const MENU_LIBRARY_UP: usize = 2172;
 pub(super) const MENU_LIBRARY_DOWN: usize = 2173;
 pub(super) const MENU_LIBRARY_RETRY: usize = 2174;
 /// View > Search documents (Rust edition only, FTS-7).
-pub(super) const MENU_SEARCH_DOCUMENTS: usize = 2180;
+pub(super) const MENU_SEARCH_DOCUMENTS: usize = 2190;
 /// The row buttons (CHROME-3): "Copy heading anchor" for the selected
 /// outline row, "Reveal in File Explorer" for the selected tree row.
 pub(super) const ID_COPY_ANCHOR: usize = 2018;
@@ -674,6 +674,8 @@ impl ChromeState {
     pub(super) fn tab_for_path(&self, path: &Path) -> Option<u64> {
         self.locations
             .iter()
+            // split: the right pane's document is not a tab.
+            .filter(|(tab, _)| **tab != crate::split::PANE_TAB_ID)
             .find(|(_, location)| same_document_path(location.path(), path))
             .map(|(tab, _)| *tab)
     }
@@ -686,6 +688,23 @@ impl ChromeState {
 
     pub(super) fn text_fonts(&self) -> Option<(HFONT, HFONT)> {
         self.fonts.as_ref().map(|fonts| (fonts.text, fonts.caption))
+    }
+
+    /// split: forgets everything about `tab` (the right pane closed).
+    pub(super) fn forget_tab(&mut self, tab: u64) {
+        self.locations.remove(&tab);
+        self.outlines.remove(&tab);
+        self.recent_pending.remove(&tab);
+        self.reloading.remove(&tab);
+        self.pending_scroll.remove(&tab);
+        self.navigating.remove(&tab);
+        self.pending_top.remove(&tab);
+    }
+
+    /// split: `tab` re-renders for a reload; its location is restored once
+    /// the new document has loaded.
+    pub(super) fn note_reloading(&mut self, tab: u64) {
+        self.reloading.insert(tab);
     }
 
     /// Whether `tab` shows a document (not a startup placeholder).
@@ -2665,6 +2684,10 @@ fn help_context(hwnd: HWND) -> crate::help::HelpContext {
     if all_windows(&controls).contains(&focus) {
         return HelpContext::Window;
     }
+    // split: the two document panes and the divider.
+    if super::split::has_focus(&state, focus) {
+        return HelpContext::SideBySide;
+    }
     tab.context()
 }
 
@@ -2709,6 +2732,12 @@ fn run_command_inner(hwnd: HWND, command: ChromeCommand) {
         ChromeCommand::ShowTroubleshooting => request_troubleshooting(hwnd),
         ChromeCommand::ShowSbom => request_sbom(hwnd),
         ChromeCommand::CheckForUpdates => updater::request_check(hwnd),
+        ChromeCommand::ToggleSideBySide => {
+            super::split::run(hwnd, super::split::SplitCommand::Toggle);
+        }
+        ChromeCommand::OpenInRightPane => {
+            super::split::run(hwnd, super::split::SplitCommand::OpenRight);
+        }
         ChromeCommand::ZoomIn
         | ChromeCommand::ZoomOut
         | ChromeCommand::ZoomReset
@@ -2928,6 +2957,8 @@ fn reload_active(hwnd: HWND) {
         path
     };
     start_render(hwnd, &state, active, path);
+    // split: the right pane's document follows a reload too.
+    super::split::reload_pane(hwnd, &state);
     refresh_status(&state);
 }
 
@@ -3749,13 +3780,17 @@ fn sync_ui(hwnd: HWND) {
         /// The active document, for the library menu items (COL-1).
         active_path: Option<PathBuf>,
     }
-    let open_tabs: BTreeSet<u64> = portable
+    let mut open_tabs: BTreeSet<u64> = portable
         .borrow()
         .tabs()
         .tabs()
         .iter()
         .map(|tab| tab.id().get())
         .collect();
+    // split: the right pane's document is kept while the window is split.
+    if state.try_borrow().is_ok_and(|state| state.split.enabled()) {
+        open_tabs.insert(crate::split::PANE_TAB_ID);
+    }
     let snapshot = {
         let Ok(mut state_ref) = state.try_borrow_mut() else {
             return;
