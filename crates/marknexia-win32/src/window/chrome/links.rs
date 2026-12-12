@@ -289,6 +289,18 @@ fn open_link(hwnd: HWND, tab: u64, epoch: u64, href: String) {
     {
         return;
     }
+    // The handbook tab (HELP-4): only its own page links work. Every other
+    // link, and every other navigation of the page, is ignored, so the
+    // handbook cannot lead out of the program.
+    let in_handbook = state
+        .try_borrow()
+        .is_ok_and(|state| crate::window::handbook::page_of(&state, tab).is_some());
+    if in_handbook {
+        if let Some(page) = crate::help::parse_link(&href) {
+            super::queue_action(super::ChromeAction::HelpPage(page));
+        }
+        return;
+    }
     // The home page's action links (COL-6): only on the start page, which
     // has no file and is the shell's own Markdown.
     if let Some(link) = crate::documents::HomeLink::parse(&href) {

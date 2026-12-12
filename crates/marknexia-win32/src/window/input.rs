@@ -530,7 +530,7 @@ pub(super) struct TabPress {
 #[derive(Default)]
 pub(super) struct InputState {
     find: FindModel,
-    find_controls: Option<FindControls>,
+    pub(super) find_controls: Option<FindControls>,
     /// True while the shell itself sets the find box text, so `EN_CHANGE`
     /// does not count as user input.
     find_text_programmatic: bool,

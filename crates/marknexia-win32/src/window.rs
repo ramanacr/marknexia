@@ -94,7 +94,10 @@ mod breadcrumb;
 mod chrome;
 mod details;
 mod diagnostics;
+// The handbook tab and the per-screen help (Rust edition only, HELP-1 to
+// HELP-8). Hooks into this file are marked "handbook:".
 mod dialogs;
+mod handbook;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
 mod library_page;
@@ -207,6 +210,8 @@ struct AppState {
     runtime: runtime::RuntimeUi,
     /// The start-page tab (no document), re-rendered on theme changes.
     welcome_tab: Option<u64>,
+    /// handbook: the handbook tab (no file) and the page it shows.
+    handbook: Option<(u64, crate::help::HelpPage)>,
     /// Document statistics and scroll progress per tab (`details`).
     details: details::DetailsState,
 }
@@ -226,6 +231,7 @@ impl AppState {
             input: input::InputState::default(),
             runtime: runtime::RuntimeUi::new(),
             welcome_tab: None,
+            handbook: None,
             details: details::DetailsState::default(),
             portable: Rc::new(RefCell::new(PortableAppState::new())),
             controls: None,
@@ -724,8 +730,15 @@ fn start_session(hwnd: HWND, state: &Rc<RefCell<AppState>>, apartment: Rc<StaApa
         }
         // A tab without a pending render (the start page after a
         // WebView2 install): its shell page, on the themed template.
+        let handbook = state
+            .borrow()
+            .handbook
+            .filter(|(tab, _)| *tab == tab_id.get())
+            .map(|(_, page)| page);
         let markdown = if state.borrow().welcome_tab == Some(tab_id.get()) {
             chrome::home_page()
+        } else if let Some(page) = handbook {
+            page.markdown()
         } else {
             documents::markdown_text(&title)
         };
@@ -843,6 +856,7 @@ fn rerender_shell_pages(hwnd: HWND) {
             let _ = crate::reentry::write(&state, |state| state.welcome_tab = None);
         }
     }
+    handbook::rerender(hwnd, &state);
 }
 
 /// A fresh per-document page identity from the OS RNG. `PageIdentity`
@@ -887,7 +901,12 @@ fn queue_render(
     let mut guard = state.borrow_mut();
     let state_ref = &mut *guard;
     let title = if builtin.is_some() {
-        documents::WELCOME_TITLE.to_owned()
+        // handbook: the handbook tab has its own title.
+        if state_ref.handbook.is_some_and(|(tab, _)| tab == tab_id) {
+            crate::help::HANDBOOK_TITLE.to_owned()
+        } else {
+            documents::WELCOME_TITLE.to_owned()
+        }
     } else {
         documents::tab_title(&path)
     };

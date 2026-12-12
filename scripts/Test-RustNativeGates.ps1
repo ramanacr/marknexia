@@ -174,6 +174,16 @@ Invoke-Gate 'uia-native-library' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_library -- --ignored --test-threads=1 --nocapture
 } -Attempts 2
+# The handbook and the per-screen help (HELP-1 to HELP-8): Help > Handbook
+# and Help for this screen posted as the menu bar would send them, the
+# handbook's page links (UIA Invoke), the Help button of the Document
+# details, Collections and Reading preferences dialogs (UIA Invoke), and F1
+# in the Document details dialog (the only key: a key-down and a key-up,
+# sent only while the launched shell owns the foreground).
+Invoke-Gate 'uia-native-help' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_help -- --ignored --test-threads=1 --nocapture
+} -Attempts 2
 Invoke-Gate 'shell-visible-contract' {
     pwsh -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-RustNativeShell.ps1') -ExePath $exe
 }
