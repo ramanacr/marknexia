@@ -336,6 +336,12 @@ impl ChromeState {
             .flatten()
     }
 
+    /// The library folders, in display order (FTS-1: the search covers
+    /// them, available or not; an unavailable one is reported).
+    pub(super) fn library_paths(&self) -> Vec<PathBuf> {
+        self.library.iter().map(|slot| slot.path.clone()).collect()
+    }
+
     /// The shell store for `install`: next to the settings file.
     pub(super) fn open_shell_store(
         &mut self,
