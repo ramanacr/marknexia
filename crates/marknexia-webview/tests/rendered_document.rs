@@ -503,3 +503,40 @@ fn the_bridge_keeps_the_dotnet_link_handler_and_its_flat_message() {
     );
     assert!(bridge.contains("document.body.addEventListener('click', (e) => {"));
 }
+
+#[test]
+fn a_page_in_a_subfolder_resolves_relative_images_below_its_asset_root() {
+    let identity = identity(0x3C);
+    let mut context = RenderContext::new(AppTheme::System, identity);
+    context.document_directory = "docs\\guide book".to_owned();
+    let rendered = Renderer::new()
+        .render("![logo](../icons/logo.png)", &context)
+        .unwrap();
+    let root = std::path::PathBuf::from(r"C:\repo");
+    let document = HostDocument::from_rendered(5, 1, "guide.md", rendered, &identity, false)
+        .unwrap()
+        .with_local_images(root.clone());
+    let origin = identity.origin();
+    assert_eq!(document.base_uri(), format!("{origin}/docs/guide%20book/"));
+    assert!(html(&document).contains(&format!("<base href=\"{origin}/docs/guide%20book/\" />")));
+    assert_eq!(document.local_image_root(), Some(root.as_path()));
+    // `../icons/logo.png` against the base is `{origin}/docs/icons/logo.png`.
+    let uri = format!("{origin}/docs/icons/logo.png");
+    let image = BrokerRequest {
+        method: "GET",
+        uri: &uri,
+        controller_tab_id: 5,
+        kind: ResourceKind::Image,
+    };
+    assert_eq!(
+        document.local_image_request(&image),
+        Some((root, "docs/icons/logo.png".to_owned()))
+    );
+    // The synchronous resolver never serves it: the read is asynchronous.
+    assert_eq!(document.resolve(&image).status, 403);
+    // Without an asset root (a shell page) nothing is read from disk.
+    let plain =
+        HostDocument::from_rendered(5, 1, "x.md", render("x", identity), &identity, false).unwrap();
+    assert_eq!(plain.base_uri(), format!("{origin}/"));
+    assert_eq!(plain.local_image_request(&image), None);
+}

@@ -5,6 +5,7 @@ pub mod atomic_write;
 pub mod bounded_read;
 pub mod full_text_walk;
 pub mod library_store;
+pub mod local_asset;
 pub mod path;
 pub mod reading_state_store;
 pub mod repository;

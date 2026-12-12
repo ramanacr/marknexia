@@ -1226,23 +1226,60 @@ fn relative_to(path: &Path, root: &Path) -> Option<String> {
 }
 
 /// The link a navigation that bypassed the link adapter asked for, from its
-/// absolute URI (LNK-7). The page's `<base href>` is the virtual origin's
-/// root, so a URI on the document's origin is read as relative to the
-/// current document; any other URI is followed as it is (external links).
+/// absolute URI (LNK-7). `base_uri` is the page's `<base href>`: the
+/// virtual origin's root followed by the document's folder below its asset
+/// root (`{origin}/` or `{origin}/docs/sub/`; an origin alone means the
+/// root). A URI on the document's origin is turned back into a link
+/// relative to the current document's folder (the base itself, with or
+/// without a fragment, is the current document); any other URI is followed
+/// as it is (external links).
 #[must_use]
-pub fn fallback_link_href(document_origin: &str, uri: &str) -> String {
-    match uri
-        .strip_prefix(document_origin)
+pub fn fallback_link_href(base_uri: &str, uri: &str) -> String {
+    let origin_end = base_uri
+        .find("://")
+        .map(|scheme| scheme + 3)
+        .and_then(|after| base_uri[after..].find('/').map(|path| after + path))
+        .unwrap_or(base_uri.len());
+    let (origin, base_path) = base_uri.split_at(origin_end);
+    let Some(rest) = uri
+        .strip_prefix(origin)
         .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return uri.to_owned();
+    };
+    let directory: Vec<&str> = base_path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let (path, suffix) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+    let target: Vec<&str> = path.split('/').collect();
+    let (folders, file) = target.split_at(target.len() - 1);
+    let file = file.first().copied().unwrap_or_default();
+    let common = directory
+        .iter()
+        .zip(folders)
+        .take_while(|(base, target)| base == target)
+        .count();
+    if common == directory.len()
+        && folders.len() == common
+        && file.is_empty()
+        && !suffix.starts_with('?')
     {
-        Some(rest) if rest.is_empty() || rest.starts_with('#') => {
-            if rest.is_empty() {
-                "#".to_owned()
-            } else {
-                rest.to_owned()
-            }
-        }
-        Some(rest) => format!("./{rest}"),
-        None => uri.to_owned(),
+        return if suffix.is_empty() {
+            "#".to_owned()
+        } else {
+            suffix.to_owned()
+        };
     }
+    let mut href = "../".repeat(directory.len() - common);
+    if href.is_empty() {
+        href.push_str("./");
+    }
+    for folder in &folders[common..] {
+        href.push_str(folder);
+        href.push('/');
+    }
+    href.push_str(file);
+    href.push_str(suffix);
+    href
 }

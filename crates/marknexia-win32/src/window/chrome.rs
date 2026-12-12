@@ -717,6 +717,13 @@ impl ChromeState {
         (self.link.window != 0).then_some(HWND(self.link.window as *mut c_void))
     }
 
+    /// The library folder or repository that may hold `document` (the link
+    /// resolver's root): the render worker uses it as the document's asset
+    /// root when it holds the document.
+    pub(super) fn asset_root_hint(&self, document: &Path) -> Option<PathBuf> {
+        self.link_root(document)
+    }
+
     /// .NET `RenderContext.AllowRemoteAssets` for new renders.
     pub(super) fn allow_remote_assets(&self) -> bool {
         self.allow_remote_assets

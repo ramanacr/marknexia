@@ -205,6 +205,7 @@ fn job_for(path: PathBuf, builtin: Option<String>) -> RenderJob {
         render_text_diagrams: false,
         reading: marknexia_core::reading::ReadingPreferences::default(),
         builtin,
+        asset_root_hint: None,
         cancelled: Arc::new(AtomicBool::new(false)),
     }
 }

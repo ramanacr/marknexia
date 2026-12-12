@@ -329,6 +329,37 @@ fn navigations_that_bypass_the_adapter_map_back_to_links() {
 }
 
 #[test]
+fn bypassed_navigations_are_relative_to_the_document_folder() {
+    // The page's base names the document's folder below its asset root
+    // (local images, `compat/decisions/local-images.md`).
+    let origin = "https://document-00.marknexia.viewer";
+    let base = format!("{origin}/docs/sub/");
+    let href = |uri: String| fallback_link_href(&base, &uri);
+    assert_eq!(href(format!("{origin}/docs/sub/")), "#");
+    assert_eq!(href(format!("{origin}/docs/sub/#goals")), "#goals");
+    assert_eq!(href(format!("{origin}/docs/sub/page.md#x")), "./page.md#x");
+    assert_eq!(
+        href(format!("{origin}/docs/sub/deeper/a%20b.md")),
+        "./deeper/a%20b.md"
+    );
+    assert_eq!(href(format!("{origin}/docs/other.md")), "../other.md");
+    assert_eq!(
+        href(format!("{origin}/README.md#top")),
+        "../../README.md#top"
+    );
+    assert_eq!(href(format!("{origin}/docs/sub/?q=1")), "./?q=1");
+    assert_eq!(
+        href("https://example.com/docs/sub/".to_owned()),
+        "https://example.com/docs/sub/"
+    );
+    // A base at the root behaves like the bare origin.
+    assert_eq!(
+        fallback_link_href(&format!("{origin}/"), &format!("{origin}/a.md")),
+        "./a.md"
+    );
+}
+
+#[test]
 fn history_restores_documents_and_scroll_offsets() {
     let readme = PathBuf::from(r"C:\Project_Docs\README.md");
     let overview = PathBuf::from(r"C:\Project_Docs\00-overview\product-overview.md");
