@@ -361,6 +361,17 @@ jobs:
             '-NoProfile', '-NonInteractive', '-File', (Resolve-Path scripts/ci/Watch-RunnerWsl.ps1).Path,
             '-LogPath', (Join-Path $env:RUNNER_TEMP 'wsl-watch.log'))
           "WSL watcher started: pid $($watcher.Id)"
+      # CI only (the script refuses to run outside GitHub Actions): turn toasts off and hide any
+      # "New notification" toast (ShellExperienceHost CoreWindow) that takes the foreground from
+      # the key-sending UI gates (CI runs 48957001328, 48972981412).
+      - name: Suppress toast notifications
+        if: runner.os == 'Windows'
+        run: |
+          pwsh -NoProfile -NonInteractive -File scripts/ci/Disable-RunnerToasts.ps1
+          $watcher = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-File', (Resolve-Path scripts/ci/Disable-RunnerToasts.ps1).Path,
+            '-Watch', '-LogPath', (Join-Path $env:RUNNER_TEMP 'toast-watch.log'))
+          "Toast watcher started: pid $($watcher.Id)"
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
@@ -436,6 +447,11 @@ jobs:
         run: |
           $wslLog = Join-Path $env:RUNNER_TEMP 'wsl-watch.log'
           if (Test-Path -LiteralPath $wslLog) { Get-Content -LiteralPath $wslLog | Write-Host } else { 'no WSL watcher log' }
+      - name: Toast watcher log
+        if: always() && runner.os == 'Windows'
+        run: |
+          $toastLog = Join-Path $env:RUNNER_TEMP 'toast-watch.log'
+          if (Test-Path -LiteralPath $toastLog) { Get-Content -LiteralPath $toastLog | Write-Host } else { 'no toast watcher log' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
