@@ -21,16 +21,17 @@ use windows::Win32::{
         Input::KeyboardAndMouse::EnableWindow,
         WindowsAndMessaging::{
             EndDialog, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, SendMessageW,
-            SetWindowLongPtrW, SetWindowTextW, WM_COMMAND, WM_INITDIALOG,
+            SetWindowLongPtrW, SetWindowTextW, WM_COMMAND, WM_HELP, WM_INITDIALOG,
         },
     },
 };
 use windows::core::HSTRING;
 
 use super::dialogs::{
-    BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, Template, WS_CHILD,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, ID_HELP, Template, WS_CHILD,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, request_help,
 };
+use crate::help::HelpContext;
 
 pub(super) const LIBRARY_TITLE: &str = "Collections";
 
@@ -235,6 +236,16 @@ pub(super) fn show(owner: HWND, data: &mut LibraryData) -> bool {
         "&Remove",
     );
     template.item(
+        BUTTON,
+        85,
+        205,
+        70,
+        BUTTON_HEIGHT,
+        ID_HELP,
+        CLASS_BUTTON,
+        "&Help",
+    );
+    template.item(
         DEFAULT_BUTTON,
         165,
         205,
@@ -389,10 +400,20 @@ unsafe extern "system" fn library_proc(
             // Focus goes to the first tab stop (the "Show" list).
             1
         }
+        // F1: close, then show the page (HELP-3). The removals already made
+        // in the dialog still apply; no item is opened.
+        WM_HELP => {
+            request_help(dialog, HelpContext::Collections, ID_CLOSE as isize);
+            1
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16;
             let code = (wparam.0 >> 16) & 0xFFFF;
             match (id, code) {
+                (ID_HELP, 0) => {
+                    request_help(dialog, HelpContext::Collections, ID_CLOSE as isize);
+                    1
+                }
                 (ID_SECTION, CBN_SELCHANGE) => {
                     let position = control(dialog, ID_SECTION)
                         .map_or(-1, |sections| send(sections, CB_GETCURSEL, 0, 0));

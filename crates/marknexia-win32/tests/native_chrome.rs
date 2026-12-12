@@ -1894,6 +1894,7 @@ fn reading_preferences_dialog_is_named_keyboard_reachable_and_saves() {
             "Reduce motion (no smooth scrolling or animations)",
         ),
         ("307", UIA_ButtonControlTypeId, "Restore defaults"),
+        ("103", UIA_ButtonControlTypeId, "Help"),
         ("1", UIA_ButtonControlTypeId, "OK"),
         ("2", UIA_ButtonControlTypeId, "Cancel"),
     ];

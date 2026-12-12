@@ -43,8 +43,10 @@ fn dotnet_command_accelerators_leave_the_document() {
     const VK_O: u16 = 0x4F;
     const VK_R: u16 = 0x52;
     const VK_T: u16 = 0x54;
+    const VK_F1: u16 = 0x70;
     const VK_F5: u16 = 0x74;
     for (key, ctrl, shift, alt) in [
+        (VK_F1, false, false, false),
         (VK_O, true, false, false),
         (VK_O, true, true, false),
         (VK_T, true, false, false),
@@ -61,6 +63,8 @@ fn dotnet_command_accelerators_leave_the_document() {
     assert!(ShellAccelerator::from_key(VK_LEFT, false, false, false).is_none());
     assert!(ShellAccelerator::from_key(VK_R, true, true, false).is_none());
     assert!(ShellAccelerator::from_key(VK_F5, false, true, false).is_none());
+    assert!(ShellAccelerator::from_key(VK_F1, true, false, false).is_none());
+    assert!(ShellAccelerator::from_key(VK_F1, false, true, false).is_none());
     assert!(ShellAccelerator::from_key(VK_I, true, true, false).is_none());
     assert!(ShellAccelerator::from_key(VK_I, false, false, false).is_none());
     assert!(ShellAccelerator::from_key(VK_LEFT, true, false, true).is_none());

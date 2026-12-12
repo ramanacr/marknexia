@@ -235,9 +235,10 @@ pub mod native {
                 NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
                 NavigateDirection_NextSibling, NavigateDirection_Parent,
                 NavigateDirection_PreviousSibling, ProviderOptions,
-                ProviderOptions_ServerSideProvider, StructureChangeType_ChildrenInvalidated,
-                StructureChangeType_ChildrenReordered, UIA_AutomationFocusChangedEventId,
-                UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
+                ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
+                StructureChangeType_ChildrenInvalidated, StructureChangeType_ChildrenReordered,
+                UIA_AutomationFocusChangedEventId, UIA_ButtonControlTypeId,
+                UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
                 UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId,
                 UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
                 UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
@@ -339,6 +340,18 @@ pub mod native {
             unsafe fn GetFocus(&self, result: *mut *mut c_void) -> HRESULT;
         }
     }
+
+    /// Every provider here lives on the shell's STA thread and reads
+    /// `Rc<RefCell<_>>` state, which only that thread may touch. Without
+    /// `UseComThreading`, UIA calls a server-side provider on its own worker
+    /// threads; a Select arriving there borrowed the shell state while the
+    /// window thread checked the WebView session out or back in, and the
+    /// window thread then saw a borrow it never took (`RefCell already
+    /// borrowed` in `take_session`/`restore_session`, CI runs 48849828182,
+    /// 48866521602, 48920574620, 48925188948). With it, UIA marshals each
+    /// call to this STA, so the `reentry` rules cover it.
+    const PROVIDER_OPTIONS: ProviderOptions =
+        ProviderOptions(ProviderOptions_ServerSideProvider.0 | ProviderOptions_UseComThreading.0);
 
     pub fn is_uia_root_request(lparam: LPARAM) -> bool {
         lparam.0 == UiaRootObjectId as isize
@@ -785,7 +798,7 @@ pub mod native {
             if result.is_null() {
                 return E_POINTER;
             }
-            unsafe { result.write(ProviderOptions_ServerSideProvider) };
+            unsafe { result.write(PROVIDER_OPTIONS) };
             S_OK
         }
 
@@ -1022,7 +1035,7 @@ pub mod native {
             if result.is_null() {
                 return E_POINTER;
             }
-            unsafe { result.write(ProviderOptions_ServerSideProvider) };
+            unsafe { result.write(PROVIDER_OPTIONS) };
             S_OK
         }
 
@@ -1226,7 +1239,7 @@ pub mod native {
             if result.is_null() {
                 return E_POINTER;
             }
-            unsafe { result.write(ProviderOptions_ServerSideProvider) };
+            unsafe { result.write(PROVIDER_OPTIONS) };
             S_OK
         }
 

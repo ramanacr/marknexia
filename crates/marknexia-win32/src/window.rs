@@ -94,7 +94,10 @@ mod breadcrumb;
 mod chrome;
 mod details;
 mod diagnostics;
+// The handbook tab and the per-screen help (Rust edition only, HELP-1 to
+// HELP-8). Hooks into this file are marked "handbook:".
 mod dialogs;
+mod handbook;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
 mod library_page;
@@ -207,6 +210,8 @@ struct AppState {
     runtime: runtime::RuntimeUi,
     /// The start-page tab (no document), re-rendered on theme changes.
     welcome_tab: Option<u64>,
+    /// handbook: the handbook tab (no file) and the page it shows.
+    handbook: Option<(u64, crate::help::HelpPage)>,
     /// Document statistics and scroll progress per tab (`details`).
     details: details::DetailsState,
 }
@@ -226,6 +231,7 @@ impl AppState {
             input: input::InputState::default(),
             runtime: runtime::RuntimeUi::new(),
             welcome_tab: None,
+            handbook: None,
             details: details::DetailsState::default(),
             portable: Rc::new(RefCell::new(PortableAppState::new())),
             controls: None,
@@ -724,8 +730,15 @@ fn start_session(hwnd: HWND, state: &Rc<RefCell<AppState>>, apartment: Rc<StaApa
         }
         // A tab without a pending render (the start page after a
         // WebView2 install): its shell page, on the themed template.
+        let handbook = state
+            .borrow()
+            .handbook
+            .filter(|(tab, _)| *tab == tab_id.get())
+            .map(|(_, page)| page);
         let markdown = if state.borrow().welcome_tab == Some(tab_id.get()) {
             chrome::home_page()
+        } else if let Some(page) = handbook {
+            page.markdown()
         } else {
             documents::markdown_text(&title)
         };
@@ -843,6 +856,7 @@ fn rerender_shell_pages(hwnd: HWND) {
             let _ = crate::reentry::write(&state, |state| state.welcome_tab = None);
         }
     }
+    handbook::rerender(hwnd, &state);
 }
 
 /// A fresh per-document page identity from the OS RNG. `PageIdentity`
@@ -887,7 +901,12 @@ fn queue_render(
     let mut guard = state.borrow_mut();
     let state_ref = &mut *guard;
     let title = if builtin.is_some() {
-        documents::WELCOME_TITLE.to_owned()
+        // handbook: the handbook tab has its own title.
+        if state_ref.handbook.is_some_and(|(tab, _)| tab == tab_id) {
+            crate::help::HANDBOOK_TITLE.to_owned()
+        } else {
+            documents::WELCOME_TITLE.to_owned()
+        }
     } else {
         documents::tab_title(&path)
     };
@@ -1860,6 +1879,15 @@ fn select_tab_id(hwnd: HWND, raw_id: u64, pointer_input: bool) -> bool {
     let Some(state) = (unsafe { app_state_handle(hwnd) }) else {
         return false;
     };
+    // A caller can get here while an outer frame still holds the shell or
+    // the portable state (`reentry`). The mutable borrows below would then
+    // panic inside the window procedure and abort the process (CI run
+    // 48871323118: a second launch selecting an open document). Nothing is
+    // changed now; the selection runs again from the message loop.
+    if !shell_free(&state) {
+        input::defer_select_tab(raw_id, pointer_input);
+        return false;
+    }
     let portable = Rc::clone(&state.borrow().portable);
     let id = portable
         .borrow()
@@ -1879,7 +1907,18 @@ fn select_tab_id(hwnd: HWND, raw_id: u64, pointer_input: bool) -> bool {
     if !select_webview(&state, id.get()) {
         return false;
     }
-    let selected = portable.borrow_mut().select_tab(id);
+    // The WebView call can let other work run; if it left the portable
+    // state borrowed, put the controller back and retry from the loop.
+    let Ok(mut app) = portable.try_borrow_mut() else {
+        let active = crate::reentry::read(&portable, |app| app.active_tab()).flatten();
+        if let Some(active) = active {
+            let _ = select_webview(&state, active.get());
+        }
+        input::defer_select_tab(raw_id, pointer_input);
+        return false;
+    };
+    let selected = app.select_tab(id);
+    drop(app);
     if !selected {
         // The tab closed during the WebView call; restore the controller for
         // whichever tab portable state still considers active.
@@ -2648,8 +2687,17 @@ fn webview_color(spec: ColorSpec) -> HostColor {
     }
 }
 
+/// Checks the WebView session out of the shell state. Returns `None` when
+/// there is no session, when an outer call has it checked out, and when an
+/// outer frame still borrows the state (`reentry`): every caller already
+/// treats `None` as "not available now". A plain `borrow_mut` here panicked
+/// inside the window procedure and aborted the process when a sent message
+/// reached a caller under an outer shared borrow (PR 27 CI run 48920574620, x64,
+/// `native_high_contrast`).
 fn take_session(state: &Rc<RefCell<AppState>>) -> Option<WebViewSession> {
-    let mut state = state.borrow_mut();
+    let Ok(mut state) = state.try_borrow_mut() else {
+        return None;
+    };
     let session = state.webview.take();
     if session.is_some() {
         state.webview_checked_out = true;
@@ -2667,7 +2715,10 @@ fn restore_session(state: &Rc<RefCell<AppState>>, session: WebViewSession) {
 /// checked out by an outer call or rejects the selection. Without a WebView
 /// session (runtime unavailable) there is no controller to disagree with.
 fn select_webview(state: &Rc<RefCell<AppState>>, tab_id: u64) -> bool {
-    if state.borrow().webview_checked_out {
+    // A borrowed state counts as checked out: the switch cannot be made now,
+    // and `None` from `take_session` below must keep meaning "no runtime".
+    let checked_out = crate::reentry::read(state, |state| state.webview_checked_out);
+    if checked_out != Some(false) || !crate::reentry::is_free(state) {
         return false;
     }
     let Some(mut session) = take_session(state) else {
