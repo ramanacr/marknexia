@@ -326,9 +326,22 @@ impl WebViewSession {
         if self.closed {
             return Err(SessionError::Closed);
         }
+        let pane_of = |pane: Option<SecondaryPane>| pane.map(|pane| (pane.tab_id, pane.parent));
+        let rearranged =
+            self.primary_parent != primary_parent || pane_of(self.secondary) != pane_of(secondary);
         self.primary_parent = primary_parent;
         self.viewport = primary;
         self.secondary = secondary;
+        if !rearranged {
+            // A plain resize: only the bounds change. No parent or
+            // visibility call, so the keyboard focus never moves (the
+            // single-pane path stays what `set_viewport` did).
+            for (tab_id, host) in &self.hosts {
+                let (_, bounds) = placement_for(*tab_id, primary_parent, primary, secondary);
+                host.set_bounds(bounds)?;
+            }
+            return Ok(());
+        }
         let mut first_error = None;
         for (tab_id, host) in &self.hosts {
             let (parent, bounds) = placement_for(*tab_id, primary_parent, primary, secondary);
