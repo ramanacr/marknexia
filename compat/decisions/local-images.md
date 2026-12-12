@@ -1,6 +1,6 @@
 # Local relative images (Rust edition)
 
-Status: **proposed — requires Task 8 approval**
+Status: **approved — owner decision 2026-12-12**
 
 IDs use the prefix LIMG.
 
