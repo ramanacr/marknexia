@@ -119,6 +119,35 @@ fn library_chords_route_to_chrome_commands() {
 }
 
 #[test]
+fn side_by_side_chords_route_to_chrome_commands() {
+    use marknexia_webview::host::ShellAccelerator;
+    // VK_OEM_5: the backslash key on US English layouts.
+    const BACKSLASH: u16 = 0xDC;
+    assert_eq!(
+        route_chrome_key(BACKSLASH, true, false, false),
+        Some(ChromeCommand::ToggleSideBySide)
+    );
+    assert_eq!(
+        route_chrome_key(BACKSLASH, true, true, false),
+        Some(ChromeCommand::OpenInRightPane)
+    );
+    assert!(ShellAccelerator::from_key(BACKSLASH, true, false, false).is_some());
+    assert!(ShellAccelerator::from_key(BACKSLASH, true, true, false).is_some());
+    // Without Ctrl, or with Alt (AltGr on some layouts), the key types.
+    assert_eq!(route_chrome_key(BACKSLASH, false, false, false), None);
+    assert_eq!(route_chrome_key(BACKSLASH, true, false, true), None);
+    assert!(ShellAccelerator::from_key(BACKSLASH, false, false, false).is_none());
+    assert!(ShellAccelerator::from_key(BACKSLASH, true, false, true).is_none());
+    let help = help_text();
+    for line in [
+        "Ctrl+\\  Side by side",
+        "Ctrl+Shift+\\  Show this tab in the right pane",
+    ] {
+        assert!(help.lines().any(|candidate| candidate == line), "{line}");
+    }
+}
+
+#[test]
 fn outline_indent_follows_the_heading_level() {
     let entry = |level| OutlineEntry {
         text: "Heading".to_owned(),

@@ -16,6 +16,9 @@
 //!   runs off the UI thread, with a deadline, so a missing network path
 //!   never blocks the start. Missing files are skipped with a notice.
 //! * Settings > Restore open tabs at start turns the restore on or off.
+//! * Side-by-side reading (SBS-6): the right pane's document, its
+//!   position, the divider ratio, synchronized scrolling and the focused
+//!   pane are saved with the tabs and restored after them.
 //!
 //! The model lives in a thread-local, not in `AppState`: recording a scroll
 //! report never needs an `AppState` borrow. Every function that borrows the
@@ -33,7 +36,7 @@ use std::{
 
 use marknexia_core::contracts::DiagnosticSeverity;
 use marknexia_core::reading_state::{
-    ReadingPosition, ReadingState, Session, SessionTab, document_key,
+    ReadingPosition, ReadingState, Session, SessionTab, SplitSession, document_key,
 };
 use marknexia_files::reading_state_store;
 use windows::Win32::{
@@ -105,6 +108,8 @@ struct Shell {
     /// A bookmark to show once its document opens (COL-4), by document
     /// key, with the time of the request.
     anchors: BTreeMap<String, (String, Instant)>,
+    /// The saved position of the restored right pane (SBS-6), used once.
+    pane_position: Option<ReadingPosition>,
 }
 
 /// A bookmark request older than this is not applied: its document did not
@@ -161,6 +166,7 @@ pub(super) fn install(hwnd: HWND, health: bool, startup_paths: &[PathBuf]) {
         startup_paths: startup_paths.to_vec(),
         restore_result: None,
         anchors: BTreeMap::new(),
+        pane_position: None,
     };
     SHELL.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
@@ -182,13 +188,14 @@ pub(super) fn start_restore(hwnd: HWND, state: &Rc<RefCell<AppState>>) {
             return None;
         }
         shell.restore = Restore::Checking;
+        let session = shell.state.session();
+        // The right pane's document is checked last (SBS-6).
         Some(
-            shell
-                .state
-                .session()
+            session
                 .tabs()
                 .iter()
                 .map(|tab| PathBuf::from(tab.path()))
+                .chain(session.split().map(|split| PathBuf::from(split.path())))
                 .collect::<Vec<_>>(),
         )
     })
@@ -377,6 +384,15 @@ pub(super) fn document_shown(tab: u64, path: &Path, open: bool) {
         }
         shell.resume.remove(&tab);
         if !open {
+            return;
+        }
+        // The restored right pane resumes where it was (SBS-6).
+        if tab == crate::split::PANE_TAB_ID
+            && let Some(position) = shell.pane_position.take()
+        {
+            if !position.is_start() {
+                shell.resume.insert(tab, position);
+            }
             return;
         }
         let Some(key) = document_key(&text) else {
@@ -613,6 +629,23 @@ fn apply_restore(hwnd: HWND, state: &Rc<RefCell<AppState>>, exists: &[bool]) {
             let _ = super::select_tab_id(hwnd, tab, false);
         }
     }
+    // The right pane last, so the left pane shows the selected tab (SBS-6).
+    if let Some(split) = session.split() {
+        if exists.get(session.tabs().len()).copied().unwrap_or(false) {
+            let position = split.position().cloned();
+            with_shell(|shell| shell.pane_position = position);
+            super::split::restore(
+                hwnd,
+                state,
+                Path::new(split.path()),
+                split.ratio(),
+                split.sync_scroll(),
+                split.right_focused(),
+            );
+        } else {
+            missing += 1;
+        }
+    }
     with_shell(|shell| shell.restore = Restore::Done);
     if missing > 0 {
         diagnostic(state, missing_notice(missing), DiagnosticSeverity::Info);
@@ -698,6 +731,7 @@ fn sync_menu(hwnd: HWND) {
 /// restore is on and no restore is still in flight) and saves now.
 pub(super) fn save_on_exit(state: &Rc<RefCell<AppState>>) {
     let tabs = capture_tabs(state);
+    let split = super::split::snapshot(state);
     let failure = with_shell(|shell| {
         let keep = shell.health || shell.restore == Restore::Checking;
         if !keep && let Some((tabs, active)) = tabs {
@@ -716,7 +750,19 @@ pub(super) fn save_on_exit(state: &Rc<RefCell<AppState>>) {
                         SessionTab::new(&text, position)
                     })
                     .collect();
-                Session::new(tabs, active)
+                // The right pane, with its newest position (SBS-6).
+                let split = split.and_then(|(path, ratio, sync, right_focused)| {
+                    let text = path.to_string_lossy();
+                    let key = document_key(&text)?;
+                    let position = shell
+                        .tabs
+                        .get(&crate::split::PANE_TAB_ID)
+                        .filter(|(tab_key, _)| *tab_key == key)
+                        .map(|(_, position)| position.clone())
+                        .or_else(|| shell.state.position(&text).cloned());
+                    SplitSession::new(&text, position, ratio, sync, right_focused)
+                });
+                Session::new(tabs, active).with_split(split)
             } else {
                 Session::default()
             };

@@ -12,10 +12,7 @@ use std::{
 use marknexia_core::contracts::AppTheme;
 use marknexia_rendering::PageIdentity;
 use marknexia_webview::{
-    environment::StaApartment,
-    host::{HostColor, ViewportBounds},
-    policy::HostDocument,
-    protocol::PageToHost,
+    environment::StaApartment, host::HostColor, policy::HostDocument, protocol::PageToHost,
     session::WebViewSession,
 };
 use windows::{
@@ -118,6 +115,9 @@ mod update_native;
 // Reading progress per document and session restore (Rust edition only,
 // RS-1 to RS-9). Hooks into this file are marked "reading:".
 mod reading_state;
+// Side-by-side reading (Rust edition only, SBS-1 to SBS-9). Hooks into
+// this file are marked "split:".
+mod split;
 
 const CLASS_NAME: PCWSTR = w!("MarknexiaRustWindow");
 const TAB_CLASS_NAME: PCWSTR = w!("MarknexiaRustTabStrip");
@@ -214,6 +214,8 @@ struct AppState {
     handbook: Option<(u64, crate::help::HelpPage)>,
     /// Document statistics and scroll progress per tab (`details`).
     details: details::DetailsState,
+    /// split: the second document pane, its windows and the divider.
+    split: split::SplitUi,
 }
 
 impl AppState {
@@ -233,6 +235,7 @@ impl AppState {
             welcome_tab: None,
             handbook: None,
             details: details::DetailsState::default(),
+            split: split::SplitUi::new(),
             portable: Rc::new(RefCell::new(PortableAppState::new())),
             controls: None,
             webview: None,
@@ -1020,7 +1023,9 @@ fn apply_render_outcome(state: &Rc<RefCell<AppState>>, outcome: RenderOutcome) {
         .tabs()
         .iter()
         .find(|tab| tab.id().get() == tab_id)
-        .map(|tab| tab.title().to_owned());
+        .map(|tab| tab.title().to_owned())
+        // split: the right pane's document has no tab.
+        .or_else(|| split::pane_title(state, tab_id));
     let accepted = state.borrow_mut().renders.complete(tab_id, ticket);
     let (Some(title), true) = (title, accepted) else {
         // The tab closed (or re-rendered) while this render was in flight.
@@ -1273,8 +1278,12 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
             match state.shell_error.as_deref() {
                 // Idle: the active document's facts (words, reading time,
                 // percent read, date modified), else "Ready".
-                None => active
-                    .and_then(|tab| state.details.status_text(tab.get()))
+                // split: the facts of the pane the reader works in.
+                None => state
+                    .split
+                    .focused_pane_tab()
+                    .or(active.map(TabId::get))
+                    .and_then(|tab| state.details.status_text(tab))
                     .unwrap_or_else(|| "Ready".to_owned()),
                 Some(error) if error.starts_with("WebView2 unavailable") => {
                     "Microsoft Edge WebView2 Runtime is not available; documents cannot be displayed."
@@ -1302,6 +1311,12 @@ unsafe extern "system" fn window_proc(
     // reading: its menu item, wake-ups and the end of the Windows session.
     if message != WM_NCCREATE
         && let Some(result) = reading_state::handle_message(hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
+    // split: the View menu's side-by-side items.
+    if message != WM_NCCREATE
+        && let Some(result) = split::handle_message(hwnd, message, wparam, lparam)
     {
         return result;
     }
@@ -1764,6 +1779,11 @@ fn execute_command(hwnd: HWND, command: ShellCommand) -> bool {
         let active = portable.borrow().active_tab();
         return active.is_some_and(|active| input::close_tab(hwnd, active));
     }
+    // split: F6 from the left document goes to the right document first.
+    if command == ShellCommand::CycleFocus && split::cycle_into_right_pane(&state) {
+        refresh_tabs(&state, None);
+        return true;
+    }
     let previous = portable.borrow().active_tab();
     let applied = portable.borrow_mut().apply_command(command);
     if !applied {
@@ -1785,6 +1805,10 @@ fn execute_command(hwnd: HWND, command: ShellCommand) -> bool {
         if focus == FocusSurface::Document {
             // Logical Document focus lives inside the active WebView.
             let moved = focus_document(&state);
+            // split: the left document is entered first.
+            if moved {
+                split::entered_documents(&state);
+            }
             if !moved && let Some(controls) = controls {
                 let _ = unsafe { SetFocus(Some(controls.tabs)) };
             }
@@ -1965,6 +1989,8 @@ fn refresh_tabs(state: &Rc<RefCell<AppState>>, newly_selected: Option<TabId>) {
         a11y.notify_selected(id);
     }
     if newly_selected.is_some() {
+        // split: the selected tab shows in the left pane.
+        split::entered_documents(state);
         // A notice concerned the previous view.
         let _ = crate::reentry::write(state, |state| {
             state.notice = None;
@@ -2023,7 +2049,10 @@ fn poll_webview(hwnd: HWND) {
         active.filter(|_| active_loaded).into_iter().collect()
     };
     let accelerators = session.drain_accelerators();
+    // split: which pane the reader clicked or tabbed into.
+    let focused_tabs = session.drain_focused_tabs();
     restore_session(&state, session);
+    split::focus_gained(&state, &focused_tabs);
     {
         let mut state = state.borrow_mut();
         for (tab_id, failure) in &tab_failures {
@@ -2287,14 +2316,14 @@ fn reflow(hwnd: HWND, dpi: u32) {
         };
     }
     input::layout_find_bar(&state, layout.find_bar, actual_dpi);
+    // split: one pane, or the two pane windows and the divider.
+    let placement = split::place(hwnd, &state, layout.webview, actual_dpi);
     if let Some(mut session) = take_session(&state) {
-        let b = layout.webview;
-        let _ = session.set_viewport(ViewportBounds {
-            left: b.x as i32,
-            top: b.y as i32,
-            right: b.right() as i32,
-            bottom: b.bottom() as i32,
-        });
+        let _ = session.set_placement(
+            placement.primary_parent,
+            placement.primary,
+            placement.secondary,
+        );
         restore_session(&state, session);
     }
     let a11y = state.borrow().accessibility.clone();
@@ -2372,6 +2401,8 @@ fn update_theme(hwnd: HWND) {
     }
     // chrome: tree colors and control visual styles.
     chrome::theme_changed(&state);
+    // split: the pane bands and the divider.
+    split::theme_changed(&state);
 }
 
 /// GDI brushes for dark-theme standard controls, deleted on drop.
