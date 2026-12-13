@@ -53,16 +53,16 @@ use windows::{
             WindowsAndMessaging::{
                 BS_OWNERDRAW, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
                 DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
-                GetWindowLongPtrW, GetWindowTextW, IDC_ARROW, IsWindowVisible, LoadCursorW, MSG,
-                PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED,
-                WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-                WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND,
-                WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-                WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE,
-                WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CHILD,
-                WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+                GetParent, GetWindowLongPtrW, GetWindowTextW, IDC_ARROW, IsWindowVisible,
+                LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW,
+                SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+                ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+                WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+                WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+                WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+                WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+                WM_TIMER, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
             },
         },
     },
@@ -519,8 +519,9 @@ fn initialize(
             instance,
             w!("EDIT"),
             w!("Find"),
-            // ES_AUTOHSCROLL and a one-pixel border (themed).
-            child_style(0x80 | 0x0080_0000),
+            // ES_AUTOHSCROLL; no border of its own: the shell window
+            // paints the find field's frame around it (spec 5.7, UI-16).
+            child_style(0x80),
             1004,
         )?,
         status: create_child(
@@ -1257,7 +1258,7 @@ fn show_open_dialog(owner: HWND) -> Result<Vec<PathBuf>, Error> {
 /// usable without WebView2; the status then explains why documents are not
 /// displayed.
 fn refresh_status(state: &Rc<RefCell<AppState>>) {
-    let (status, text) = {
+    let (status, text, marks) = {
         // Reentrant callers (UIA, nested pumps) skip the refresh while an
         // outer frame holds the state; the next refresh shows it.
         let Ok(state) = state.try_borrow() else {
@@ -1276,6 +1277,18 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
         });
         let tab_error = active.and_then(|tab| state.tab_errors.get(&tab.get()));
         let pending = active.is_some_and(|tab| state.renders.is_pending(tab.get()));
+        // The meter and the header hairline: the document the reader works
+        // in (split: the focused pane); hidden while rendering or failed.
+        let progress = state
+            .split
+            .focused_pane_tab()
+            .or(active.map(TabId::get))
+            .and_then(|tab| state.details.progress(tab))
+            .filter(|_| !pending && tab_error.is_none());
+        let marks = SheetMarks {
+            meter: progress.map(crate::doc_details::ReadProgress::percent),
+            scrolled: progress.is_some_and(|progress| progress.top > 0),
+        };
         let text = if let Some(link) = state.link_hover.as_deref() {
             link.to_owned()
         } else if let Some(error) = tab_error {
@@ -1302,7 +1315,7 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
                 Some(error) => error.to_owned(),
             }
         };
-        (state.controls.map(|c| c.status), text)
+        (state.controls.map(|c| c.status), text, marks)
     };
     if let Some(status) = status {
         let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1310,6 +1323,9 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
         // control belongs to this thread and no AppState borrow is held.
         let _ = unsafe { SetWindowTextW(status, PCWSTR::from_raw(text.as_ptr())) };
     }
+    // SAFETY: a plain query of this thread's own window.
+    let shell = status.and_then(|status| unsafe { GetParent(status) }.ok());
+    update_sheet_marks(shell, marks);
 }
 
 unsafe extern "system" fn window_proc(
@@ -1341,6 +1357,14 @@ unsafe extern "system" fn window_proc(
         && let Some(result) = runtime::handle_message(hwnd, message, wparam, lparam)
     {
         return result;
+    }
+    // The find field frame shows the focus (spec 5.7): EN_SETFOCUS and
+    // EN_KILLFOCUS from the find box repaint it (not consumed).
+    if message == WM_COMMAND
+        && wparam.0 & 0xffff == 1004
+        && matches!((wparam.0 >> 16) & 0xffff, 0x0100 | 0x0200)
+    {
+        redraw_band(hwnd, BANDS.with(Cell::get).find);
     }
     match message {
         WM_NCCREATE => {
@@ -2504,14 +2528,21 @@ fn reflow(hwnd: HWND, dpi: u32) {
         .with_breadcrumb_visible(breadcrumb_open),
     );
     drop(app);
+    let status_parts =
+        crate::layout::status_parts(layout.status_bar, actual_dpi, crate::zoom::percent() != 100);
     BANDS.with(|bands| {
-        bands.set([
-            layout.command_bar,
-            layout.sidebar,
-            layout.find_bar,
-            layout.status_bar,
-            layout.breadcrumb,
-        ]);
+        bands.set(Bands {
+            command: layout.command_bar,
+            sidebar: layout.sidebar,
+            find: layout.find_bar,
+            status: layout.status_bar,
+            breadcrumb: layout.breadcrumb,
+            diagnostics: layout.diagnostics,
+            sheet: layout.sheet,
+            rows: layout.sheet_rows(),
+            status_parts,
+            dpi: actual_dpi,
+        });
     });
     // The shell window's own bands (command bar, pane, status) move too.
     let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
@@ -2521,7 +2552,7 @@ fn reflow(hwnd: HWND, dpi: u32) {
             (c.tabs, layout.tab_strip),
             (c.sidebar, layout.sidebar),
             (c.find, layout.find_bar),
-            (c.status, status_text_rect(layout.status_bar, actual_dpi)),
+            (c.status, status_parts.text),
         ] {
             move_child(window, rect);
         }
@@ -2565,19 +2596,6 @@ fn reflow(hwnd: HWND, dpi: u32) {
     chrome::layout_children(hwnd, &layout);
     // runtime: the missing-runtime state fills the document area.
     runtime::layout(&state, layout.webview, actual_dpi);
-}
-
-/// The status text inside the status bar: 12 DIPs in from each side, below
-/// the bar's one-pixel top line (painted by the shell window).
-fn status_text_rect(bar: PixelRect, dpi: u32) -> PixelRect {
-    let inset = chrome::dip(12, dpi).min(bar.width / 2);
-    let line = u32::from(bar.height > 0);
-    PixelRect {
-        x: bar.x.saturating_add(inset),
-        y: bar.y.saturating_add(line),
-        width: bar.width.saturating_sub(inset.saturating_mul(2)),
-        height: bar.height.saturating_sub(line),
-    }
 }
 
 fn move_child(hwnd: HWND, b: PixelRect) {
@@ -2769,11 +2787,70 @@ fn themed_control_brush(hwnd: HWND, dc: HDC) -> Option<HBRUSH> {
     Some(brushes.control)
 }
 
+const NO_RECT: PixelRect = PixelRect {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+};
+
+/// The last layout's bands, for painting the shell window's own background
+/// (`WM_ERASEBKGND`): the deck, the sheet rows, the status bar parts.
+#[derive(Clone, Copy, Debug)]
+struct Bands {
+    command: PixelRect,
+    sidebar: PixelRect,
+    find: PixelRect,
+    status: PixelRect,
+    breadcrumb: PixelRect,
+    diagnostics: PixelRect,
+    sheet: PixelRect,
+    /// The rows above the WebView inside the sheet.
+    rows: PixelRect,
+    status_parts: crate::layout::StatusParts,
+    /// The chrome DPI of the layout.
+    dpi: u32,
+}
+
+impl Bands {
+    const EMPTY: Self = Self {
+        command: NO_RECT,
+        sidebar: NO_RECT,
+        find: NO_RECT,
+        status: NO_RECT,
+        breadcrumb: NO_RECT,
+        diagnostics: NO_RECT,
+        sheet: NO_RECT,
+        rows: NO_RECT,
+        status_parts: crate::layout::StatusParts {
+            text: NO_RECT,
+            meter: NO_RECT,
+            zoom: NO_RECT,
+        },
+        dpi: 96,
+    };
+}
+
+/// What the shell window paints from the reading state: the status bar's
+/// reading-progress meter and the document header's scrolled hairline
+/// (spec 5.6, 5.9). Updated by `refresh_status`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct SheetMarks {
+    /// Percent read of the document the reader works in; `None` hides the
+    /// meter (no scroll report yet, rendering, a failed render).
+    meter: Option<u8>,
+    /// The document is scrolled: the header shows its bottom hairline.
+    scrolled: bool,
+}
+
 thread_local! {
-    /// The last layout's command bar, sidebar, find bar, status bar and
-    /// breadcrumb row, for painting the shell window's own background
-    /// (`WM_ERASEBKGND`).
-    static BANDS: Cell<[PixelRect; 5]> = const { Cell::new([PixelRect { x: 0, y: 0, width: 0, height: 0 }; 5]) };
+    static BANDS: Cell<Bands> = const { Cell::new(Bands::EMPTY) };
+    static MARKS: Cell<SheetMarks> = const {
+        Cell::new(SheetMarks {
+            meter: None,
+            scrolled: false,
+        })
+    };
 }
 
 fn to_rect(rect: PixelRect) -> RECT {
@@ -2785,17 +2862,73 @@ fn to_rect(rect: PixelRect) -> RECT {
     }
 }
 
-/// Paints the shell window's background in every theme (UI-1): the deck
-/// behind everything, the command bar and the status bar on the deck, the
-/// find bar and the document header on the sheet, each band with a
-/// one-pixel hairline (below, or above for the status bar; the command bar
-/// has none, UI-8), and the sidebar
-/// on its pane color. High contrast uses system colors only.
+/// Repaints the sheet rows above the document (find field, document
+/// header, diagnostics card) and the controls on them.
+pub(super) fn invalidate_sheet_rows(hwnd: HWND) {
+    redraw_band(hwnd, BANDS.with(Cell::get).rows);
+}
+
+/// Repaints `band` of the shell window and the child controls over it
+/// (the shell window does not clip its children, so they repaint after it).
+fn redraw_band(hwnd: HWND, band: PixelRect) {
+    use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow};
+    if band.width == 0 || band.height == 0 {
+        return;
+    }
+    let rect = to_rect(band);
+    // SAFETY: a repaint request for this thread's own window; the rectangle
+    // is a live local.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(hwnd),
+            Some(&rect),
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        )
+    };
+}
+
+/// `refresh_status`: the meter and the header hairline follow the reading
+/// state; their bands repaint when they changed.
+fn update_sheet_marks(hwnd: Option<HWND>, marks: SheetMarks) {
+    let previous = MARKS.with(|cell| cell.replace(marks));
+    let Some(hwnd) = hwnd.filter(|_| previous != marks) else {
+        return;
+    };
+    let bands = BANDS.with(Cell::get);
+    if previous.meter != marks.meter {
+        redraw_band(hwnd, bands.status);
+    }
+    if previous.scrolled != marks.scrolled {
+        redraw_band(hwnd, bands.breadcrumb);
+    }
+}
+
+/// Paints the shell window's background in every theme (UI-1, UI-14): the
+/// deck behind everything (command bar, sidebar, status bar, the margin
+/// left of the sheet), the sheet rows (find bar with its hairline, the
+/// document header with a hairline only while the document is scrolled,
+/// the diagnostics card), the find field frame, the sheet's rounded
+/// top-left corner, and the status bar's reading-progress meter and zoom
+/// text. Direct2D draws the rounded parts and the text outside high
+/// contrast, with a GDI fallback; high contrast uses system colours only
+/// (GDI).
 fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     let Some(state) = (unsafe { app_state_handle(hwnd) }) else {
         return false;
     };
-    let Ok(theme) = state.try_borrow().map(|state| state.theme) else {
+    let Ok((theme, severity, sidebar_shown, fonts, find)) = state.try_borrow().map(|state| {
+        (
+            state.theme,
+            state.chrome.diagnostic_severity(),
+            state
+                .portable
+                .try_borrow()
+                .is_ok_and(|app| app.sidebar_visible()),
+            state.chrome.paint_fonts(),
+            state.controls.map(|c| c.find),
+        )
+    }) else {
         return false;
     };
     let mut client = RECT::default();
@@ -2815,17 +2948,22 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
         (colors.deck, colors.deck, colors.sheet, colors.hairline)
     };
     let sidebar = style::sidebar_colors(theme, colors);
-    let [command, side, find, status, breadcrumb] = BANDS.with(Cell::get);
+    let bands = BANDS.with(Cell::get);
+    let marks = MARKS.with(Cell::get);
     fill(dc, &client, native_color(page));
     // The command bar has no rule below it (UI-8): it is one deck with
     // the tab strip under it.
-    if command.height > 0 {
-        fill(dc, &to_rect(command), native_color(bar));
+    if bands.command.height > 0 {
+        fill(dc, &to_rect(bands.command), native_color(bar));
     }
-    for (band, fill_color) in [(find, sheet), (breadcrumb, sheet)] {
-        if band.height > 0 {
+    if bands.rows.height > 0 {
+        fill(dc, &to_rect(bands.rows), native_color(sheet));
+    }
+    // The find bar always has a hairline under it; the document header
+    // only while the document is scrolled (spec 5.6, 5.7).
+    for (band, ruled) in [(bands.find, true), (bands.breadcrumb, marks.scrolled)] {
+        if band.height > 0 && ruled {
             let rect = to_rect(band);
-            fill(dc, &rect, native_color(fill_color));
             fill(
                 dc,
                 &RECT {
@@ -2836,22 +2974,319 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
             );
         }
     }
-    if side.width > 0 {
-        fill(dc, &to_rect(side), native_color(sidebar.background));
-    }
-    if status.height > 0 {
-        let rect = to_rect(status);
-        fill(dc, &rect, native_color(bar));
+    if bands.sidebar.width > 0 {
         fill(
             dc,
-            &RECT {
-                bottom: rect.top + 1,
-                ..rect
-            },
-            native_color(line),
+            &to_rect(bands.sidebar),
+            native_color(sidebar.background),
         );
     }
+    // The status bar is on the deck, with no rule above it (spec 5.9).
+    if bands.status.height > 0 {
+        fill(dc, &to_rect(bands.status), native_color(bar));
+    }
+    let focused = find.is_some_and(|find| unsafe { GetFocus() } == find);
+    paint_find_field(dc, &bands, theme, colors, focused, fonts.glyph);
+    diagnostics::paint_card(
+        dc,
+        bands.diagnostics,
+        theme,
+        diagnostics::card_colors(theme, colors, severity),
+        bands.dpi,
+    );
+    let left = if sidebar_shown {
+        sidebar.background
+    } else {
+        colors.deck
+    };
+    paint_sheet_corner(dc, &bands, theme, colors, left);
+    paint_status_marks(dc, &bands, marks, theme, colors, fonts.caption);
     true
+}
+
+/// The find field (spec 5.7): a 32-DIP frame with `radius::CONTROL`
+/// corners and a `stroke_strong` border (a 2-DIP `primary` ring while the
+/// box has the focus), and the search glyph `E721` before the box.
+fn paint_find_field(
+    dc: HDC,
+    bands: &Bands,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    focused: bool,
+    glyph_font: Option<windows::Win32::Graphics::Gdi::HFONT>,
+) {
+    use crate::theme::{radius, type_scale};
+    if bands.find.height == 0 {
+        return;
+    }
+    let dpi = bands.dpi;
+    let geometry = crate::find::FindBarGeometry::compute(bands.find, dpi);
+    if geometry.field.width == 0 || geometry.field.height == 0 {
+        return;
+    }
+    let field = to_rect(geometry.field);
+    let glyph_box = to_rect(geometry.glyph);
+    let radius = render2d::px(radius::CONTROL, dpi);
+    let ring = render2d::px(crate::theme::metrics::FOCUS_RING, dpi);
+    const SEARCH: char = '\u{E721}';
+    if theme == EffectiveTheme::HighContrast {
+        use SystemColorRole as S;
+        let window = native_color(ColorSpec::System(S::Window));
+        let (frame, width) = if focused {
+            (native_color(ColorSpec::System(S::Highlight)), ring)
+        } else {
+            (native_color(ColorSpec::System(S::WindowText)), 1)
+        };
+        fill(dc, &field, window);
+        for step in 0..width.max(1) {
+            style::frame_round(dc, &style::inset(&field, step, step), frame, radius);
+        }
+        paint_gdi_glyph(
+            dc,
+            SEARCH,
+            &glyph_box,
+            native_color(ColorSpec::System(S::WindowText)),
+            glyph_font,
+        );
+        return;
+    }
+    let (border, width) = if focused {
+        (colors.primary, ring)
+    } else {
+        (colors.stroke_strong, 1)
+    };
+    let painted = render2d::enabled(theme)
+        && render2d::paint(dc, &field, dpi, |canvas| {
+            canvas.fill(&field, native_color(colors.sheet));
+            canvas.stroke_round(&field, native_color(border), radius, width);
+            canvas.glyph(
+                SEARCH,
+                &glyph_box,
+                native_color(colors.text_secondary),
+                type_scale::ICON_SMALL.size + 2,
+            );
+        });
+    if !painted {
+        fill(dc, &field, native_color(colors.sheet));
+        for step in 0..width.max(1) {
+            style::frame_round(
+                dc,
+                &style::inset(&field, step, step),
+                native_color(border),
+                radius,
+            );
+        }
+        paint_gdi_glyph(
+            dc,
+            SEARCH,
+            &glyph_box,
+            native_color(colors.text_secondary),
+            glyph_font,
+        );
+    }
+}
+
+/// One centred icon glyph with GDI (the fallback and high-contrast paths).
+fn paint_gdi_glyph(
+    dc: HDC,
+    glyph: char,
+    rect: &RECT,
+    color: COLORREF,
+    font: Option<windows::Win32::Graphics::Gdi::HFONT>,
+) {
+    let Some(font) = font else {
+        return;
+    };
+    let mut text: Vec<u16> = glyph.to_string().encode_utf16().collect();
+    let mut area = *rect;
+    // SAFETY: the DC belongs to this WM_ERASEBKGND; the previous font is
+    // selected back.
+    unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        let previous = SelectObject(dc, HGDIOBJ(font.0));
+        style::draw_text(
+            dc,
+            &mut text,
+            &mut area,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        SelectObject(dc, previous);
+    }
+}
+
+/// The sheet's rounded top-left corner (spec 4.1, 3.8 E1): an 8-DIP
+/// quarter circle of the sheet over `left` (the deck or the sidebar) with a
+/// one-pixel `hairline` arc that meets the tab strip's bottom line. Drawn
+/// only when a sheet row (find bar, header or diagnostics) is the sheet's
+/// top: the WebView window is rectangular. Direct2D only: without it, and
+/// in high contrast (deck and sheet are both Window), the corner stays
+/// square.
+fn paint_sheet_corner(
+    dc: HDC,
+    bands: &Bands,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    left: ColorSpec,
+) {
+    if bands.rows.height == 0 || bands.sheet.width == 0 || !render2d::enabled(theme) {
+        return;
+    }
+    let dpi = bands.dpi;
+    let radius = i32::try_from(
+        Dip::SHEET_RADIUS
+            .to_pixels(dpi)
+            .min(bands.rows.height)
+            .min(bands.sheet.width),
+    )
+    .unwrap_or(0);
+    if radius <= 1 {
+        return;
+    }
+    let sheet = to_rect(bands.sheet);
+    let corner = RECT {
+        left: sheet.left,
+        top: sheet.top,
+        right: sheet.left + radius,
+        bottom: sheet.top + radius,
+    };
+    // The arc's shape starts one pixel above and left of the sheet, so the
+    // hairline runs into the tab strip's line; the corner box clips it.
+    let outer = RECT {
+        left: sheet.left - 1,
+        top: sheet.top - 1,
+        right: sheet.left - 1 + radius * 4,
+        bottom: sheet.top - 1 + radius * 4,
+    };
+    let inner = style::inset(&outer, 1, 1);
+    let _ = render2d::paint(dc, &corner, dpi, |canvas| {
+        canvas.fill(&corner, native_color(left));
+        canvas.fill_round(&outer, native_color(colors.hairline), radius);
+        canvas.fill_round(&inner, native_color(colors.sheet), radius - 1);
+    });
+}
+
+/// The status bar's reading-progress meter and interface zoom text (spec
+/// 5.9): a 96 x 4-DIP pill track in `hairline`, the read share in `thread`
+/// with a 6-DIP node at its end; "150%" in `caption` `text_secondary` when
+/// the zoom is not 100 %. High contrast: a one-pixel WindowText track with
+/// a Highlight fill, no node (spec 3.5).
+fn paint_status_marks(
+    dc: HDC,
+    bands: &Bands,
+    marks: SheetMarks,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    caption_font: Option<windows::Win32::Graphics::Gdi::HFONT>,
+) {
+    use crate::theme::type_scale;
+    let dpi = bands.dpi;
+    let parts = bands.status_parts;
+    let high_contrast = theme == EffectiveTheme::HighContrast;
+    let zoom = crate::zoom::percent();
+    let zoom_text = (parts.zoom.width > 0 && zoom != 100).then(|| format!("{zoom}%"));
+    let (deck, text) = if high_contrast {
+        (
+            ColorSpec::System(SystemColorRole::Window),
+            ColorSpec::System(SystemColorRole::WindowText),
+        )
+    } else {
+        (colors.deck, colors.text_secondary)
+    };
+    if let Some(label) = zoom_text {
+        let rect = to_rect(parts.zoom);
+        let painted = render2d::enabled(theme)
+            && render2d::paint(dc, &rect, dpi, |canvas| {
+                canvas.fill(&rect, native_color(deck));
+                canvas.text(
+                    &label,
+                    &rect,
+                    native_color(text),
+                    render2d::Font::new(type_scale::CAPTION, render2d::Align::Center),
+                );
+            });
+        if !painted && let Some(font) = caption_font {
+            let mut wide: Vec<u16> = label.encode_utf16().collect();
+            let mut area = rect;
+            // SAFETY: the DC belongs to this WM_ERASEBKGND; the previous
+            // font is selected back.
+            unsafe {
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, native_color(text));
+                let previous = SelectObject(dc, HGDIOBJ(font.0));
+                style::draw_text(
+                    dc,
+                    &mut wide,
+                    &mut area,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+                SelectObject(dc, previous);
+            }
+        }
+    }
+    let Some(percent) = marks.meter else {
+        return;
+    };
+    if parts.meter.width == 0 || parts.meter.height == 0 {
+        return;
+    }
+    let track = to_rect(parts.meter);
+    let filled = i32::try_from(crate::layout::meter_fill(parts.meter.width, percent)).unwrap_or(0);
+    let fill_rect = RECT {
+        right: track.left + filled,
+        ..track
+    };
+    if high_contrast {
+        use SystemColorRole as S;
+        let frame = unsafe { CreateSolidBrush(native_color(ColorSpec::System(S::WindowText))) };
+        if !frame.is_invalid() {
+            // SAFETY: a brush made above, deleted after use.
+            unsafe {
+                FrameRect(dc, &track, frame);
+                let _ = DeleteObject(HGDIOBJ(frame.0));
+            }
+        }
+        // Inside the one-pixel track frame.
+        fill(
+            dc,
+            &style::inset(&fill_rect, 1, 1),
+            native_color(ColorSpec::System(S::Highlight)),
+        );
+        return;
+    }
+    let node = render2d::px(Dip::METER_NODE.0, dpi);
+    let centre_y = (track.top + track.bottom) / 2;
+    let node_x = track.left + filled;
+    let node_rect = RECT {
+        left: node_x - node / 2,
+        top: centre_y - node / 2,
+        right: node_x - node / 2 + node,
+        bottom: centre_y - node / 2 + node,
+    };
+    // The paint box holds the node where it overhangs the track.
+    let bounds = RECT {
+        left: track.left - node,
+        top: track.top.min(node_rect.top),
+        right: track.right + node,
+        bottom: track.bottom.max(node_rect.bottom),
+    };
+    let pill = (track.bottom - track.top) / 2;
+    let painted = render2d::enabled(theme)
+        && render2d::paint(dc, &bounds, dpi, |canvas| {
+            canvas.fill(&bounds, native_color(colors.deck));
+            canvas.fill_round(&track, native_color(colors.hairline), pill);
+            if filled > 0 {
+                canvas.fill_round(&fill_rect, native_color(colors.thread), pill);
+            }
+            canvas.fill_round(&node_rect, native_color(colors.thread), node / 2);
+        });
+    if !painted {
+        style::fill_round(dc, &track, native_color(colors.hairline), pill);
+        if filled > 0 {
+            style::fill_round(dc, &fill_rect, native_color(colors.thread), pill);
+        }
+        style::fill_round(dc, &node_rect, native_color(colors.thread), node / 2);
+    }
 }
 
 fn system_prefers_dark() -> bool {

@@ -16,12 +16,38 @@ impl Dip {
     pub const COMPACT_BREAKPOINT: Self = Self(720);
     /// The .NET `CompactWindow` `OpenPaneLength`.
     pub const COMPACT_SIDEBAR_WIDTH: Self = Self(240);
-    /// The status bar: one caption line (12 DIPs), not an interaction
-    /// target (.NET has no status bar; CHROME-16).
-    pub const STATUS_HEIGHT: Self = Self(24);
-    /// The breadcrumb path row above the document: one body-text line with
-    /// 32-DIP buttons, like a repository tree row (Rust edition only).
-    pub const BREADCRUMB_HEIGHT: Self = Self(32);
+    /// The status bar on the deck: one caption line (12 DIPs) and the
+    /// reading-progress meter, not an interaction target (.NET has no
+    /// status bar; CHROME-16; spec 5.9, UI-14).
+    pub const STATUS_HEIGHT: Self = Self(28);
+    /// The document header (breadcrumb path row) at the top of the sheet:
+    /// 28-DIP crumbs centred in a 36-DIP row (spec 5.6, UI-15).
+    pub const BREADCRUMB_HEIGHT: Self = Self(36);
+    /// The deck margin left of the sheet when the sidebar is hidden, so
+    /// the sheet's rounded corner still shows (spec 4.1, UI-14).
+    pub const SHEET_MARGIN: Self = Self(8);
+    /// The sheet's top-left corner radius (`radius::SURFACE`).
+    pub const SHEET_RADIUS: Self = Self(8);
+    /// The diagnostics row: an inset card ([`DIAGNOSTICS_CARD`]) with an
+    /// 8-DIP sheet margin on every side (spec 5.8, UI-17).
+    ///
+    /// [`DIAGNOSTICS_CARD`]: Self::DIAGNOSTICS_CARD
+    pub const DIAGNOSTICS_HEIGHT: Self = Self(64);
+    /// The diagnostics card height: the 44-DIP Close target and a 2-DIP
+    /// band above and below it inside the card's border.
+    pub const DIAGNOSTICS_CARD: Self = Self(48);
+    /// The margin around the diagnostics card.
+    pub const DIAGNOSTICS_MARGIN: Self = Self(8);
+    /// The reading-progress meter in the status bar (spec 5.9).
+    pub const METER_WIDTH: Self = Self(96);
+    pub const METER_HEIGHT: Self = Self(4);
+    /// The node at the meter's fill end.
+    pub const METER_NODE: Self = Self(6);
+    /// The interface zoom text right of the meter ("150%").
+    pub const STATUS_ZOOM_WIDTH: Self = Self(44);
+    /// Space between the status text, the meter and the zoom text, and
+    /// in from each end of the bar.
+    pub const STATUS_GAP: Self = Self(12);
     /// Document tab width bounds (.NET `TabWidthMode="SizeToContent"`
     /// gives tabs of about this size): a tab is at most `TAB_MAX_WIDTH`
     /// wide; with many tabs they shrink equally, below `TAB_MIN_WIDTH` too,
@@ -148,6 +174,11 @@ pub struct ShellLayout {
     /// The breadcrumb path row below the find bar and above the diagnostics
     /// bar; zero height when hidden.
     pub breadcrumb: PixelRect,
+    /// The sheet: the document column between the tab strip and the status
+    /// bar, right of the sidebar (or of the 8-DIP deck margin when the
+    /// sidebar is hidden). The find bar, the breadcrumb row, the
+    /// diagnostics row and the WebView tile it from the top down.
+    pub sheet: PixelRect,
 }
 
 impl ShellLayout {
@@ -172,7 +203,16 @@ impl ShellLayout {
         } else {
             0
         };
-        let content_width = request.client_width.saturating_sub(sidebar_width);
+        // The sheet starts at the sidebar's right edge; without the sidebar
+        // an 8-DIP deck margin keeps its rounded corner visible.
+        let sheet_x = if request.sidebar_visible {
+            sidebar_width
+        } else {
+            request
+                .client_width
+                .min(Dip::SHEET_MARGIN.to_pixels(request.dpi))
+        };
+        let content_width = request.client_width.saturating_sub(sheet_x);
         let content_height = content_bottom.saturating_sub(content_top);
         let splitter_width = sidebar_width.min(Dip::SPLITTER_WIDTH.to_pixels(request.dpi));
         // The find bar is the first row of the document column (.NET
@@ -197,7 +237,7 @@ impl ShellLayout {
             content_height
                 .saturating_sub(find_height)
                 .saturating_sub(breadcrumb_height)
-                .min(target)
+                .min(Dip::DIAGNOSTICS_HEIGHT.to_pixels(request.dpi))
         } else {
             0
         };
@@ -226,13 +266,13 @@ impl ShellLayout {
                 ..PixelRect::default()
             },
             webview: PixelRect {
-                x: sidebar_width,
+                x: sheet_x,
                 y: document_top,
                 width: content_width,
                 height: document_height,
             },
             find_bar: PixelRect {
-                x: sidebar_width,
+                x: sheet_x,
                 y: content_top,
                 width: content_width,
                 height: find_height,
@@ -250,17 +290,144 @@ impl ShellLayout {
                 height: content_height,
             },
             diagnostics: PixelRect {
-                x: sidebar_width,
+                x: sheet_x,
                 y: diagnostics_top,
                 width: content_width,
                 height: diagnostics_height,
             },
             breadcrumb: PixelRect {
-                x: sidebar_width,
+                x: sheet_x,
                 y: breadcrumb_top,
                 width: content_width,
                 height: breadcrumb_height,
             },
+            sheet: PixelRect {
+                x: sheet_x,
+                y: content_top,
+                width: content_width,
+                height: content_height,
+            },
         }
     }
+
+    /// The rows above the WebView inside the sheet (find bar, breadcrumb
+    /// and diagnostics rows): from the sheet top to the WebView top. Zero
+    /// height when none is shown.
+    pub fn sheet_rows(&self) -> PixelRect {
+        PixelRect {
+            height: self.webview.y.saturating_sub(self.sheet.y),
+            ..self.sheet
+        }
+    }
+}
+
+/// The diagnostics card inside the diagnostics row: an 8-DIP margin on
+/// every side, at most [`Dip::DIAGNOSTICS_CARD`] high (spec 5.8). Smaller
+/// rows (a tiny client) shrink the margin first, then the card.
+pub fn diagnostics_card(row: PixelRect, dpi: u32) -> PixelRect {
+    let margin = Dip::DIAGNOSTICS_MARGIN
+        .to_pixels(dpi)
+        .min(row.width / 4)
+        .min(
+            row.height
+                .saturating_sub(Dip::DIAGNOSTICS_CARD.to_pixels(dpi))
+                / 2,
+        );
+    PixelRect {
+        x: row.x.saturating_add(margin),
+        y: row.y.saturating_add(margin),
+        width: row.width.saturating_sub(margin.saturating_mul(2)),
+        height: row
+            .height
+            .saturating_sub(margin.saturating_mul(2))
+            .min(Dip::DIAGNOSTICS_CARD.to_pixels(dpi)),
+    }
+}
+
+/// The parts of the status bar (spec 5.9): the status text at the left,
+/// then, right-aligned, the reading-progress meter and the interface zoom
+/// text. Every part is inside `bar` and none overlaps another.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StatusParts {
+    /// The status text control (1005).
+    pub text: PixelRect,
+    /// The meter track, [`Dip::METER_HEIGHT`] high and centred; zero width
+    /// when the bar is too narrow for it.
+    pub meter: PixelRect,
+    /// The zoom text box; zero width when the zoom is 100 % or the bar is
+    /// too narrow.
+    pub zoom: PixelRect,
+}
+
+/// Lays out `bar`: 12 DIPs in from each end, 12 between the parts. The
+/// meter and the zoom text give way (zoom first) when the text would get
+/// less than half of the bar.
+pub fn status_parts(bar: PixelRect, dpi: u32, zoom_shown: bool) -> StatusParts {
+    let gap = Dip::STATUS_GAP.to_pixels(dpi);
+    let inset = gap.min(bar.width / 2);
+    let inner_x = bar.x.saturating_add(inset);
+    let inner_width = bar.width.saturating_sub(inset.saturating_mul(2));
+    let meter_slot = Dip::METER_WIDTH.to_pixels(dpi).saturating_add(gap);
+    let zoom_slot = Dip::STATUS_ZOOM_WIDTH.to_pixels(dpi).saturating_add(gap);
+    let fits = |reserved: u32| reserved <= inner_width / 2;
+    let (show_meter, show_zoom) = if zoom_shown && fits(meter_slot + zoom_slot) {
+        (true, true)
+    } else {
+        (fits(meter_slot), false)
+    };
+    let reserved = u32::from(show_meter) * meter_slot + u32::from(show_zoom) * zoom_slot;
+    let right = inner_x.saturating_add(inner_width);
+    let zoom = if show_zoom {
+        let width = Dip::STATUS_ZOOM_WIDTH.to_pixels(dpi);
+        PixelRect {
+            x: right.saturating_sub(width),
+            y: bar.y,
+            width,
+            height: bar.height,
+        }
+    } else {
+        PixelRect {
+            x: right,
+            y: bar.y,
+            ..PixelRect::default()
+        }
+    };
+    let meter = if show_meter {
+        let width = Dip::METER_WIDTH.to_pixels(dpi);
+        let height = Dip::METER_HEIGHT.to_pixels(dpi).min(bar.height);
+        let end = if show_zoom {
+            zoom.x.saturating_sub(gap)
+        } else {
+            right
+        };
+        PixelRect {
+            x: end.saturating_sub(width),
+            y: bar.y + bar.height.saturating_sub(height) / 2,
+            width,
+            height,
+        }
+    } else {
+        PixelRect {
+            x: right,
+            y: bar.y,
+            ..PixelRect::default()
+        }
+    };
+    StatusParts {
+        text: PixelRect {
+            x: inner_x,
+            y: bar.y,
+            width: inner_width.saturating_sub(reserved),
+            height: bar.height,
+        },
+        meter,
+        zoom,
+    }
+}
+
+/// The filled length of a `track`-pixel meter at `percent` (0 to 100,
+/// larger values count as 100), rounded down.
+pub fn meter_fill(track: u32, percent: u8) -> u32 {
+    let percent = u32::from(percent.min(100));
+    u32::try_from(u64::from(track) * u64::from(percent) / 100).unwrap_or(track)
 }

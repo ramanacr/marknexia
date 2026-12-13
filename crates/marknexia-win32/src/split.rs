@@ -18,12 +18,12 @@ pub const PANE_TAB_ID: u64 = 1 << 52;
 /// The narrowest a pane gets while the document area is wide enough for
 /// two of them; a narrower area is shared equally.
 pub const MIN_PANE_WIDTH: Dip = Dip(240);
-/// The divider between the panes: wide enough to grab, and a keyboard
-/// stop.
+/// The divider between the panes: the 8-DIP deck gutter between the two
+/// sheets is its hit area (spec 5.10), and a keyboard stop.
 pub const DIVIDER_WIDTH: Dip = Dip(8);
-/// The focused pane's top band (the accent color) and the other pane's
-/// band (the border color).
-pub const PANE_BAND: Dip = Dip(3);
+/// The pane band: the thread (2 DIPs) along the top of the pane the reader
+/// works in; the other pane shows its sheet there (spec 5.10, UI-18).
+pub const PANE_BAND: Dip = Dip(2);
 /// Left and Right on the divider: 2 percent of the width; with Ctrl, 10.
 pub const KEY_STEP: u16 = 20;
 pub const LARGE_KEY_STEP: u16 = 100;

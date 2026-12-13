@@ -372,8 +372,16 @@ fn layout_uses_the_persisted_sidebar_width_and_carves_the_diagnostics_bar() {
     assert_eq!(wide.splitter.width, Dip::SPLITTER_WIDTH.to_pixels(144));
     assert_eq!(wide.splitter.right(), wide.sidebar.right());
     assert_eq!(wide.splitter.height, wide.sidebar.height);
-    // The diagnostics bar sits above the document and meets the target.
-    assert_eq!(wide.diagnostics.height, target);
+    // The diagnostics row sits above the document (UI-17): 64 DIPs, an
+    // inset card that holds the 44-DIP target.
+    assert_eq!(
+        wide.diagnostics.height,
+        Dip::DIAGNOSTICS_HEIGHT.to_pixels(144)
+    );
+    assert!(
+        marknexia_win32::layout::diagnostics_card(wide.diagnostics, 144).height > target,
+        "the card holds the Close target"
+    );
     assert_eq!(wide.diagnostics.y, wide.sidebar.y);
     assert_eq!(wide.diagnostics.x, wide.webview.x);
     assert_eq!(wide.webview.y, wide.diagnostics.bottom());
@@ -386,7 +394,9 @@ fn layout_uses_the_persisted_sidebar_width_and_carves_the_diagnostics_bar() {
     );
     assert_eq!(hidden.sidebar.width, 0);
     assert_eq!(hidden.splitter.width, 0);
-    assert_eq!(hidden.diagnostics.width, 1200);
+    // Without the sidebar the sheet keeps its 8-DIP deck margin (UI-14).
+    assert_eq!(hidden.diagnostics.x, 8);
+    assert_eq!(hidden.diagnostics.width, 1192);
 }
 
 #[test]
