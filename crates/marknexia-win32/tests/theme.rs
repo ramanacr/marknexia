@@ -339,3 +339,43 @@ fn every_preference_keeps_its_page_theme_also_under_high_contrast() {
         );
     }
 }
+
+/// The diagnostics card (spec 5.8, UI-17): the severity tone at 10 % over
+/// the sheet; text keeps 4.5:1 and the tone glyph 3:1 on it in every
+/// brand theme. High contrast never blends system colours.
+#[test]
+fn the_diagnostics_card_tint_keeps_text_readable() {
+    assert_eq!(
+        ColorSpec::Rgb(0xFFFFFF).mix(ColorSpec::Rgb(0x000000), 10),
+        ColorSpec::Rgb(0xE6E6E6)
+    );
+    assert_eq!(
+        ColorSpec::Rgb(0x102030).mix(ColorSpec::Rgb(0x102030), 35),
+        ColorSpec::Rgb(0x102030)
+    );
+    assert_eq!(
+        ColorSpec::Rgb(0x000000).mix(ColorSpec::Rgb(0xFFFFFF), 100),
+        ColorSpec::Rgb(0xFFFFFF)
+    );
+    let window = ColorSpec::System(SystemColorRole::Window);
+    assert_eq!(window.mix(ColorSpec::Rgb(0xFF0000), 10), window);
+    for theme in [
+        EffectiveTheme::Light,
+        EffectiveTheme::Dark,
+        EffectiveTheme::Sepia,
+        EffectiveTheme::Dusk,
+    ] {
+        let colors = palette(theme);
+        for tone in [colors.info, colors.warning, colors.danger] {
+            let card = colors.sheet.mix(tone, 10);
+            assert!(
+                contrast(colors.text, card) >= 4.5,
+                "{theme:?}: text on the {tone:?} card"
+            );
+            assert!(
+                contrast(tone, card) >= 3.0,
+                "{theme:?}: the {tone:?} glyph on its card"
+            );
+        }
+    }
+}

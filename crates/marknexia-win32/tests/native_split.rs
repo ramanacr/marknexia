@@ -242,6 +242,30 @@ fn side_by_side_names_both_panes_and_the_divider_resizes_them() {
         unsafe { divider.CurrentIsKeyboardFocusable() }.is_ok_and(|value| value.as_bool()),
         "the divider is a keyboard stop"
     );
+    // The divider is the 8-DIP deck gutter between the two sheets: its
+    // whole width is the hit area (spec 5.10, UI-18). The panes meet it.
+    let dpi = f64::from(unsafe { GetDpiForWindow(shell.hwnd) });
+    let gutter = (8.0 * dpi / 96.0).ceil() as i32;
+    assert!(
+        (width(&divider) - gutter).abs() <= 1,
+        "the divider is {} px wide; expected the {gutter}-px gutter",
+        width(&divider)
+    );
+    let (left_box, divider_box, right_box) = unsafe {
+        (
+            left.CurrentBoundingRectangle().expect("left bounds"),
+            divider.CurrentBoundingRectangle().expect("divider bounds"),
+            right.CurrentBoundingRectangle().expect("right bounds"),
+        )
+    };
+    assert_eq!(
+        left_box.right, divider_box.left,
+        "the left pane meets the divider"
+    );
+    assert_eq!(
+        divider_box.right, right_box.left,
+        "the divider meets the right pane"
+    );
     let minimum = shell.minimum_pane();
     for (pane, label) in [(&left, "left"), (&right, "right")] {
         assert!(

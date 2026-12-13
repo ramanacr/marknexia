@@ -145,7 +145,7 @@ pub(super) fn layout(
     controls: &BreadcrumbControls,
     model: &Breadcrumb,
     row: PixelRect,
-    font: HFONT,
+    (font, document_font): (HFONT, HFONT),
     dpi: u32,
 ) {
     let visible = row.height > 0 && row.width > 0;
@@ -156,7 +156,8 @@ pub(super) fn layout(
         return;
     }
     let pad = chrome::dip(PAD, dpi);
-    let chevron = text_width(host, font, CHEVRON);
+    // The separator glyph box (spec 5.6: `E76C`, 12 DIPs).
+    let chevron = chrome::dip(CHEVRON_BOX, dpi);
     let natural: Vec<u32> = model
         .crumbs
         .iter()
@@ -167,7 +168,7 @@ pub(super) fn layout(
                 + chrome::dip(GAP, dpi)
         })
         .collect();
-    let document = text_width(host, font, &model.document) + pad * 2;
+    let document = text_width(host, document_font, &model.document) + pad * 2;
     let (slots, document_slot) = plan_slots(
         &natural,
         document,
@@ -176,6 +177,10 @@ pub(super) fn layout(
         chrome::dip(MIN_CRUMB, dpi),
         chrome::dip(MIN_DOCUMENT, dpi),
     );
+    // Crumbs are 28 DIPs high, centred in the 36-DIP row (spec 5.6), so
+    // the sheet's rounded corner and the row's hairline stay clear.
+    let height = chrome::dip(CRUMB_HEIGHT, dpi).min(row.height);
+    let top = row.y + row.height.saturating_sub(height) / 2;
     for (index, window) in controls.crumbs.iter().enumerate() {
         match slots.get(index).filter(|slot| slot.width > 0) {
             Some(slot) => {
@@ -183,10 +188,9 @@ pub(super) fn layout(
                     *window,
                     PixelRect {
                         x: row.x + slot.x,
-                        y: row.y,
-                        // The band's bottom line stays under the buttons.
+                        y: top,
                         width: slot.width,
-                        height: row.height.saturating_sub(1),
+                        height,
                     },
                 );
                 chrome::show(*window, true);
@@ -198,9 +202,9 @@ pub(super) fn layout(
         controls.document,
         PixelRect {
             x: row.x + document_slot.x,
-            y: row.y,
+            y: top,
             width: document_slot.width,
-            height: row.height.saturating_sub(1),
+            height,
         },
     );
     chrome::show(
@@ -211,6 +215,12 @@ pub(super) fn layout(
 
 /// Space left of the first segment, in DIPs.
 const INSET: u32 = 4;
+/// A crumb's height inside the row (spec 5.6).
+const CRUMB_HEIGHT: u32 = 28;
+/// The separator glyph box: `E76C` at `type_scale::ICON_SMALL`.
+const CHEVRON_BOX: u32 = 12;
+/// The separator glyph (Segoe Fluent Icons `ChevronRight`).
+const CHEVRON_GLYPH: char = '\u{E76C}';
 /// Space left of a segment's text, in DIPs.
 const PAD: u32 = 8;
 /// Space around the separator, in DIPs.
@@ -220,10 +230,12 @@ const MIN_CRUMB: u32 = 56;
 /// The narrowest the document name gets before folder buttons shrink.
 const MIN_DOCUMENT: u32 = 96;
 
-/// Paints one folder button: the label in the secondary text color (the
-/// primary color while hovered or pressed), a rounded hover face, the
-/// chevron separator at its right, and a focus ring while the button has
-/// keyboard focus. High contrast uses Window, WindowText and Highlight.
+/// Paints one folder button (spec 5.6, UI-15): the label in `body`
+/// `text_secondary` (`text` while hovered or pressed), a `radius::CONTROL`
+/// face in `sheet_subtle` on hover (`deck_hover` pressed), the chevron
+/// `E76C` (12 DIPs, `text_tertiary`) at its right, and a 2-DIP `primary`
+/// focus ring while the button has keyboard focus. Direct2D outside high
+/// contrast; GDI there (Window, WindowText and Highlight) and as fallback.
 pub(super) fn draw_crumb(
     item: &DRAWITEMSTRUCT,
     theme: EffectiveTheme,
@@ -237,9 +249,94 @@ pub(super) fn draw_crumb(
     let hot = style::hot(item.hwndItem).is_some();
     let focus = item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0;
     let high_contrast = theme == EffectiveTheme::HighContrast;
+    let rect = item.rcItem;
+    // The face leaves room for the 2-DIP ring inside the button.
+    let separator = RECT {
+        left: (rect.right - px(GAP) - px(CHEVRON_BOX)).max(rect.left),
+        right: (rect.right - px(GAP)).max(rect.left),
+        ..rect
+    };
+    let body = RECT {
+        right: (separator.left - px(GAP)).max(rect.left),
+        ..style::inset(&rect, 1, 1)
+    };
+    let label = RECT {
+        left: rect.left + px(PAD),
+        right: (body.right - px(GAP)).max(rect.left + px(PAD)),
+        ..rect
+    };
+    if !high_contrast {
+        let face = if pressed {
+            Some(colors.deck_hover)
+        } else if hot {
+            Some(colors.sheet_subtle)
+        } else {
+            None
+        };
+        let label_color = if hot || pressed {
+            colors.text
+        } else {
+            colors.text_secondary
+        };
+        let radius = px(crate::theme::radius::CONTROL);
+        let painted = super::render2d::enabled(theme)
+            && super::render2d::paint(item.hDC, &rect, dpi, |canvas| {
+                canvas.fill(&rect, native_color(colors.sheet));
+                if let Some(face) = face {
+                    canvas.fill_round(&body, native_color(face), radius);
+                }
+                canvas.text(
+                    label_text,
+                    &label,
+                    native_color(label_color),
+                    super::render2d::Font::new(
+                        crate::theme::type_scale::BODY,
+                        super::render2d::Align::Leading,
+                    ),
+                );
+                canvas.glyph(
+                    CHEVRON_GLYPH,
+                    &separator,
+                    native_color(colors.text_tertiary),
+                    crate::theme::type_scale::ICON_SMALL.size,
+                );
+                if focus {
+                    canvas.focus_ring(&body, native_color(colors.primary), radius);
+                }
+            });
+        if painted {
+            return;
+        }
+    }
+    draw_crumb_gdi(
+        item,
+        theme,
+        colors,
+        font,
+        dpi,
+        label_text,
+        (body, label, separator),
+    );
+}
+
+/// The GDI path of [`draw_crumb`]: high contrast, or no Direct2D.
+fn draw_crumb_gdi(
+    item: &DRAWITEMSTRUCT,
+    theme: EffectiveTheme,
+    colors: Palette,
+    font: HFONT,
+    dpi: u32,
+    label_text: &str,
+    (body, label_box, separator): (RECT, RECT, RECT),
+) {
+    let px = |value: u32| i32::try_from(chrome::dip(value, dpi)).unwrap_or(0);
+    let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
+    let hot = style::hot(item.hwndItem).is_some();
+    let focus = item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0;
+    let high_contrast = theme == EffectiveTheme::HighContrast;
     let dc = item.hDC;
     let rect = item.rcItem;
-    let (background, face, label_color, ring) = if high_contrast {
+    let (background, face, label_color, chevron_color, ring) = if high_contrast {
         use ColorSpec::System;
         use SystemColorRole as S;
         (
@@ -254,6 +351,7 @@ pub(super) fn draw_crumb(
             } else {
                 System(S::WindowText)
             },
+            System(S::WindowText),
             System(S::WindowText),
         )
     } else {
@@ -271,20 +369,21 @@ pub(super) fn draw_crumb(
             } else {
                 colors.text_secondary
             },
-            colors.text,
+            colors.text_tertiary,
+            colors.primary,
         )
     };
+    let radius = px(crate::theme::radius::CONTROL);
     fill(dc, &rect, native_color(background));
-    let body = style::inset(&rect, px(2), px(3));
     if let Some(face) = face {
-        style::fill_round(dc, &body, native_color(face), px(4));
+        style::fill_round(dc, &body, native_color(face), radius);
     }
     if high_contrast && hot && !pressed {
         style::frame_round(
             dc,
             &body,
             native_color(ColorSpec::System(SystemColorRole::Highlight)),
-            px(4),
+            radius,
         );
     }
     let mut label: Vec<u16> = label_text.encode_utf16().collect();
@@ -294,28 +393,7 @@ pub(super) fn draw_crumb(
     unsafe {
         SetBkMode(dc, TRANSPARENT);
         let previous = SelectObject(dc, HGDIOBJ(font.0));
-        // The chevron is as wide as its text plus the gap on each side.
-        let mut measure = RECT::default();
-        style::draw_text(
-            dc,
-            &mut chevron,
-            &mut measure,
-            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        let chevron_width = measure.right - measure.left;
-        let separator = RECT {
-            left: (rect.right - px(GAP) - chevron_width).max(rect.left),
-            right: (rect.right - px(GAP)).max(rect.left),
-            ..rect
-        };
-        SetTextColor(
-            dc,
-            native_color(if high_contrast {
-                ColorSpec::System(SystemColorRole::WindowText)
-            } else {
-                colors.text_secondary
-            }),
-        );
+        SetTextColor(dc, native_color(chevron_color));
         let mut area = separator;
         style::draw_text(
             dc,
@@ -324,11 +402,7 @@ pub(super) fn draw_crumb(
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
         SetTextColor(dc, native_color(label_color));
-        let mut area = RECT {
-            left: rect.left + px(PAD),
-            right: (separator.left - px(GAP)).max(rect.left + px(PAD)),
-            ..rect
-        };
+        let mut area = label_box;
         style::draw_text(
             dc,
             &mut label,
@@ -340,7 +414,7 @@ pub(super) fn draw_crumb(
     if focus {
         // A 2-pixel focus ring, as the toolbar buttons.
         let ring = native_color(ring);
-        style::frame_round(dc, &style::inset(&body, -1, -1), ring, px(5));
-        style::frame_round(dc, &body, ring, px(4));
+        style::frame_round(dc, &body, ring, radius);
+        style::frame_round(dc, &style::inset(&body, 1, 1), ring, radius);
     }
 }

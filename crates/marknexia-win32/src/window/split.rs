@@ -73,7 +73,7 @@ use crate::{
         PANE_BAND, PANE_TAB_ID, Pane, SplitRects, SyncGuard, apply_divider_key, divider_key,
         divider_value, f6_moves_to_right_pane, ratio_from_pointer, split_rects,
     },
-    theme::{EffectiveTheme, palette},
+    theme::{ColorSpec, EffectiveTheme, SystemColorRole, palette},
 };
 
 /// View > Side by side (a check item).
@@ -82,6 +82,9 @@ pub(super) const MENU_SIDE_BY_SIDE: usize = 2180;
 pub(super) const MENU_OPEN_RIGHT: usize = 2181;
 /// View > Synchronize scrolling (a check item; grayed while not split).
 pub(super) const MENU_SYNC_SCROLL: usize = 2182;
+
+/// `WM_MOUSELEAVE` (after `TrackMouseEvent` with `TME_LEAVE`).
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const PANE_CLASS: PCWSTR = w!("MarknexiaRustDocumentPane");
 const DIVIDER_CLASS: PCWSTR = w!("MarknexiaRustDocumentDivider");
@@ -1000,6 +1003,9 @@ unsafe extern "system" fn pane_proc(
     }
 }
 
+/// A pane is a sheet (spec 5.10, UI-18): the controller fills it below a
+/// 2-DIP band that shows the thread in the pane the reader works in, and
+/// the sheet colour in the other. High contrast: Highlight and Window.
 fn paint_pane(hwnd: HWND) {
     let colors = shell_of(hwnd).and_then(state_of).and_then(|state| {
         state.try_borrow().ok().map(|state| {
@@ -1017,24 +1023,56 @@ fn paint_pane(hwnd: HWND) {
     if let (Some((colors, theme, focused, dpi)), Ok(())) =
         (colors, unsafe { GetClientRect(hwnd, &mut client) })
     {
-        fill(dc, &client, native_color(colors.deck));
-        let band = i32::try_from(PANE_BAND.to_pixels(dpi)).unwrap_or(3);
-        let color = match (focused, theme) {
-            (true, _) => colors.primary,
-            (false, EffectiveTheme::HighContrast) => colors.deck,
-            (false, _) => colors.hairline,
+        let (sheet, thread) = if theme == EffectiveTheme::HighContrast {
+            (
+                ColorSpec::System(SystemColorRole::Window),
+                ColorSpec::System(SystemColorRole::Highlight),
+            )
+        } else {
+            (colors.sheet, colors.thread)
         };
-        fill(
-            dc,
-            &RECT {
-                bottom: client.top + band,
-                ..client
-            },
-            native_color(color),
-        );
+        fill(dc, &client, native_color(sheet));
+        if focused {
+            let band = i32::try_from(PANE_BAND.to_pixels(dpi)).unwrap_or(2);
+            fill(
+                dc,
+                &RECT {
+                    bottom: client.top + band,
+                    ..client
+                },
+                native_color(thread),
+            );
+        }
     }
     // SAFETY: ends the paint started above.
     let _ = unsafe { EndPaint(hwnd, &paint) };
+}
+
+thread_local! {
+    /// The pointer is over the divider (it shows its line and grip).
+    static DIVIDER_HOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The pointer entered the divider: ask for `WM_MOUSELEAVE` and repaint.
+fn divider_hover(hwnd: HWND, hot: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
+    if DIVIDER_HOT.with(|cell| cell.replace(hot)) == hot {
+        return;
+    }
+    if hot {
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        // SAFETY: a live local structure for this thread's own window.
+        let _ = unsafe { TrackMouseEvent(&mut track) };
+    }
+    // SAFETY: repaint request for this thread's own window.
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
 }
 
 fn key_down(key: u16) -> bool {
@@ -1081,9 +1119,14 @@ unsafe extern "system" fn divider_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            divider_hover(hwnd, true);
             if let Some(shell) = shell {
                 drag(shell);
             }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            divider_hover(hwnd, false);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -1098,6 +1141,8 @@ unsafe extern "system" fn divider_proc(
             {
                 state.split.dragging = false;
             }
+            // SAFETY: repaint request for this thread's own window.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -1202,32 +1247,96 @@ fn set_ratio(shell: HWND, ratio: u16) {
     reflow(shell, dpi);
 }
 
-/// The divider: the window surface with a one-pixel line in the middle;
-/// the accent color while it has the keyboard focus (Highlight in high
-/// contrast).
+/// The divider is the 8-DIP `deck` gutter between the two sheets (spec
+/// 5.10, UI-18). While the pointer is over it, during a drag and with the
+/// keyboard focus it shows a 2-DIP `primary` line and, in its middle, a
+/// grip of three 4-DIP dots 24 DIPs long; the keyboard focus adds the
+/// 2-DIP focus ring. High contrast: Window and Highlight (GDI).
 fn paint_divider(hwnd: HWND) {
-    let colors = shell_of(hwnd)
-        .and_then(state_of)
-        .and_then(|state| state.try_borrow().ok().map(|state| palette(state.theme)));
+    let looks = shell_of(hwnd).and_then(state_of).and_then(|state| {
+        state.try_borrow().ok().map(|state| {
+            (
+                palette(state.theme),
+                state.theme,
+                state.dpi,
+                state.split.dragging,
+            )
+        })
+    });
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: BeginPaint/EndPaint pair for this window's WM_PAINT.
     let dc = unsafe { BeginPaint(hwnd, &mut paint) };
     let mut client = RECT::default();
     // SAFETY: the client rectangle of this thread's own window.
-    if let (Some(colors), Ok(())) = (colors, unsafe { GetClientRect(hwnd, &mut client) }) {
+    if let (Some((colors, theme, dpi, dragging)), Ok(())) =
+        (looks, unsafe { GetClientRect(hwnd, &mut client) })
+    {
         // SAFETY: reads this thread's focus window.
         let focused = unsafe { GetFocus() } == hwnd;
-        if focused {
-            fill(dc, &client, native_color(colors.primary));
+        let active = focused || dragging || DIVIDER_HOT.with(std::cell::Cell::get);
+        let high_contrast = theme == EffectiveTheme::HighContrast;
+        let (deck, line) = if high_contrast {
+            (
+                ColorSpec::System(SystemColorRole::Window),
+                ColorSpec::System(SystemColorRole::Highlight),
+            )
         } else {
-            fill(dc, &client, native_color(colors.deck));
-            let middle = (client.left + client.right) / 2;
-            let line = RECT {
-                left: middle,
-                right: middle + 1,
-                ..client
-            };
-            fill(dc, &line, native_color(colors.hairline));
+            (colors.deck, colors.primary)
+        };
+        let px = |value: u32| super::render2d::px(value, dpi);
+        let middle = (client.left + client.right) / 2;
+        let width = px(crate::theme::metrics::THREAD_WIDTH).min(client.right - client.left);
+        let bar = RECT {
+            left: middle - width / 2,
+            right: middle - width / 2 + width,
+            ..client
+        };
+        let centre = (client.top + client.bottom) / 2;
+        let dot = px(4).min(client.right - client.left);
+        let dots: Vec<RECT> = [-1, 0, 1]
+            .iter()
+            .map(|step| {
+                let y = centre + step * px(10) - dot / 2;
+                RECT {
+                    left: middle - dot / 2,
+                    top: y,
+                    right: middle - dot / 2 + dot,
+                    bottom: y + dot,
+                }
+            })
+            .collect();
+        let painted = !high_contrast
+            && super::render2d::paint(dc, &client, dpi, |canvas| {
+                canvas.fill(&client, native_color(deck));
+                if active {
+                    canvas.fill(&bar, native_color(line));
+                    for dot in &dots {
+                        canvas.fill_round(dot, native_color(line), dot.right - dot.left);
+                    }
+                }
+                if focused {
+                    canvas.focus_ring(&client, native_color(line), px(4));
+                }
+            });
+        if !painted {
+            fill(dc, &client, native_color(deck));
+            if active {
+                fill(dc, &bar, native_color(line));
+                for dot in &dots {
+                    fill(dc, dot, native_color(line));
+                }
+            }
+            if focused {
+                let ring = px(crate::theme::metrics::FOCUS_RING);
+                for step in 0..ring.max(1) {
+                    super::style::frame_round(
+                        dc,
+                        &super::style::inset(&client, step, step),
+                        native_color(line),
+                        0,
+                    );
+                }
+            }
         }
     }
     // SAFETY: ends the paint started above.

@@ -114,6 +114,26 @@ pub enum ColorSpec {
     System(SystemColorRole),
 }
 
+impl ColorSpec {
+    /// `tone` laid over `self` at `percent` (0 to 100) opacity, as one
+    /// opaque colour (the diagnostics card: tone at 10 % over the sheet,
+    /// its border at 35 %; spec 5.8). A system colour is never blended:
+    /// high contrast keeps `self`.
+    #[must_use]
+    pub fn mix(self, tone: Self, percent: u32) -> Self {
+        let (Self::Rgb(base), Self::Rgb(tone)) = (self, tone) else {
+            return self;
+        };
+        let percent = percent.min(100);
+        let channel = |shift: u32| {
+            let base = (base >> shift) & 0xff;
+            let tone = (tone >> shift) & 0xff;
+            ((base * (100 - percent) + tone * percent + 50) / 100) << shift
+        };
+        Self::Rgb(channel(16) | channel(8) | channel(0))
+    }
+}
+
 /// The colour roles of the "Thread" design (`compat/decisions/ui-revamp.md`,
 /// UI-1). The chrome is two layers: the `deck` (command bar, sidebar,
 /// status bar, title band) and the `sheet` (the document column, find bar,

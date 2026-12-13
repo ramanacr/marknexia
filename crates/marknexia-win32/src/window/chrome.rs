@@ -272,6 +272,8 @@ pub(super) struct Fonts {
     pub caption: HFONT,
     /// Section headings, 12 DIPs SemiBold ("Document Map").
     pub heading: HFONT,
+    /// `body_strong`, 14 DIPs SemiBold: the document name in the header.
+    pub strong: HFONT,
     /// Icons, 16 DIPs.
     pub glyph: HFONT,
     /// .NET `BrandDetails`: the name and the tagline.
@@ -287,6 +289,7 @@ impl Fonts {
             text: toolbar::text_font(dpi),
             caption: toolbar::caption_font(dpi),
             heading: toolbar::heading_font(dpi),
+            strong: toolbar::strong_font(dpi),
             glyph: toolbar::glyph_font(dpi),
             brand_name,
             brand_tagline,
@@ -298,6 +301,7 @@ impl Fonts {
             text: self.text,
             caption: self.caption,
             heading: self.heading,
+            strong: self.strong,
             brand_name: self.brand_name,
             brand_tagline: self.brand_tagline,
         }
@@ -310,6 +314,7 @@ impl Drop for Fonts {
             self.text,
             self.caption,
             self.heading,
+            self.strong,
             self.glyph,
             self.brand_name,
             self.brand_tagline,
@@ -323,12 +328,20 @@ impl Drop for Fonts {
     }
 }
 
+/// Font handles for the shell window's background paint.
+#[derive(Clone, Copy)]
+pub(super) struct PaintFonts {
+    pub glyph: Option<HFONT>,
+    pub caption: Option<HFONT>,
+}
+
 /// Font handles copied out of the state for `WM_SETFONT`.
 #[derive(Clone, Copy)]
 struct FontSet {
     text: HFONT,
     caption: HFONT,
     heading: HFONT,
+    strong: HFONT,
     brand_name: HFONT,
     brand_tagline: HFONT,
 }
@@ -682,6 +695,15 @@ impl ChromeState {
         self.fonts.as_ref().map(|fonts| (fonts.glyph, fonts.text))
     }
 
+    /// The fonts the shell window's own paint uses for its GDI fallback
+    /// (the find field glyph, the status bar zoom text).
+    pub(super) fn paint_fonts(&self) -> PaintFonts {
+        PaintFonts {
+            glyph: self.fonts.as_ref().map(|fonts| fonts.glyph),
+            caption: self.fonts.as_ref().map(|fonts| fonts.caption),
+        }
+    }
+
     pub(super) fn text_fonts(&self) -> Option<(HFONT, HFONT)> {
         self.fonts.as_ref().map(|fonts| (fonts.text, fonts.caption))
     }
@@ -752,6 +774,12 @@ impl ChromeState {
     /// `ShellLayoutRequest`).
     pub(super) fn breadcrumb_visible(&self) -> bool {
         self.breadcrumb.is_some()
+    }
+
+    /// The severity of the diagnostics message on show, for the card
+    /// colours the shell window paints (spec 5.8).
+    pub(super) fn diagnostic_severity(&self) -> Option<DiagnosticSeverity> {
+        self.diagnostics.current().map(|message| message.severity)
     }
 
     /// Follows the filter box: `query` (already normalized) replaces the
@@ -1755,7 +1783,7 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
         state.chrome.fonts.as_ref().map(|fonts| {
             (
                 state.chrome.breadcrumb.clone().unwrap_or_default(),
-                fonts.text,
+                (fonts.text, fonts.strong),
             )
         })
     });
@@ -1779,13 +1807,13 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
             let _ = InvalidateRect(Some(shell.command), None, true);
             let _ = InvalidateRect(Some(controls.toolbar.folder), None, true);
         }
-        if let Some((model, font)) = &breadcrumb {
+        if let Some((model, fonts)) = &breadcrumb {
             crumbs::layout(
                 hwnd,
                 &controls.breadcrumb,
                 model,
                 layout.breadcrumb,
-                *font,
+                *fonts,
                 dpi,
             );
         }
@@ -2086,7 +2114,7 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             palette(state.theme),
             (fonts.glyph, fonts.text, fonts.caption),
             state.dpi,
-            (id == ID_DIAGNOSTIC_ICON)
+            matches!(id, ID_DIAGNOSTIC_ICON | ID_DIAGNOSTIC_CLOSE)
                 .then(|| state.chrome.diagnostics.current().cloned())
                 .flatten(),
             state.chrome.compact == Some(true),
@@ -2114,7 +2142,12 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             item,
             theme,
             colors,
-            diagnostics::background(theme, colors),
+            diagnostics::card_colors(
+                theme,
+                colors,
+                message.as_ref().map(|message| message.severity),
+            )
+            .fill,
             '\u{E711}',
             None,
             buttons,
@@ -2188,10 +2221,14 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
     let id =
         usize::try_from(unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(control) })
             .ok()?;
-    let (theme, colors) = {
+    let (theme, colors, severity) = {
         let state = state_of(hwnd)?;
         let state = state.try_borrow().ok()?;
-        (state.theme, palette(state.theme))
+        (
+            state.theme,
+            palette(state.theme),
+            state.chrome.diagnostic_severity(),
+        )
     };
     let sidebar = style::sidebar_colors(theme, colors);
     let window_pair = (
@@ -2208,6 +2245,7 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
             | ID_BRAND_TAGLINE
             | ID_STATUS
             | ID_FIND_COUNT
+            | ID_DIAGNOSTIC_TEXT
             | crumbs::ID_CRUMB_DOCUMENT,
         )
         | (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER)
@@ -2220,7 +2258,20 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
         (WM_CTLCOLORSTATIC, ID_BRAND_NAME) => (colors.deck, colors.text),
         (WM_CTLCOLORSTATIC, crumbs::ID_CRUMB_DOCUMENT) => (colors.sheet, colors.text),
         (WM_CTLCOLORSTATIC, ID_BRAND_TAGLINE | ID_STATUS) => (colors.deck, colors.text_secondary),
-        (WM_CTLCOLORSTATIC, ID_FIND_COUNT) => (colors.sheet, colors.text_secondary),
+        // "No matches" in the danger colour (spec 5.7).
+        (WM_CTLCOLORSTATIC, ID_FIND_COUNT) => (
+            colors.sheet,
+            if window_text(control) == crate::find::NO_MATCHES {
+                colors.danger
+            } else {
+                colors.text_secondary
+            },
+        ),
+        // The message on the diagnostics card (spec 5.8).
+        (WM_CTLCOLORSTATIC, ID_DIAGNOSTIC_TEXT) => {
+            let card = diagnostics::card_colors(theme, colors, severity);
+            (card.fill, card.text)
+        }
         (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER) => (colors.sheet, colors.text),
         _ => return None,
     };
@@ -2231,18 +2282,6 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
         SetBkColor(dc, background);
     }
     Some(LRESULT(style::brush(background).0 as isize))
-}
-
-/// The foreground color for text on `background`: in high contrast, text on
-/// a button face uses ButtonText (WindowText belongs on Window).
-pub(super) fn readable_on(background: ColorSpec, foreground: ColorSpec) -> ColorSpec {
-    match (background, foreground) {
-        (
-            ColorSpec::System(SystemColorRole::ButtonFace),
-            ColorSpec::System(SystemColorRole::WindowText),
-        ) => ColorSpec::System(SystemColorRole::ButtonText),
-        _ => foreground,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2809,6 +2848,9 @@ fn apply_fonts(
             fonts.brand_tagline
         } else if window == controls.sidebar.header {
             fonts.heading
+        } else if window == controls.breadcrumb.document {
+            // The document name in `body_strong` (spec 5.6).
+            fonts.strong
         } else {
             fonts.text
         };
@@ -4009,7 +4051,10 @@ fn sync_ui(hwnd: HWND) {
     unsafe {
         let _ = InvalidateRect(Some(controls.diagnostics.icon), None, true);
         let _ = InvalidateRect(Some(controls.diagnostics.text), None, true);
+        let _ = InvalidateRect(Some(controls.diagnostics.close), None, true);
     }
+    // The card around them follows the severity (spec 5.8).
+    super::invalidate_sheet_rows(hwnd);
     // The path row: texts and accessible names first, then the layout
     // places the buttons (and opens or closes the row).
     let breadcrumb_changed = snapshot.breadcrumb.is_some();

@@ -61,6 +61,12 @@ impl DetailsState {
         ))
     }
 
+    /// The last scroll report of `tab` (the status bar meter and the
+    /// document header's hairline).
+    pub(super) fn progress(&self, tab: u64) -> Option<ReadProgress> {
+        self.tabs.get(&tab)?.progress
+    }
+
     /// The dialog text for `tab` and the file name for its label.
     fn dialog_text(&self, tab: u64) -> Option<(String, String)> {
         let facts = self.tabs.get(&tab)?;
@@ -120,7 +126,12 @@ impl DetailsState {
             return false;
         };
         let next = Some(ReadProgress { top, max_top });
-        let changed = facts.progress.map(ReadProgress::percent) != next.map(ReadProgress::percent);
+        // The percentage (status text and meter) or whether the page is
+        // scrolled at all (the document header's hairline, spec 5.6).
+        let shown = |progress: Option<ReadProgress>| {
+            progress.map(|progress| (progress.percent(), progress.top > 0))
+        };
+        let changed = shown(facts.progress) != shown(next);
         facts.progress = next;
         changed
     }

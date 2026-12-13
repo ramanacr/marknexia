@@ -594,6 +594,25 @@ fn the_filter_box_reduces_the_tree_and_the_breadcrumb_reveals_folders() {
             .filter(|label| name(label) == "guide.md" && is_onscreen(label))
     });
     assert!(is_onscreen(&document));
+    // The document header (spec 5.6, UI-15): crumbs and the document name
+    // are 28 DIPs high on one line, centred in the 36-DIP row, so the row
+    // keeps 4 DIPs of sheet above them.
+    let crumb = bounds(&root_crumb);
+    let label = bounds(&document);
+    assert_near(
+        f64::from(crumb.bottom - crumb.top),
+        shell.dip_px(28.0),
+        "crumb height",
+    );
+    assert_eq!(
+        (crumb.top, crumb.bottom),
+        (label.top, label.bottom),
+        "the crumbs and the document name share one line"
+    );
+    assert!(
+        label.left >= crumb.right,
+        "the document name follows the crumbs"
+    );
 
     // The filter box has a name and a Value.
     let tree = shell.wait_id("2012", UIA_TreeControlTypeId, "Repository files");
@@ -692,6 +711,27 @@ fn corrupt_settings_show_a_dismissible_warning() {
     assert!(preserved, "the corrupt file is kept beside the new one");
     let close = shell.wait_id("2021", UIA_ButtonControlTypeId, "Close");
     assert_target(&close, shell.minimum_pixels(), true);
+    // The inset card (spec 5.8, UI-17): the message and the 44-DIP Close
+    // target share one row inside the card; Close ends 4 DIPs inside the
+    // card, which ends 8 DIPs inside the sheet (the client's right edge).
+    let text = bounds(&warning);
+    let target = bounds(&close);
+    assert_eq!(
+        (text.top, text.bottom),
+        (target.top, target.bottom),
+        "the message and Close share one row"
+    );
+    assert_near(
+        f64::from(target.bottom - target.top),
+        shell.minimum_pixels(),
+        "Close height",
+    );
+    assert!(text.right <= target.left, "Close follows the message");
+    assert_near(
+        f64::from(shell.client_screen().right - target.right),
+        shell.dip_px(12.0),
+        "Close inset from the sheet's right edge",
+    );
     invoke(&close);
     shell.until("the diagnostics bar to close", || {
         (!is_onscreen(&warning) || name(&warning).is_empty()).then_some(())
@@ -767,6 +807,29 @@ impl Launched {
         f64::from(unsafe { GetDpiForWindow(self.hwnd) })
     }
 
+    /// `dip` DIPs in pixels at the shell's DPI (interface zoom 100 %).
+    fn dip_px(&self, dip: f64) -> f64 {
+        (dip * self.dpi() / 96.0).ceil()
+    }
+
+    /// The shell's client area in screen pixels.
+    fn client_screen(&self) -> RECT {
+        use windows::Win32::{
+            Foundation::POINT, Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::GetClientRect,
+        };
+        let mut client = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut client) }.expect("client rectangle");
+        let mut origin = POINT::default();
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut origin) };
+        RECT {
+            left: client.left + origin.x,
+            top: client.top + origin.y,
+            right: client.right + origin.x,
+            bottom: client.bottom + origin.y,
+        }
+    }
+
     /// A menu command, posted as the menu bar would send it (no input).
     fn post_command(&self, id: usize) {
         unsafe { PostMessageW(Some(self.hwnd), WM_COMMAND, WPARAM(id), LPARAM(0)) }
@@ -832,6 +895,19 @@ impl Launched {
         }
         .expect("resize the shell window");
     }
+}
+
+/// An element's bounding rectangle in screen pixels.
+fn bounds(element: &IUIAutomationElement) -> RECT {
+    unsafe { element.CurrentBoundingRectangle() }.expect("BoundingRectangle")
+}
+
+/// `actual` within one pixel of `expected` (DIP rounding).
+fn assert_near(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 1.0,
+        "{what}: {actual} px, expected {expected} px"
+    );
 }
 
 fn width_of(element: &IUIAutomationElement) -> f64 {

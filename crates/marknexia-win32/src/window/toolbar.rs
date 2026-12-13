@@ -679,6 +679,11 @@ pub(super) fn text_font(dpi: u32) -> HFONT {
     style::font(style::text_face(), 14, FW_NORMAL, dpi)
 }
 
+/// `body_strong` (14 DIPs SemiBold): the document name in the header.
+pub(super) fn strong_font(dpi: u32) -> HFONT {
+    style::font(style::text_face(), 14, FW_SEMIBOLD, dpi)
+}
+
 /// Caption font (12 DIPs, normal weight): the status bar, the find count,
 /// the folder line of a recent file.
 pub(super) fn caption_font(dpi: u32) -> HFONT {
