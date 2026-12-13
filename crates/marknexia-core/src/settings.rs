@@ -168,6 +168,10 @@ pub struct AppSettings {
     /// Font, size, width, spacing and motion of the document (Rust edition
     /// only, RP-2 to RP-6).
     pub reading: ReadingPreferences,
+    /// Replace the native menu bar with the command bar's menu strip
+    /// (Rust edition only, UI revamp phase 6a, temporary). Default off;
+    /// high contrast keeps the native menu bar either way.
+    pub use_menu_strip: bool,
 }
 
 impl Default for AppSettings {
@@ -185,6 +189,7 @@ impl Default for AppSettings {
             recent_folders: Vec::new(),
             render_text_diagrams: true,
             reading: ReadingPreferences::default(),
+            use_menu_strip: false,
         }
     }
 }
@@ -365,6 +370,7 @@ pub fn serialize_settings(settings: &AppSettings) -> Vec<u8> {
         reading_width: settings.reading.width.name(),
         line_spacing: settings.reading.line_spacing,
         reduce_motion: settings.reading.reduce_motion,
+        use_menu_strip: settings.use_menu_strip,
     };
     serde_json::to_vec_pretty(&document).expect("a settings document always serializes")
 }
@@ -392,6 +398,14 @@ struct SettingsDocument<'a> {
     reading_width: &'static str,
     line_spacing: u16,
     reduce_motion: bool,
+    /// Written only when on: a temporary switch, so the default document
+    /// stays as before.
+    #[serde(skip_serializing_if = "is_false")]
+    use_menu_strip: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The known properties, in document order of the .NET class.
@@ -417,9 +431,11 @@ enum Field {
     ReadingWidth,
     LineSpacing,
     ReduceMotion,
+    /// Rust edition only (UI revamp phase 6a, temporary).
+    UseMenuStrip,
 }
 
-const FIELD_NAMES: [&str; 18] = [
+const FIELD_NAMES: [&str; 19] = [
     "SchemaVersion",
     "Theme",
     "EnforceRepositorySandbox",
@@ -438,6 +454,7 @@ const FIELD_NAMES: [&str; 18] = [
     "ReadingWidth",
     "LineSpacing",
     "ReduceMotion",
+    "UseMenuStrip",
 ];
 
 /// The top-level object, with the raw text of each known property.
@@ -569,6 +586,14 @@ fn read_fields(
         }
     }
     read_reading_fields(document, &mut settings);
+    // Unknown to .NET: a wrong type keeps the default (off).
+    for raw in document.occurrences(Field::UseMenuStrip) {
+        match raw {
+            "true" => settings.use_menu_strip = true,
+            "false" => settings.use_menu_strip = false,
+            _ => {}
+        }
+    }
     Ok(settings)
 }
 

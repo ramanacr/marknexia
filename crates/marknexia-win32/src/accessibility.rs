@@ -229,26 +229,30 @@ pub mod native {
         },
         UI::{
             Accessibility::{
-                IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment,
-                IRawElementProviderFragmentRoot, IRawElementProviderSimple, ISelectionItemProvider,
-                ISelectionItemProvider_Impl, ISelectionProvider, ISelectionProvider_Impl,
-                IValueProvider, IValueProvider_Impl, NavigateDirection,
-                NavigateDirection_FirstChild, NavigateDirection_LastChild,
+                ExpandCollapseState, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
+                IExpandCollapseProvider, IExpandCollapseProvider_Impl, IInvokeProvider,
+                IInvokeProvider_Impl, IRawElementProviderFragment, IRawElementProviderFragmentRoot,
+                IRawElementProviderSimple, ISelectionItemProvider, ISelectionItemProvider_Impl,
+                ISelectionProvider, ISelectionProvider_Impl, IValueProvider, IValueProvider_Impl,
+                NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
                 NavigateDirection_NextSibling, NavigateDirection_Parent,
                 NavigateDirection_PreviousSibling, ProviderOptions,
                 ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
                 StructureChangeType_ChildrenInvalidated, StructureChangeType_ChildrenReordered,
-                UIA_AutomationFocusChangedEventId, UIA_ButtonControlTypeId,
-                UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
+                UIA_AccessKeyPropertyId, UIA_AutomationFocusChangedEventId,
+                UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
+                UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
                 UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
                 UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
-                UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
+                UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
+                UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
                 UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_SelectionItem_ElementSelectedEventId,
                 UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_TabControlTypeId,
                 UIA_TabItemControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId,
                 UiaAppendRuntimeId, UiaClientsAreListening, UiaHostProviderFromHwnd,
-                UiaRaiseAutomationEvent, UiaRaiseStructureChangedEvent, UiaRect,
-                UiaReturnRawElementProvider, UiaRootObjectId,
+                UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent,
+                UiaRaiseStructureChangedEvent, UiaRect, UiaReturnRawElementProvider,
+                UiaRootObjectId,
             },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
@@ -1543,6 +1547,565 @@ pub mod native {
         fn IsReadOnly(&self) -> Result<BOOL> {
             self.live()?;
             Ok(true.into())
+        }
+    }
+
+    /// The command bar's menu strip (`window/menu_strip.rs`, spec 5.4): a
+    /// UIA `MenuBar` named "Application" with one `MenuItem` per top-level
+    /// menu ("File", "View", "Settings", "Help"), each with its access key,
+    /// the `ExpandCollapse` pattern and `Invoke`. The strip is one child
+    /// window; this fragment root is hosted by it (bounds of the root, focus
+    /// and the window handle come from the host window's own provider). The
+    /// popups stay system menus, so their items are UIA MenuItems already.
+    ///
+    /// Expand, Collapse, Invoke and SetFocus post a message to the strip:
+    /// a popup menu runs a modal loop, which must not start inside a UIA
+    /// call.
+    #[derive(Clone)]
+    pub struct MenuStripAccessibility {
+        state: Rc<StripState>,
+    }
+
+    /// The messages the strip window handles for UIA requests; `wparam` is
+    /// the item index.
+    #[derive(Clone, Copy)]
+    pub struct StripMessages {
+        pub expand: u32,
+        pub collapse: u32,
+        pub focus: u32,
+    }
+
+    /// The name of the menu bar element.
+    pub const MENU_STRIP_NAME: &str = "Application";
+
+    struct StripState {
+        hwnd: HWND,
+        names: [&'static str; 4],
+        access_keys: [&'static str; 4],
+        messages: StripMessages,
+        /// (left, width) of each item in client pixels.
+        slots: Cell<[(i32, i32); 4]>,
+        open: Cell<Option<usize>>,
+        focus: Cell<usize>,
+        connected: Cell<bool>,
+    }
+
+    impl StripState {
+        fn has_focus(&self) -> bool {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
+            };
+            let thread = unsafe { GetWindowThreadProcessId(self.hwnd, None) };
+            if thread == 0 {
+                return false;
+            }
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok() {
+                return info.hwndFocus == self.hwnd;
+            }
+            unsafe { GetFocus() == self.hwnd }
+        }
+
+        fn item_rect(&self, index: usize) -> Result<UiaRect> {
+            let (left, width) = *self
+                .slots
+                .get()
+                .get(index)
+                .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))?;
+            let mut host = RECT::default();
+            unsafe { GetWindowRect(self.hwnd, &mut host) }?;
+            Ok(UiaRect {
+                left: f64::from(host.left + left),
+                top: f64::from(host.top),
+                width: f64::from(width.max(0)),
+                height: f64::from((host.bottom - host.top).max(0)),
+            })
+        }
+
+        fn post(&self, message: u32, index: usize) -> Result<()> {
+            use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+            unsafe { PostMessageW(Some(self.hwnd), message, WPARAM(index), LPARAM(0)) }
+        }
+    }
+
+    impl MenuStripAccessibility {
+        pub fn new(
+            hwnd: HWND,
+            names: [&'static str; 4],
+            access_keys: [&'static str; 4],
+            messages: StripMessages,
+        ) -> Self {
+            Self {
+                state: Rc::new(StripState {
+                    hwnd,
+                    names,
+                    access_keys,
+                    messages,
+                    slots: Cell::new([(0, 0); 4]),
+                    open: Cell::new(None),
+                    focus: Cell::new(0),
+                    connected: Cell::new(true),
+                }),
+            }
+        }
+
+        /// The items' (left, width) in the strip's client pixels.
+        pub fn set_slots(&self, slots: [(i32, i32); 4]) {
+            self.state.slots.set(slots);
+        }
+
+        /// The item whose popup is open, if any: clients hear the
+        /// expand-collapse state change.
+        pub fn set_open(&self, open: Option<usize>) {
+            let previous = self.state.open.replace(open);
+            if previous == open
+                || !self.state.connected.get()
+                || !unsafe { UiaClientsAreListening() }.as_bool()
+            {
+                return;
+            }
+            for (index, expanded) in [(previous, false), (open, true)] {
+                let Some(index) = index else {
+                    continue;
+                };
+                let Ok(provider) = strip_item_simple(&self.state, index) else {
+                    continue;
+                };
+                let state = |expanded: bool| {
+                    VARIANT::from(if expanded {
+                        ExpandCollapseState_Expanded.0
+                    } else {
+                        ExpandCollapseState_Collapsed.0
+                    })
+                };
+                let _ = unsafe {
+                    UiaRaiseAutomationPropertyChangedEvent(
+                        &provider,
+                        UIA_ExpandCollapseExpandCollapseStatePropertyId,
+                        &state(!expanded),
+                        &state(expanded),
+                    )
+                };
+            }
+        }
+
+        /// The item that holds keyboard focus while the strip has it;
+        /// clients hear a focus change when the strip is focused.
+        pub fn set_focus(&self, index: usize) {
+            self.state.focus.set(index);
+            self.notify_focused();
+        }
+
+        /// The strip gained keyboard focus: focus belongs to its current
+        /// item.
+        pub fn notify_focused(&self) {
+            if !self.state.connected.get()
+                || !self.state.has_focus()
+                || !unsafe { UiaClientsAreListening() }.as_bool()
+            {
+                return;
+            }
+            let Ok(provider) = strip_item_simple(&self.state, self.state.focus.get()) else {
+                return;
+            };
+            let _ =
+                unsafe { UiaRaiseAutomationEvent(&provider, UIA_AutomationFocusChangedEventId) };
+        }
+
+        /// # Safety
+        /// Call only from the strip's `WM_GETOBJECT` handler with the
+        /// message's own `wparam` and `lparam`.
+        pub unsafe fn return_provider(&self, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if !self.state.connected.get() {
+                return LRESULT(0);
+            }
+            let provider: IRawElementProviderSimpleAbi = StripRootProvider {
+                state: Rc::downgrade(&self.state),
+            }
+            .into();
+            let Ok(provider) = provider.cast::<IRawElementProviderSimple>() else {
+                return LRESULT(0);
+            };
+            unsafe { UiaReturnRawElementProvider(self.state.hwnd, wparam, lparam, &provider) }
+        }
+
+        /// Stop serving and release UIA's references, before the strip
+        /// window is destroyed.
+        pub fn disconnect(&self) {
+            self.state.connected.set(false);
+            let _ = unsafe {
+                UiaReturnRawElementProvider(
+                    self.state.hwnd,
+                    WPARAM(0),
+                    LPARAM(0),
+                    None::<&IRawElementProviderSimple>,
+                )
+            };
+        }
+    }
+
+    fn strip_live(state: &Weak<StripState>) -> Result<Rc<StripState>> {
+        state
+            .upgrade()
+            .filter(|state| state.connected.get())
+            .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))
+    }
+
+    fn strip_root_fragment(state: &Rc<StripState>) -> Result<IRawElementProviderFragment> {
+        let provider: IRawElementProviderFragmentAbi = StripRootProvider {
+            state: Rc::downgrade(state),
+        }
+        .into();
+        provider.cast()
+    }
+
+    fn strip_root_fragment_root(state: &Rc<StripState>) -> Result<IRawElementProviderFragmentRoot> {
+        let provider: IRawElementProviderFragmentRootAbi = StripRootProvider {
+            state: Rc::downgrade(state),
+        }
+        .into();
+        provider.cast()
+    }
+
+    fn strip_item_object(state: &Rc<StripState>, index: usize) -> StripItemProvider {
+        StripItemProvider {
+            state: Rc::downgrade(state),
+            index,
+        }
+    }
+
+    fn strip_item_fragment(
+        state: &Rc<StripState>,
+        index: usize,
+    ) -> Result<IRawElementProviderFragment> {
+        let provider: IRawElementProviderFragmentAbi = strip_item_object(state, index).into();
+        provider.cast()
+    }
+
+    fn strip_item_simple(
+        state: &Rc<StripState>,
+        index: usize,
+    ) -> Result<IRawElementProviderSimple> {
+        let provider: IRawElementProviderSimpleAbi = strip_item_object(state, index).into();
+        provider.cast()
+    }
+
+    #[implement(
+        IRawElementProviderSimpleAbi,
+        IRawElementProviderFragmentAbi,
+        IRawElementProviderFragmentRootAbi,
+        Agile = false
+    )]
+    struct StripRootProvider {
+        state: Weak<StripState>,
+    }
+
+    impl IRawElementProviderSimpleAbi_Impl for StripRootProvider_Impl {
+        unsafe fn ProviderOptions(&self, result: *mut ProviderOptions) -> HRESULT {
+            if result.is_null() {
+                return E_POINTER;
+            }
+            unsafe { result.write(PROVIDER_OPTIONS) };
+            S_OK
+        }
+
+        unsafe fn GetPatternProvider(
+            &self,
+            _pattern: UIA_PATTERN_ID,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = strip_live(&self.state).map(|_| None::<IUnknown>);
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetPropertyValue(
+            &self,
+            property: UIA_PROPERTY_ID,
+            result: *mut VARIANT,
+        ) -> HRESULT {
+            let value = strip_live(&self.state).map(|_| {
+                if property == UIA_NamePropertyId {
+                    VARIANT::from(MENU_STRIP_NAME)
+                } else if property == UIA_ControlTypePropertyId {
+                    VARIANT::from(UIA_MenuBarControlTypeId.0)
+                } else if property == UIA_IsControlElementPropertyId
+                    || property == UIA_IsEnabledPropertyId
+                {
+                    VARIANT::from(true)
+                } else if property == UIA_IsKeyboardFocusablePropertyId
+                    || property == UIA_HasKeyboardFocusPropertyId
+                {
+                    // Focus belongs to the current item.
+                    VARIANT::from(false)
+                } else {
+                    VARIANT::default()
+                }
+            });
+            unsafe { write_variant(result, value) }
+        }
+
+        unsafe fn HostRawElementProvider(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = strip_live(&self.state)
+                .and_then(|state| unsafe { UiaHostProviderFromHwnd(state.hwnd) }.map(Some));
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    impl IRawElementProviderFragmentAbi_Impl for StripRootProvider_Impl {
+        unsafe fn Navigate(
+            &self,
+            direction: NavigateDirection,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = strip_live(&self.state).and_then(|state| {
+                let target = match direction {
+                    NavigateDirection_FirstChild => Some(0),
+                    NavigateDirection_LastChild => Some(state.names.len() - 1),
+                    // The HWND host provider supplies parent and siblings.
+                    _ => None,
+                };
+                target
+                    .map(|index| strip_item_fragment(&state, index))
+                    .transpose()
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetRuntimeId(&self, result: *mut *mut SAFEARRAY) -> HRESULT {
+            let value = strip_live(&self.state).map(|_| ptr::null_mut());
+            unsafe { write_safearray(result, value) }
+        }
+
+        unsafe fn BoundingRectangle(&self, result: *mut UiaRect) -> HRESULT {
+            let value = strip_live(&self.state).map(|_| UiaRect::default());
+            unsafe { write_rect(result, value) }
+        }
+
+        unsafe fn GetEmbeddedFragmentRoots(&self, result: *mut *mut SAFEARRAY) -> HRESULT {
+            let value = strip_live(&self.state).map(|_| ptr::null_mut());
+            unsafe { write_safearray(result, value) }
+        }
+
+        unsafe fn SetFocus(&self) -> HRESULT {
+            let outcome = strip_live(&self.state)
+                .and_then(|state| state.post(state.messages.focus, state.focus.get()));
+            match outcome {
+                Ok(()) => S_OK,
+                Err(error) => error.code(),
+            }
+        }
+
+        unsafe fn FragmentRoot(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = strip_live(&self.state)
+                .and_then(|state| strip_root_fragment_root(&state).map(Some));
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    impl IRawElementProviderFragmentRootAbi_Impl for StripRootProvider_Impl {
+        unsafe fn ElementProviderFromPoint(
+            &self,
+            x: f64,
+            y: f64,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = strip_live(&self.state).and_then(|state| {
+                for index in 0..state.names.len() {
+                    let r = state.item_rect(index)?;
+                    if x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height {
+                        return strip_item_fragment(&state, index).map(Some);
+                    }
+                }
+                strip_root_fragment(&state).map(Some)
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetFocus(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = strip_live(&self.state).and_then(|state| {
+                if state.has_focus() {
+                    strip_item_fragment(&state, state.focus.get()).map(Some)
+                } else {
+                    Ok(None)
+                }
+            });
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    #[implement(
+        IRawElementProviderSimpleAbi,
+        IRawElementProviderFragmentAbi,
+        IExpandCollapseProvider,
+        IInvokeProvider,
+        Agile = false
+    )]
+    struct StripItemProvider {
+        state: Weak<StripState>,
+        index: usize,
+    }
+
+    impl StripItemProvider_Impl {
+        fn live(&self) -> Result<Rc<StripState>> {
+            let state = strip_live(&self.state)?;
+            if self.index < state.names.len() {
+                Ok(state)
+            } else {
+                Err(ELEMENT_NOT_AVAILABLE.into())
+            }
+        }
+    }
+
+    impl IRawElementProviderSimpleAbi_Impl for StripItemProvider_Impl {
+        unsafe fn ProviderOptions(&self, result: *mut ProviderOptions) -> HRESULT {
+            if result.is_null() {
+                return E_POINTER;
+            }
+            unsafe { result.write(PROVIDER_OPTIONS) };
+            S_OK
+        }
+
+        unsafe fn GetPatternProvider(
+            &self,
+            pattern: UIA_PATTERN_ID,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = self.live().and_then(|state| {
+                let object = strip_item_object(&state, self.index);
+                if pattern == UIA_ExpandCollapsePatternId {
+                    let provider: IExpandCollapseProvider = object.into();
+                    Ok(Some(provider.cast::<IUnknown>()?))
+                } else if pattern == UIA_InvokePatternId {
+                    let provider: IInvokeProvider = object.into();
+                    Ok(Some(provider.cast::<IUnknown>()?))
+                } else {
+                    Ok(None)
+                }
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetPropertyValue(
+            &self,
+            property: UIA_PROPERTY_ID,
+            result: *mut VARIANT,
+        ) -> HRESULT {
+            let value = self.live().map(|state| {
+                if property == UIA_NamePropertyId {
+                    VARIANT::from(state.names[self.index])
+                } else if property == UIA_ControlTypePropertyId {
+                    VARIANT::from(UIA_MenuItemControlTypeId.0)
+                } else if property == UIA_AccessKeyPropertyId {
+                    VARIANT::from(state.access_keys[self.index])
+                } else if property == UIA_IsControlElementPropertyId
+                    || property == UIA_IsEnabledPropertyId
+                    || property == UIA_IsKeyboardFocusablePropertyId
+                {
+                    VARIANT::from(true)
+                } else if property == UIA_HasKeyboardFocusPropertyId {
+                    VARIANT::from(state.has_focus() && state.focus.get() == self.index)
+                } else {
+                    VARIANT::default()
+                }
+            });
+            unsafe { write_variant(result, value) }
+        }
+
+        unsafe fn HostRawElementProvider(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = self.live().map(|_| None::<IUnknown>);
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    impl IRawElementProviderFragmentAbi_Impl for StripItemProvider_Impl {
+        unsafe fn Navigate(
+            &self,
+            direction: NavigateDirection,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = self.live().and_then(|state| match direction {
+                NavigateDirection_Parent => strip_root_fragment(&state).map(Some),
+                NavigateDirection_NextSibling => (self.index + 1 < state.names.len())
+                    .then(|| strip_item_fragment(&state, self.index + 1))
+                    .transpose(),
+                NavigateDirection_PreviousSibling => self
+                    .index
+                    .checked_sub(1)
+                    .map(|previous| strip_item_fragment(&state, previous))
+                    .transpose(),
+                _ => Ok(None),
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetRuntimeId(&self, result: *mut *mut SAFEARRAY) -> HRESULT {
+            let value = self.live().and_then(|_| {
+                let values = [UiaAppendRuntimeId as i32, self.index as i32 + 1];
+                build_safearray(VT_I4, &values, |value| ptr::from_ref(value).cast())
+            });
+            unsafe { write_safearray(result, value) }
+        }
+
+        unsafe fn BoundingRectangle(&self, result: *mut UiaRect) -> HRESULT {
+            let value = self.live().and_then(|state| state.item_rect(self.index));
+            unsafe { write_rect(result, value) }
+        }
+
+        unsafe fn GetEmbeddedFragmentRoots(&self, result: *mut *mut SAFEARRAY) -> HRESULT {
+            let value = self.live().map(|_| ptr::null_mut());
+            unsafe { write_safearray(result, value) }
+        }
+
+        unsafe fn SetFocus(&self) -> HRESULT {
+            let outcome = self
+                .live()
+                .and_then(|state| state.post(state.messages.focus, self.index));
+            match outcome {
+                Ok(()) => S_OK,
+                Err(error) => error.code(),
+            }
+        }
+
+        unsafe fn FragmentRoot(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = self
+                .live()
+                .and_then(|state| strip_root_fragment_root(&state).map(Some));
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    impl IExpandCollapseProvider_Impl for StripItemProvider_Impl {
+        fn Expand(&self) -> Result<()> {
+            let state = self.live()?;
+            state.post(state.messages.expand, self.index)
+        }
+
+        fn Collapse(&self) -> Result<()> {
+            let state = self.live()?;
+            if state.open.get() == Some(self.index) {
+                state.post(state.messages.collapse, self.index)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
+            let state = self.live()?;
+            Ok(if state.open.get() == Some(self.index) {
+                ExpandCollapseState_Expanded
+            } else {
+                ExpandCollapseState_Collapsed
+            })
+        }
+    }
+
+    impl IInvokeProvider_Impl for StripItemProvider_Impl {
+        fn Invoke(&self) -> Result<()> {
+            let state = self.live()?;
+            state.post(state.messages.expand, self.index)
         }
     }
 }

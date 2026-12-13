@@ -584,12 +584,24 @@ pub(super) fn layout(
     place(&mut x, toolbar.toggle, ICON_WIDTH, GAP);
     // The brand symbol has no window: the shell window paints it here.
     let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(toolbar.toggle) };
-    let brand = at(x, dip(BRAND_SLOT, dpi));
-    x = x.saturating_add(dip(BRAND_SLOT, dpi));
-    show(toolbar.brand_name, plan.details);
+    // The menu strip (spec 5.4, UI-36) takes the brand's place after the
+    // toggle: "File View Settings Help", then the divider. The brand moves
+    // to the title band with the integrated frame (phase 6b).
+    let strip = super::menu_strip::shown();
+    let brand = if strip {
+        let width = super::menu_strip::layout(at(x, 0), dpi);
+        x = x.saturating_add(width);
+        at(x, 0)
+    } else {
+        let brand = at(x, dip(BRAND_SLOT, dpi));
+        x = x.saturating_add(dip(BRAND_SLOT, dpi));
+        brand
+    };
+    let details = plan.details && !strip;
+    show(toolbar.brand_name, details);
     // The tagline leaves the bar (D-8, UI-11): About shows it.
     show(toolbar.brand_tagline, false);
-    if plan.details {
+    if details {
         set_bounds(toolbar.brand_name, at(x, dip(WORDMARK_WIDTH, dpi)));
         x = x.saturating_add(dip(WORDMARK_WIDTH + GAP, dpi));
     }

@@ -95,6 +95,7 @@ mod diagnostics;
 // HELP-8). Hooks into this file are marked "handbook:".
 mod dialogs;
 mod handbook;
+mod menu_strip;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
 mod anim;
@@ -367,7 +368,10 @@ pub fn run() -> Result<(), WindowError> {
         }
         // chrome: Escape, Enter and Down in the tree filter box come first,
         // because Escape would otherwise close the find bar.
-        let handled = chrome::translate_filter_key(hwnd, &msg)
+        // menu strip: Alt, F10, Alt+F/V/S/H and the strip's own keys,
+        // only while it replaces the menu bar.
+        let handled = menu_strip::translate(hwnd, &msg)
+            || chrome::translate_filter_key(hwnd, &msg)
             || (msg.message == WM_KEYDOWN
                 && (input::route_key(hwnd, msg.hwnd, msg.wParam.0 as u16)
                     || route_native_key(hwnd, msg.wParam.0 as u16)));
@@ -2554,6 +2558,11 @@ fn reflow(hwnd: HWND, dpi: u32) {
     drop(app);
     let status_parts =
         crate::layout::status_parts(layout.status_bar, actual_dpi, crate::zoom::percent() != 100);
+    // A narrow bar hides the meter and its "18%" label: the status text
+    // then paints the percent read itself.
+    let meter_changed = status_paint::set_meter_shown(
+        status_parts.meter.width > 0 && status_parts.meter.height > 0,
+    );
     BANDS.with(|bands| {
         bands.set(Bands {
             command: layout.command_bar,
@@ -2579,6 +2588,9 @@ fn reflow(hwnd: HWND, dpi: u32) {
             (c.status, status_parts.text),
         ] {
             move_child(window, rect);
+        }
+        if meter_changed {
+            let _ = unsafe { InvalidateRect(Some(c.status), None, true) };
         }
         let _ = unsafe {
             ShowWindow(

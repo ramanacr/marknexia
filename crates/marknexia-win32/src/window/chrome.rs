@@ -87,7 +87,8 @@ use windows::{
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetTimer, SetWindowPos,
                 SetWindowTextW, ShowWindow, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT,
                 WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_INITMENUPOPUP, WM_KEYDOWN,
-                WM_MEASUREITEM, WM_MENUCHAR, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN, WM_TIMER,
+                WM_MEASUREITEM, WM_MENUCHAR, WM_MENUSELECT, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN,
+                WM_TIMER,
             },
         },
     },
@@ -98,8 +99,8 @@ use super::{
     AppState, ShellControls, WM_OPEN_DIALOG, WindowError, app_state_handle,
     breadcrumb::{self as crumbs, BreadcrumbControls},
     diagnostics::{self, DiagnosticsControls},
-    dialogs, execute_command, menu_theme, move_child, native_color, open_document, palette,
-    preferences, reflow, refresh_status, restore_session, select_tab_id, settings_bridge,
+    dialogs, execute_command, menu_strip, menu_theme, move_child, native_color, open_document,
+    palette, preferences, reflow, refresh_status, restore_session, select_tab_id, settings_bridge,
     shell_ops, sidebar, start_render, style, take_session,
     toolbar::{self, Toolbar},
     update_theme,
@@ -1177,6 +1178,19 @@ pub(super) fn install(
         app.set_sidebar_visible(settings.is_sidebar_open);
     }
     let mode = SidebarMode::from_setting(settings.sidebar_mode);
+    // The menu strip (UI-36): created hidden; `apply_mode` below and on
+    // every theme change shows it in place of the menu bar when the
+    // temporary setting is on, outside high contrast.
+    let theme_now = state.borrow().theme;
+    menu_strip::register(instance)?;
+    menu_strip::create(
+        hwnd,
+        instance,
+        menu,
+        settings.use_menu_strip,
+        theme_now,
+        dpi,
+    )?;
     let fonts = Fonts::new(dpi);
     let controls = ChromeControls {
         toolbar,
@@ -1235,6 +1249,8 @@ pub(super) fn install(
                 .show(notice.to_string(), DiagnosticSeverity::Warning);
         }
     }
+    // No borrow is held: `SetMenu` resizes the client area at once.
+    let _ = menu_strip::apply_mode(theme_now);
     Ok(())
 }
 
@@ -1308,6 +1324,12 @@ pub(super) fn handle_message(
             .is_some_and(|item| measure_theme(hwnd, item) || menu_theme::measure(hwnd, item))
             .then_some(LRESULT(1)),
         WM_MENUCHAR => menu_theme::menu_char(menu_handle(hwnd), wparam, lparam),
+        // The menu strip follows the selection for Left and Right across
+        // its popups. Not consumed.
+        WM_MENUSELECT => {
+            menu_strip::note_menu_select(wparam, lparam);
+            None
+        }
         // File > Library folders: gray out what does not apply. Not
         // consumed; the window procedure carries on.
         WM_INITMENUPOPUP => {
@@ -1914,6 +1936,11 @@ pub(super) fn theme_changed(state: &Rc<RefCell<AppState>>) {
             let _ = unsafe { InvalidateRect(Some(window), None, true) };
         }
     });
+    // The menu strip or the native menu bar: high contrast keeps the bar
+    // (spec 5.4). A change moves the command bar's items.
+    if menu_strip::apply_mode(theme) && window != 0 {
+        relayout(HWND(window as *mut c_void), state);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2991,6 +3018,11 @@ fn order_controls(c: &ChromeControls, shell: ShellControls) {
         c.sidebar.splitter,
         shell.find,
     ];
+    // The menu strip right after Toggle sidebar (spec section 8); hidden
+    // (and so skipped by Tab) while the native menu bar is used.
+    if let Some(strip) = menu_strip::window() {
+        order.insert(1, strip);
+    }
     order.extend(c.breadcrumb.windows());
     order.extend([
         c.diagnostics.icon,

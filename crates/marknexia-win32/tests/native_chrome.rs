@@ -2173,3 +2173,123 @@ fn saved_tabs_are_restored_missing_files_reported_and_the_session_saved() {
     assert!(saved.last_opened(&kept.to_string_lossy()).is_some());
     assert!(saved.last_opened(&second.to_string_lossy()).is_some());
 }
+
+/// The names of the shell's menu items anywhere on the desktop (the open
+/// popups' items included).
+fn shell_menu_item_names(shell: &Launched) -> Vec<String> {
+    let Ok(root) = (unsafe { shell.automation.GetRootElement() }) else {
+        return Vec::new();
+    };
+    shell
+        .find_all(
+            &root,
+            windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId,
+            false,
+        )
+        .iter()
+        .filter(|item| {
+            unsafe { item.CurrentProcessId() }.is_ok_and(|id| id as u32 == shell.shell.id())
+        })
+        .map(name)
+        .collect()
+}
+
+// UI revamp P6a (spec 5.4, UI-36): with `UseMenuStrip` on, the native menu
+// bar is gone and the command bar's menu strip is a UIA MenuBar whose four
+// items open the same popups through ExpandCollapse and from the keyboard
+// (Alt+H, Left across popups, Esc, F10).
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn menu_strip_opens_every_menu_with_mouse_and_keyboard() {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::{VK_ESCAPE, VK_F10, VK_H},
+        WindowsAndMessaging::GetMenu,
+    };
+    let shell = launch(&[], Some(b"{\"SchemaVersion\": 2, \"UseMenuStrip\": true}"));
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    shell.until("the native menu bar to be removed", || {
+        unsafe { GetMenu(shell.hwnd) }.is_invalid().then_some(())
+    });
+    let strip = shell.wait_id("2070", UIA_MenuBarControlTypeId, "Application");
+    let items: Vec<(String, String)> = shell
+        .find_all(
+            &strip,
+            windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId,
+            true,
+        )
+        .iter()
+        .map(|item| {
+            let key = unsafe { item.CurrentAccessKey() }
+                .map(|key| key.to_string())
+                .unwrap_or_default();
+            (name(item), key)
+        })
+        .collect();
+    let expected: Vec<(String, String)> = [
+        ("File", "Alt+F"),
+        ("View", "Alt+V"),
+        ("Settings", "Alt+S"),
+        ("Help", "Alt+H"),
+    ]
+    .iter()
+    .map(|(name, key)| ((*name).to_owned(), (*key).to_owned()))
+    .collect();
+    assert_eq!(items, expected);
+    // ExpandCollapse opens each popup (the same items as the menu bar).
+    for (menu, sentinel) in [
+        ("File", "Library folders"),
+        ("View", "Interface zoom"),
+        ("Settings", "Restore open tabs at start"),
+        ("Help", "About Marknexia"),
+    ] {
+        let names = open_menu_items(&shell, menu, sentinel);
+        assert!(
+            names.iter().any(|item| item == sentinel),
+            "{menu}: {names:?}"
+        );
+    }
+    shell.until("every popup to close", || {
+        (!shell_menu_item_names(&shell)
+            .iter()
+            .any(|item| item == "About Marknexia" || item == "Restore open tabs at start"))
+        .then_some(())
+    });
+    // Keyboard: Alt+H opens Help, Left moves to Settings, Esc closes.
+    assert!(
+        shell.activate(),
+        "the shell must own the foreground to send keys"
+    );
+    send_chord_to(shell.shell.id(), &[VK_MENU, VK_H]);
+    shell.until("Alt+H to open Help", || {
+        shell_menu_item_names(&shell)
+            .iter()
+            .any(|item| item == "About Marknexia")
+            .then_some(())
+    });
+    send_chord_to(shell.shell.id(), &[VK_LEFT]);
+    shell.until("Left to move to the Settings popup", || {
+        let names = shell_menu_item_names(&shell);
+        (names
+            .iter()
+            .any(|item| item == "Restore open tabs at start")
+            && !names.iter().any(|item| item == "About Marknexia"))
+        .then_some(())
+    });
+    send_chord_to(shell.shell.id(), &[VK_ESCAPE]);
+    shell.until("Esc to close the popup", || {
+        (!shell_menu_item_names(&shell)
+            .iter()
+            .any(|item| item == "Restore open tabs at start"))
+        .then_some(())
+    });
+    // F10: menu mode, "File" has keyboard focus.
+    send_chord_to(shell.shell.id(), &[VK_F10]);
+    shell.until("F10 to focus File", || {
+        let focused = unsafe { shell.automation.GetFocusedElement() }.ok()?;
+        let kind = unsafe { focused.CurrentControlType() }.ok()?;
+        (kind == windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId
+            && name(&focused) == "File")
+            .then_some(())
+    });
+    send_chord_to(shell.shell.id(), &[VK_ESCAPE]);
+}
