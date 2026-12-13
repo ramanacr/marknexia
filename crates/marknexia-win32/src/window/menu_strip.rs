@@ -45,13 +45,13 @@ use windows::{
             WindowsAndMessaging::{
                 CallNextHookEx, DefWindowProcW, DestroyMenu, EndMenu, GetClientRect, GetCursorPos,
                 GetMenu, GetSubMenu, HHOOK, HMENU, IDC_ARROW, IsChild, IsWindow, IsWindowVisible,
-                LoadCursorW, MSG, MSGF_MENU, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNA,
-                SetMenu, SetWindowsHookExW, ShowWindow, TPM_LEFTALIGN, TPM_LEFTBUTTON,
-                TPM_TOPALIGN, TPM_VERTICAL, TPMPARAMS, TrackPopupMenuEx, UnhookWindowsHookEx,
-                WH_MSGFILTER, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_GETDLGCODE,
-                WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-                WM_PAINT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
-                WS_CHILD, WS_TABSTOP,
+                LoadCursorW, MSG, MSGF_MENU, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
+                SW_HIDE, SW_SHOWNA, SetMenu, SetWindowsHookExW, ShowWindow, TPM_LEFTALIGN,
+                TPM_LEFTBUTTON, TPM_TOPALIGN, TPM_VERTICAL, TPMPARAMS, TrackPopupMenuEx,
+                UnhookWindowsHookEx, WH_MSGFILTER, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_ERASEBKGND,
+                WM_GETDLGCODE, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+                WM_MOUSEMOVE, WM_PAINT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP,
+                WNDCLASSW, WS_CHILD, WS_TABSTOP,
             },
         },
     },
@@ -251,6 +251,42 @@ impl AltTap {
     }
 }
 
+/// The one key-up the strip swallows: the release that belongs to a
+/// key-down it handled. F10 (menu mode) swallows its own release; Alt+F,
+/// Alt+V, Alt+S and Alt+H swallow the Alt release, whose default handling
+/// would otherwise see an Alt tap (it never saw the letter) and open the
+/// window menu. Every other release (Shift+F10, Alt+numpad character entry,
+/// Alt+Tab) passes on to TranslateMessage and the window procedure.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct KeyUps {
+    pending: Option<u16>,
+}
+
+impl KeyUps {
+    /// A key went down: a new press of the pending key starts afresh (its
+    /// release is no longer ours unless the strip handles it again).
+    pub(super) fn key_down(&mut self, key: u16) {
+        if self.pending == Some(key) {
+            self.pending = None;
+        }
+    }
+
+    /// The strip handled a key-down: swallow the release of `release`.
+    pub(super) fn handled(&mut self, release: u16) {
+        self.pending = Some(release);
+    }
+
+    /// A key went up: true when the strip swallows it.
+    pub(super) fn key_up(&mut self, key: u16) -> bool {
+        if self.pending == Some(key) {
+            self.pending = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Window state
 // ---------------------------------------------------------------------------
@@ -275,6 +311,10 @@ struct Strip {
 thread_local! {
     static STRIP: RefCell<Option<Strip>> = const { RefCell::new(None) };
     static ALT: Cell<AltTap> = const { Cell::new(AltTap { pending: false }) };
+    static KEY_UPS: Cell<KeyUps> = const { Cell::new(KeyUps { pending: None }) };
+    /// Whether the last key in the running popup was Esc (the popup then
+    /// closed back to the strip, not with a command).
+    static ESCAPED: Cell<bool> = const { Cell::new(false) };
     /// While a popup runs: the item to open next (and whether by keyboard).
     static NEXT: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
     /// The open popup and the last `WM_MENUSELECT` (menu, item has a
@@ -513,9 +553,11 @@ pub(super) fn translate(owner: HWND, msg: &MSG) -> bool {
     }
     let key = msg.wParam.0 as u16;
     let mut tap = ALT.with(Cell::get);
+    let mut ups = KEY_UPS.with(Cell::get);
     let handled = match msg.message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             tap.key_down(key, msg.lParam.0 & (1 << 30) != 0);
+            ups.key_down(key);
             let ctrl = key_down(VK_CONTROL.0);
             let shift = key_down(VK_SHIFT.0);
             let alt = msg.message == WM_SYSKEYDOWN || key_down(VK_MENU.0);
@@ -523,8 +565,14 @@ pub(super) fn translate(owner: HWND, msg: &MSG) -> bool {
                 false
             } else if let Some(action) = chord(key, ctrl, shift, alt) {
                 match action {
-                    Chord::Open(index) => post(strip, WM_STRIP_OPEN, index, 1),
-                    Chord::MenuMode => toggle_menu_mode(strip),
+                    Chord::Open(index) => {
+                        post(strip, WM_STRIP_OPEN, index, 1);
+                        ups.handled(VK_MENU.0);
+                    }
+                    Chord::MenuMode => {
+                        toggle_menu_mode(strip);
+                        ups.handled(VK_F10.0);
+                    }
                 }
                 true
             } else if msg.hwnd == strip && msg.message == WM_KEYDOWN && !ctrl && !alt {
@@ -545,13 +593,15 @@ pub(super) fn translate(owner: HWND, msg: &MSG) -> bool {
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
+            // An Alt tap is the strip's: its default handling would open
+            // the window menu instead. Otherwise only the release of a
+            // key-down the strip handled is swallowed (`KeyUps`).
+            let swallow = ups.key_up(key);
             if tap.key_up(key) {
                 toggle_menu_mode(strip);
                 true
             } else {
-                // Without a menu bar, the default handling of these
-                // releases would open the window menu instead.
-                msg.message == WM_SYSKEYUP && (key == VK_MENU.0 || key == VK_F10.0)
+                swallow
             }
         }
         WM_LBUTTONDOWN => {
@@ -561,6 +611,7 @@ pub(super) fn translate(owner: HWND, msg: &MSG) -> bool {
         _ => false,
     };
     ALT.with(|cell| cell.set(tap));
+    KEY_UPS.with(|cell| cell.set(ups));
     handled
 }
 
@@ -641,6 +692,7 @@ fn open(index: usize, keyboard: bool) {
             break;
         };
         repaint(hwnd);
+        ESCAPED.with(|cell| cell.set(false));
         // SAFETY: submenu query of this thread's menu bar.
         let popup = bar
             .map(|bar| unsafe { GetSubMenu(bar, index as i32) })
@@ -655,6 +707,11 @@ fn open(index: usize, keyboard: bool) {
         repaint(hwnd);
     }
     OPENING.with(|cell| cell.set(false));
+    // A command (or a click elsewhere) ends menu mode: focus returns where
+    // it was. Esc closed the popup back to the strip, which keeps focus.
+    if !ESCAPED.with(Cell::get) {
+        let _ = leave_menu_mode();
+    }
 }
 
 /// Shows `popup` under the item `slot` of the strip `hwnd`, owned by the
@@ -709,7 +766,7 @@ fn track(
     }
     // SAFETY: a popup of this thread's menu, shown for this thread's
     // window; the call runs the modal menu loop.
-    let _ = unsafe {
+    let shown = unsafe {
         TrackPopupMenuEx(
             popup,
             (TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL | TPM_LEFTBUTTON).0,
@@ -719,6 +776,12 @@ fn track(
             Some(&params),
         )
     };
+    if keyboard && !shown.as_bool() {
+        // The menu never ran: take back the Down key posted for it.
+        let mut stray = MSG::default();
+        // SAFETY: removes one posted message of this thread's window.
+        let _ = unsafe { PeekMessageW(&mut stray, Some(owner), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) };
+    }
     if let Some(hook) = hook {
         // SAFETY: removes the hook installed above.
         let _ = unsafe { UnhookWindowsHookEx(hook) };
@@ -755,6 +818,11 @@ fn intercept(msg: &MSG) -> bool {
         let _ = unsafe { EndMenu() };
         true
     };
+    if msg.message == WM_KEYDOWN {
+        ESCAPED.with(|cell| cell.set(msg.wParam.0 as u16 == VK_ESCAPE.0));
+    } else if msg.message == WM_LBUTTONDOWN {
+        ESCAPED.with(|cell| cell.set(false));
+    }
     match msg.message {
         WM_KEYDOWN => {
             let top = TOP_POPUP.with(Cell::get);
@@ -1264,6 +1332,44 @@ mod tests {
         assert!(!tap.key_up(VK_MENU.0));
         // Another key's release is no tap.
         assert!(!tap.key_up(u16::from(b'F')));
+    }
+
+    #[test]
+    fn only_the_release_of_a_handled_key_down_is_swallowed() {
+        let f = u16::from(b'F');
+        // F10 (menu mode) swallows its own release, once.
+        let mut ups = KeyUps::default();
+        ups.key_down(VK_F10.0);
+        ups.handled(VK_F10.0);
+        assert!(ups.key_up(VK_F10.0));
+        assert!(!ups.key_up(VK_F10.0));
+        // Shift+F10 is not handled: its releases pass.
+        let mut ups = KeyUps::default();
+        ups.key_down(VK_SHIFT.0);
+        ups.key_down(VK_F10.0);
+        assert!(!ups.key_up(VK_F10.0));
+        assert!(!ups.key_up(VK_SHIFT.0));
+        // Alt+F swallows the Alt release, not the F release.
+        let mut ups = KeyUps::default();
+        ups.key_down(VK_MENU.0);
+        ups.key_down(f);
+        ups.handled(VK_MENU.0);
+        assert!(!ups.key_up(f));
+        assert!(ups.key_up(VK_MENU.0));
+        // Alt+numpad entry (Alt+0233): nothing handled, so the Alt release
+        // reaches TranslateMessage, which makes the character.
+        let mut ups = KeyUps::default();
+        for key in [VK_MENU.0, 0x60, 0x62, 0x63, 0x63] {
+            ups.key_down(key);
+        }
+        assert!(!ups.key_up(VK_MENU.0));
+        // A stale pending Alt (its release went to a menu loop) is dropped
+        // by the next Alt press.
+        let mut ups = KeyUps::default();
+        ups.handled(VK_MENU.0);
+        ups.key_down(VK_MENU.0);
+        ups.key_down(0x60);
+        assert!(!ups.key_up(VK_MENU.0));
     }
 
     #[test]
