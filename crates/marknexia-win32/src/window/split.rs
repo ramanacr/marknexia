@@ -48,7 +48,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CHILDID_SELF, CheckMenuItem, CreateWindowExW, DefWindowProcW, DestroyWindow,
-                EnableMenuItem, GetClientRect, GetCursorPos, GetMenu, GetParent, HMENU, IDC_ARROW,
+                EnableMenuItem, GetClientRect, GetCursorPos, GetParent, HMENU, IDC_ARROW,
                 IDC_SIZEWE, IsChild, LoadCursorW, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED,
                 MF_UNCHECKED, OBJID_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow,
@@ -431,10 +431,10 @@ pub(super) fn sync_menu(hwnd: HWND, state: &Rc<RefCell<AppState>>) {
     };
     // SAFETY: the menu of this thread's own window.
     unsafe {
-        let menu = GetMenu(hwnd);
-        if menu.is_invalid() {
+        // The menu strip keeps the bar while it is detached (UI-36).
+        let Some(menu) = super::menu_strip::bar_menu(hwnd) else {
             return;
-        }
+        };
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         CheckMenuItem(
             menu,

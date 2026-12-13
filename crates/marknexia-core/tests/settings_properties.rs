@@ -130,6 +130,7 @@ impl Rng {
             recent_folders: self.paths(),
             render_text_diagrams: self.bool(),
             reading,
+            use_menu_strip: self.bool(),
         }
     }
 }

@@ -2,11 +2,13 @@
 //! (UI-32). Its window text, and so its UI Automation name, keeps every
 //! fact including the percent read ("2,101 words   10 min read   18% read
 //! Modified 12 Dec 2026"); the bar draws the percent as a label next to its
-//! meter, so the control paints the facts without it. The control stays a
+//! meter, so the control paints the facts without it. When the bar is too
+//! narrow for the meter (and so for its label), the control paints its
+//! full text, percent included. The control stays a
 //! plain STATIC (same style, class and UIA control type): a subclass
 //! replaces only its painting.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -29,6 +31,15 @@ thread_local! {
     /// (the window text it belongs to, the text to paint): painted only
     /// while the control still holds that window text.
     static PAINTED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// Whether the status bar shows the meter and its percent label.
+    static METER_SHOWN: Cell<bool> = const { Cell::new(true) };
+}
+
+/// The layout gave the meter (and its percent label) room, or not. Without
+/// it the control paints its full text, so the percent read stays visible.
+/// Returns whether the value changed (the control then needs a repaint).
+pub(super) fn set_meter_shown(shown: bool) -> bool {
+    METER_SHOWN.with(|cell| cell.replace(shown) != shown)
 }
 
 /// The status control paints `painted` while its window text is `text`.
@@ -44,16 +55,26 @@ pub(super) fn set_painted(text: &str, painted: &str) {
 /// The text the control paints for its window text `text` (pure: the
 /// stored pair applies only to the same window text).
 pub(super) fn painted_for(text: &str) -> String {
+    let meter_shown = METER_SHOWN.with(Cell::get);
     PAINTED.with(|cell| {
-        cell.try_borrow()
-            .ok()
-            .and_then(|slot| {
-                slot.as_ref()
-                    .filter(|(full, _)| full == text)
-                    .map(|(_, painted)| painted.clone())
-            })
-            .unwrap_or_else(|| text.to_owned())
+        let stored = cell.try_borrow().ok();
+        choose_painted(
+            text,
+            stored
+                .as_ref()
+                .and_then(|slot| slot.as_ref())
+                .map(|(full, painted)| (full.as_str(), painted.as_str())),
+            meter_shown,
+        )
     })
+}
+
+/// The shorter `stored` text applies only to the same window text and only
+/// while the meter's percent label is drawn; otherwise the full `text`.
+fn choose_painted(text: &str, stored: Option<(&str, &str)>, meter_shown: bool) -> String {
+    stored
+        .filter(|(full, _)| meter_shown && *full == text)
+        .map_or_else(|| text.to_owned(), |(_, painted)| painted.to_owned())
 }
 
 /// Installs the painting subclass on the status control.
@@ -138,5 +159,44 @@ unsafe extern "system" fn status_proc(
             unsafe { DefSubclassProc(window, message, wparam, lparam) }
         }
         _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = "2,101 words   10 min read   18% read   Modified 12 Dec 2026";
+    const SHORT: &str = "2,101 words   10 min read   Modified 12 Dec 2026";
+
+    #[test]
+    fn the_shorter_text_is_painted_while_the_meter_label_shows_the_percent() {
+        assert_eq!(choose_painted(FULL, Some((FULL, SHORT)), true), SHORT);
+    }
+
+    #[test]
+    fn a_hidden_meter_paints_the_full_text_with_the_percent() {
+        // Narrow status bar: no meter, so no "18%" label next to it; the
+        // percent read must stay in the painted text (PR 40 review).
+        let painted = choose_painted(FULL, Some((FULL, SHORT)), false);
+        assert_eq!(painted, FULL);
+        assert!(painted.contains("18% read"));
+    }
+
+    #[test]
+    fn another_window_text_is_painted_as_it_is() {
+        assert_eq!(choose_painted("Ready", Some((FULL, SHORT)), true), "Ready");
+        assert_eq!(choose_painted("Ready", None, false), "Ready");
+    }
+
+    #[test]
+    fn set_meter_shown_reports_a_change_once() {
+        assert!(!set_meter_shown(true));
+        assert!(set_meter_shown(false));
+        assert!(!set_meter_shown(false));
+        set_painted(FULL, SHORT);
+        assert_eq!(painted_for(FULL), FULL);
+        assert!(set_meter_shown(true));
+        assert_eq!(painted_for(FULL), SHORT);
     }
 }

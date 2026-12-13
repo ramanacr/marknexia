@@ -42,8 +42,8 @@ use marknexia_files::reading_state_store;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::WindowsAndMessaging::{
-        CheckMenuItem, GetMenu, KillTimer, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED, PostMessageW,
-        SetTimer, WM_APP, WM_COMMAND, WM_ENDSESSION, WM_TIMER,
+        CheckMenuItem, KillTimer, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED, PostMessageW, SetTimer,
+        WM_APP, WM_COMMAND, WM_ENDSESSION, WM_TIMER,
     },
 };
 
@@ -719,8 +719,8 @@ fn sync_menu(hwnd: HWND) {
     let enabled = with_shell(|shell| shell.state.restore_tabs()).unwrap_or(true);
     // SAFETY: the menu of this thread's own window.
     unsafe {
-        let menu = GetMenu(hwnd);
-        if !menu.is_invalid() {
+        // The menu strip keeps the bar while it is detached (UI-36).
+        if let Some(menu) = super::menu_strip::bar_menu(hwnd) {
             let check = if enabled { MF_CHECKED } else { MF_UNCHECKED };
             CheckMenuItem(menu, MENU_RESTORE_TABS as u32, (MF_BYCOMMAND | check).0);
         }
