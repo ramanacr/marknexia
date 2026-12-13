@@ -601,10 +601,7 @@ pub(super) struct ChromeState {
     names: Option<IAccPropServices>,
     /// The last layout was below the 720-DIP breakpoint (.NET
     /// `CompactWindow`); `None` before the first layout after `install`.
-    compact: Option<bool>,
-    /// The command bar width in pixels at the last layout (the theme
-    /// field's "Theme: " prefix depends on it).
-    bar_width: u32,
+    pub(super) compact: Option<bool>,
 }
 
 impl ChromeState {
@@ -665,7 +662,6 @@ impl ChromeState {
             fonts: None,
             names: None,
             compact: None,
-            bar_width: 0,
         }
     }
 
@@ -1289,9 +1285,12 @@ pub(super) fn handle_message(
         WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
             control_color(hwnd, message, HDC(wparam.0 as *mut c_void), lparam)
         }
-        // The brand image (no child window); reads no shell state.
+        // The brand symbol and the command-bar dividers (no child windows);
+        // reads the theme only when the state is free.
         WM_PAINT => {
-            toolbar::paint_brand(hwnd);
+            let theme =
+                state_of(hwnd).and_then(|state| state.try_borrow().ok().map(|state| state.theme));
+            toolbar::paint_brand(hwnd, theme);
             Some(LRESULT(0))
         }
         // Dispatched by a nested pump while an outer frame holds the state:
@@ -1798,7 +1797,6 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
     });
     if let Ok(mut state) = state.try_borrow_mut() {
         state.chrome.diagnostics_laid_out = diagnostics_open;
-        state.chrome.bar_width = layout.command_bar.width;
     }
 }
 
@@ -2079,7 +2077,7 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
     }
     // Copy what painting needs, then release the borrow: painting the
     // lists sends LB_GETTEXT to the list box.
-    let (theme, colors, fonts, dpi, message, compact, bar_width, crumb_label) = {
+    let (theme, colors, fonts, dpi, message, compact, crumb_label) = {
         let state = state_of(hwnd)?;
         let state = state.try_borrow().ok()?;
         let fonts = state.chrome.fonts.as_ref()?;
@@ -2092,7 +2090,6 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
                 .then(|| state.chrome.diagnostics.current().cloned())
                 .flatten(),
             state.chrome.compact == Some(true),
-            state.chrome.bar_width,
             // The window text of a breadcrumb button is its accessible
             // name; the visible label comes from the model.
             crumbs::crumb_slot(id)
@@ -2156,18 +2153,10 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
         }
         (ID_OUTLINE, _) => sidebar::draw_outline_item(item, sidebar, fonts.1, dpi),
         (ID_RECENT, _) => sidebar::draw_recent_item(item, sidebar, (fonts.1, fonts.2), dpi),
-        (ID_THEME, _) => toolbar::draw_theme_item(
-            item,
-            theme,
-            colors,
-            fonts.1,
-            dpi,
-            toolbar::theme_prefix(compact, bar_width, dpi),
-        ),
+        (ID_THEME, _) => toolbar::draw_theme_item(item, theme, colors, fonts.1, dpi, compact),
         (_, Some((glyph, label))) => {
+            // No rule under the command bar (UI-8).
             toolbar::draw_button(item, theme, colors, colors.deck, glyph, label, buttons, dpi);
-            // The command bar's bottom line runs under the button.
-            toolbar::bar_line(item, theme, colors);
         }
         _ => return None,
     }

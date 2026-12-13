@@ -1647,28 +1647,33 @@ pub(super) fn on_tab_capture_lost(strip: HWND) {
 /// The tab title color: the text color on the active tab (its accent
 /// underline marks it), the secondary text color on the others. High
 /// contrast keeps `ButtonText` on `ButtonFace` (the palette's text on the
-/// tab fill), a system pair that always contrasts.
+/// tab fill), a system pair that always contrasts. A hovered tab uses the
+/// text color too (UI-10).
 pub(super) fn tab_text_color(
     theme: EffectiveTheme,
     colors: crate::theme::Palette,
     active: bool,
+    hot: bool,
 ) -> ColorSpec {
     match theme {
         EffectiveTheme::HighContrast => colors.text,
-        _ if active => colors.text,
+        _ if active || hot => colors.text,
         _ => colors.text_secondary,
     }
 }
 
-/// Paints a tab's title (body font, vertically centred, ellipsis), clipped
-/// before its close button, and the close glyph inside the tab: a 10-DIP
-/// cross centred in the 44-DIP target, on a rounded 28-DIP hover face when
-/// `close_hover` gives its color.
+/// Paints a tab's title (body font, vertically centred in the pill,
+/// ellipsis), clipped before its close button, and, when `show_close`, the
+/// close glyph inside the tab: a 10-DIP cross centred in the 44-DIP
+/// target, on a rounded 24-DIP hover face when `close_hover` gives its
+/// color (UI-10: the glyph shows on hover, on the selected tab and with
+/// keyboard focus only).
 pub(super) fn paint_tab_content(
     dc: HDC,
     rect: &RECT,
     title: &str,
     text_color: COLORREF,
+    show_close: bool,
     close_hover: Option<COLORREF>,
     dpi: u32,
 ) {
@@ -1689,9 +1694,9 @@ pub(super) fn paint_tab_content(
             );
         }
     }
-    if let Some(glyph) = close {
+    if let Some(glyph) = close.filter(|_| show_close) {
         if let Some(face) = close_hover {
-            super::style::fill_round(dc, &close_face(&glyph, dpi), face, scale(4));
+            super::style::fill_round(dc, &close_face(&glyph, dpi), face, scale(12));
         }
         find_native::draw_glyph(
             dc,
@@ -1705,33 +1710,35 @@ pub(super) fn paint_tab_content(
 }
 
 /// The title box and the close-glyph box (pixels) of a tab slot `rect`:
-/// the title starts 14 DIPs in and ends 2 DIPs before the close button
-/// (`close_button_slot`, 44-DIP target); both sit 2 DIPs below the top.
+/// both span the pill's rows (`tab_look::pill`). The title starts 12 DIPs
+/// into the pill (14 into the slot) and ends 2 DIPs before the close
+/// button (`close_button_slot`, 44-DIP target).
 pub(super) fn tab_content_areas(rect: &RECT, dpi: u32) -> (RECT, Option<RECT>) {
     let scale = |dip: u32| (dip.saturating_mul(dpi) / 96) as i32;
     let minimum = Dip::INTERACTION_TARGET.to_pixels(dpi) as i32;
     let close = close_button_slot(rect.left, rect.right, rect.bottom - rect.top, minimum);
-    let top = rect.top.saturating_add(scale(2));
+    let pill = super::tab_look::pill(rect, dpi);
     let text = RECT {
         left: rect.left.saturating_add(scale(14)),
-        top,
+        top: pill.top,
         right: close
             .map_or(rect.right, |(left, _)| left)
             .saturating_sub(scale(2)),
-        bottom: rect.bottom,
+        bottom: pill.bottom,
     };
     let glyph = close.map(|(left, right)| RECT {
         left,
-        top,
+        top: pill.top,
         right,
-        bottom: rect.bottom,
+        bottom: pill.bottom,
     });
     (text, glyph)
 }
 
-/// The 28-DIP hover face centred on a tab's close glyph box.
+/// The 24-DIP close button face (spec 5.2) centred on a tab's close glyph
+/// box.
 pub(super) fn close_face(glyph: &RECT, dpi: u32) -> RECT {
-    let half = (14_u32.saturating_mul(dpi) / 96) as i32;
+    let half = (12_u32.saturating_mul(dpi) / 96) as i32;
     let cx = (glyph.left + glyph.right) / 2;
     let cy = (glyph.top + glyph.bottom) / 2;
     RECT {
@@ -1742,38 +1749,38 @@ pub(super) fn close_face(glyph: &RECT, dpi: u32) -> RECT {
     }
 }
 
-/// [`paint_tab_content`] through Direct2D (UI-7): DirectWrite title, and
-/// the close glyph from the icon font (`ChromeClose`, 12 DIPs) on an
-/// antialiased hover face.
+/// [`paint_tab_content`] through Direct2D (UI-7, UI-10): DirectWrite
+/// title (`body_strong` on the selected tab), and the close glyph `E711`
+/// (12 DIPs) on a round 24-DIP hover face.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_tab_content_2d(
     canvas: &mut super::render2d::Canvas,
     rect: &RECT,
     title: &str,
     text_color: COLORREF,
+    strong: bool,
+    show_close: bool,
     close_hover: Option<COLORREF>,
     dpi: u32,
 ) {
     use super::render2d::{Align, Font};
+    use crate::theme::type_scale;
     let (text, close) = tab_content_areas(rect, dpi);
     if text.right > text.left {
-        canvas.text(
-            title,
-            &text,
-            text_color,
-            Font::new(crate::theme::type_scale::BODY, Align::Leading),
-        );
+        let token = if strong {
+            type_scale::BODY_STRONG
+        } else {
+            type_scale::BODY
+        };
+        canvas.text(title, &text, text_color, Font::new(token, Align::Leading));
     }
-    if let Some(glyph) = close {
+    if let Some(glyph) = close.filter(|_| show_close) {
         if let Some(face) = close_hover {
-            let radius = canvas.px(crate::theme::radius::CONTROL);
-            canvas.fill_round(&close_face(&glyph, dpi), face, radius);
+            let face_rect = close_face(&glyph, dpi);
+            let radius = (face_rect.right - face_rect.left) / 2;
+            canvas.fill_round(&face_rect, face, radius);
         }
-        canvas.glyph(
-            '\u{E8BB}',
-            &glyph,
-            text_color,
-            crate::theme::type_scale::ICON_SMALL.size,
-        );
+        canvas.glyph('\u{E711}', &glyph, text_color, type_scale::ICON_SMALL.size);
     }
 }
 
