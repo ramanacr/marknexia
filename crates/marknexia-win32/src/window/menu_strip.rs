@@ -43,8 +43,8 @@ use windows::{
                 VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
             },
             WindowsAndMessaging::{
-                CallNextHookEx, DefWindowProcW, DestroyMenu, EndMenu, GetClientRect, GetMenu,
-                GetSubMenu, HHOOK, HMENU, IDC_ARROW, IsChild, IsWindow, IsWindowVisible,
+                CallNextHookEx, DefWindowProcW, DestroyMenu, EndMenu, GetClientRect, GetCursorPos,
+                GetMenu, GetSubMenu, HHOOK, HMENU, IDC_ARROW, IsChild, IsWindow, IsWindowVisible,
                 LoadCursorW, MSG, MSGF_MENU, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNA,
                 SetMenu, SetWindowsHookExW, ShowWindow, TPM_LEFTALIGN, TPM_LEFTBUTTON,
                 TPM_TOPALIGN, TPM_VERTICAL, TPMPARAMS, TrackPopupMenuEx, UnhookWindowsHookEx,
@@ -282,6 +282,9 @@ thread_local! {
     static TOP_POPUP: Cell<isize> = const { Cell::new(0) };
     static SELECT: Cell<(isize, bool)> = const { Cell::new((0, false)) };
     static OPENING: Cell<bool> = const { Cell::new(false) };
+    /// The pointer when the popup opened: a synthesized move at the same
+    /// place (a popup appearing under a resting pointer) switches nothing.
+    static POINTER: Cell<(i32, i32)> = const { Cell::new((i32::MIN, i32::MIN)) };
 }
 
 fn read<T>(f: impl FnOnce(&Strip) -> T) -> Option<T> {
@@ -679,6 +682,11 @@ fn track(
         },
     };
     NEXT.with(|cell| cell.set(None));
+    let mut pointer = POINT::default();
+    // SAFETY: reads the cursor position into a local.
+    if unsafe { GetCursorPos(&mut pointer) }.is_ok() {
+        POINTER.with(|cell| cell.set((pointer.x, pointer.y)));
+    }
     TOP_POPUP.with(|cell| cell.set(popup.0 as isize));
     SELECT.with(|cell| cell.set((popup.0 as isize, false)));
     // SAFETY: a thread-local message filter hook, removed below.
@@ -747,10 +755,16 @@ fn intercept(msg: &MSG) -> bool {
                 None => false,
             }
         }
-        WM_MOUSEMOVE => match item_at_screen(msg.pt) {
-            Some(index) if index != open => switch(Some((index, false))),
-            _ => false,
-        },
+        WM_MOUSEMOVE => {
+            let at = (msg.pt.x, msg.pt.y);
+            if POINTER.with(|cell| cell.replace(at)) == at {
+                return false;
+            }
+            match item_at_screen(msg.pt) {
+                Some(index) if index != open => switch(Some((index, false))),
+                _ => false,
+            }
+        }
         WM_LBUTTONDOWN => match item_at_screen(msg.pt) {
             // A click on the open item closes its popup.
             Some(index) if index == open => switch(None),
