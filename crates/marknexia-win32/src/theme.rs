@@ -527,8 +527,9 @@ pub mod metrics {
     pub const DOCUMENT_HEADER: u32 = 36;
     pub const FIND_BAR: u32 = 44;
     pub const STATUS_BAR: u32 = 28;
-    /// Splitter hit width (the visible line is one hairline).
-    pub const SPLITTER_HIT: u32 = 6;
+    /// Sidebar splitter hit width: 8, as the side-by-side divider (UI-24;
+    /// spec 3.7 gave 6). Invisible at rest; a 2-DIP line under the pointer.
+    pub const SPLITTER_HIT: u32 = 8;
     /// Dialog push button face, hit height (D-3) and minimum width.
     pub const DIALOG_BUTTON_FACE: u32 = 32;
     pub const DIALOG_BUTTON_HIT: u32 = 36;

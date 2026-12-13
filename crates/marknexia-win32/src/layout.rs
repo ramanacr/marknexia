@@ -9,8 +9,10 @@ impl Dip {
     pub const INTERACTION_TARGET: Self = Self(44);
     /// The .NET `OpenPaneLength` default.
     pub const SIDEBAR_WIDTH: Self = Self(280);
-    /// The .NET `SidebarResizeHandle` width, inside the sidebar's right edge.
-    pub const SPLITTER_WIDTH: Self = Self(6);
+    /// The sidebar splitter's hit width, inside the sidebar's right edge:
+    /// 8 DIPs, as the side-by-side divider (UI-24; was the .NET
+    /// `SidebarResizeHandle` width, 6).
+    pub const SPLITTER_WIDTH: Self = Self(crate::theme::metrics::SPLITTER_HIT);
     /// The .NET `WideWindow` trigger (`AdaptiveTrigger MinWindowWidth`):
     /// narrower windows use the compact layout.
     pub const COMPACT_BREAKPOINT: Self = Self(720);

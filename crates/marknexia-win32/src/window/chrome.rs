@@ -222,6 +222,7 @@ const TCN_SELCHANGE: u32 = 0xFFFF_FDD9;
 const TVN_ITEMEXPANDINGW: u32 = 0xFFFF_FE3A;
 const NM_CLICK: u32 = 0xFFFF_FFFE;
 const NM_RETURN: u32 = 0xFFFF_FFFC;
+const NM_CUSTOMDRAW: u32 = 0xFFFF_FFF4;
 const TVE_EXPAND: u32 = 0x2;
 const TVM_SETBKCOLOR: u32 = 0x111D;
 const TVM_SETTEXTCOLOR: u32 = 0x111E;
@@ -706,6 +707,17 @@ impl ChromeState {
 
     pub(super) fn text_fonts(&self) -> Option<(HFONT, HFONT)> {
         self.fonts.as_ref().map(|fonts| (fonts.text, fonts.caption))
+    }
+
+    /// The GDI fonts of the sidebar rows' fallback paint.
+    pub(super) fn row_fonts(&self) -> Option<sidebar::RowFonts> {
+        self.fonts.as_ref().map(|fonts| sidebar::RowFonts {
+            text: fonts.text,
+            strong: fonts.strong,
+            caption: fonts.caption,
+            heading: fonts.heading,
+            glyph: fonts.glyph,
+        })
     }
 
     /// split: forgets everything about `tab` (the right pane closed).
@@ -2005,6 +2017,7 @@ fn on_notify(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
             }
             Some(LRESULT(0))
         }
+        (ID_TREE, NM_CUSTOMDRAW) => Some(LRESULT(tree_custom_draw(hwnd, lparam))),
         (ID_TREE, NM_CLICK) => {
             let item = sidebar::tree_item_at_cursor(header.hwndFrom);
             open_tree_item(hwnd, header.hwndFrom, item);
@@ -2030,6 +2043,75 @@ fn on_notify(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
         }
         _ => None,
     }
+}
+
+/// `NM_CUSTOMDRAW` from the repository tree (spec 5.5, UI-22): item
+/// notifications for the whole paint, then each row painted by
+/// `sidebar::draw_tree_item` instead of the control. Without the shell
+/// state (a busy borrow) the control paints the row itself.
+fn tree_custom_draw(hwnd: HWND, lparam: LPARAM) -> isize {
+    use windows::Win32::UI::Controls::NMTVCUSTOMDRAW;
+    const CDDS_PREPAINT: u32 = 0x1;
+    const CDDS_ITEMPREPAINT: u32 = 0x1_0001;
+    const CDRF_DODEFAULT: isize = 0x0;
+    const CDRF_SKIPDEFAULT: isize = 0x4;
+    const CDRF_NOTIFYITEMDRAW: isize = 0x20;
+    // SAFETY: NM_CUSTOMDRAW from a tree view carries an NMTVCUSTOMDRAW
+    // valid for this message.
+    let Some(draw) = (unsafe { (lparam.0 as *const NMTVCUSTOMDRAW).as_ref() }) else {
+        return CDRF_DODEFAULT;
+    };
+    match draw.nmcd.dwDrawStage.0 {
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            let paint = state_of(hwnd).and_then(|state| {
+                let state = state.try_borrow().ok()?;
+                Some((
+                    state.theme,
+                    palette(state.theme),
+                    state.chrome.row_fonts()?,
+                    state.dpi,
+                ))
+            });
+            let Some((theme, colors, fonts, dpi)) = paint else {
+                return CDRF_DODEFAULT;
+            };
+            // No borrow is held: the row's paint queries the tree.
+            sidebar::draw_tree_item(draw, theme, colors, fonts, dpi);
+            CDRF_SKIPDEFAULT
+        }
+        _ => CDRF_DODEFAULT,
+    }
+}
+
+/// The outline's reading thread follows the reader (UI-20): the heading
+/// of the active document's newest scroll report (`reading_state`) is the
+/// outline's current row. Called after each scroll report and each sync.
+pub(super) fn refresh_outline_current(hwnd: HWND) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    let found = state.try_borrow().ok().and_then(|state| {
+        let chrome = &state.chrome;
+        let list = chrome.controls?.sidebar.outline;
+        let (tab, _) = chrome.shown_outline?;
+        let path = chrome.locations.get(&tab)?.path().to_path_buf();
+        let slugs: Vec<String> = chrome
+            .outlines
+            .get(&tab)
+            .map(|(_, entries)| entries.iter().map(|entry| entry.slug.clone()).collect())
+            .unwrap_or_default();
+        Some((list, tab, path, slugs))
+    });
+    let Some((list, tab, path, slugs)) = found else {
+        return;
+    };
+    let anchor = super::reading_state::current_anchor(tab, &path);
+    let current = anchor.and_then(|anchor| {
+        let anchor = anchor.trim_start_matches('#');
+        slugs.iter().position(|slug| slug == anchor)
+    });
+    sidebar::set_outline_current(list, current);
 }
 
 fn open_tree_item(hwnd: HWND, tree: HWND, item: HTREEITEM) {
@@ -2105,14 +2187,16 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
     }
     // Copy what painting needs, then release the borrow: painting the
     // lists sends LB_GETTEXT to the list box.
-    let (theme, colors, fonts, dpi, message, compact, crumb_label) = {
+    let (theme, colors, fonts, row_fonts, dpi, message, compact, crumb_label) = {
         let state = state_of(hwnd)?;
         let state = state.try_borrow().ok()?;
+        let row_fonts = state.chrome.row_fonts()?;
         let fonts = state.chrome.fonts.as_ref()?;
         (
             state.theme,
             palette(state.theme),
             (fonts.glyph, fonts.text, fonts.caption),
+            row_fonts,
             state.dpi,
             matches!(id, ID_DIAGNOSTIC_ICON | ID_DIAGNOSTIC_CLOSE)
                 .then(|| state.chrome.diagnostics.current().cloned())
@@ -2184,8 +2268,8 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
                 crumb_label.as_deref().unwrap_or(""),
             );
         }
-        (ID_OUTLINE, _) => sidebar::draw_outline_item(item, sidebar, fonts.1, dpi),
-        (ID_RECENT, _) => sidebar::draw_recent_item(item, sidebar, (fonts.1, fonts.2), dpi),
+        (ID_OUTLINE, _) => sidebar::draw_outline_item(item, theme, colors, row_fonts, dpi),
+        (ID_RECENT, _) => sidebar::draw_recent_item(item, theme, colors, row_fonts, dpi),
         (ID_THEME, _) => toolbar::draw_theme_item(item, theme, colors, fonts.1, dpi, compact),
         (_, Some((glyph, label))) => {
             // No rule under the command bar (UI-8).
@@ -3966,6 +4050,7 @@ fn sync_ui(hwnd: HWND) {
     if let Some(entries) = snapshot.outline {
         sidebar::fill_outline(controls.sidebar.outline, &entries);
     }
+    refresh_outline_current(hwnd);
     if let Some(paths) = snapshot.recent {
         sidebar::fill_recent(controls.sidebar.recent, &paths);
     }
