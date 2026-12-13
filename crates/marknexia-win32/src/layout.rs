@@ -45,7 +45,11 @@ impl Dip {
     pub const METER_HEIGHT: Self = Self(4);
     /// The node at the meter's fill end.
     pub const METER_NODE: Self = Self(6);
-    /// The interface zoom text right of the meter ("150%").
+    /// The percent-read label right of the meter ("18%", UI-32).
+    pub const STATUS_PERCENT_WIDTH: Self = Self(36);
+    /// Space between the meter and its percent label.
+    pub const STATUS_LABEL_GAP: Self = Self(8);
+    /// The interface zoom text right of the percent label ("150%").
     pub const STATUS_ZOOM_WIDTH: Self = Self(44);
     /// Space between the status text, the meter and the zoom text, and
     /// in from each end of the bar.
@@ -346,9 +350,10 @@ pub fn diagnostics_card(row: PixelRect, dpi: u32) -> PixelRect {
     }
 }
 
-/// The parts of the status bar (spec 5.9): the status text at the left,
-/// then, right-aligned, the reading-progress meter and the interface zoom
-/// text. Every part is inside `bar` and none overlaps another.
+/// The parts of the status bar (spec 5.9, UI-32): the status text at the
+/// left, then, right-aligned, the reading-progress meter, its percent label
+/// and the interface zoom text. Every part is inside `bar` and none
+/// overlaps another.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StatusParts {
     /// The status text control (1005).
@@ -356,6 +361,9 @@ pub struct StatusParts {
     /// The meter track, [`Dip::METER_HEIGHT`] high and centred; zero width
     /// when the bar is too narrow for it.
     pub meter: PixelRect,
+    /// The percent-read label box, 8 DIPs right of the meter, the bar's
+    /// height; zero width with the meter.
+    pub percent: PixelRect,
     /// The zoom text box; zero width when the zoom is 100 % or the bar is
     /// too narrow.
     pub zoom: PixelRect,
@@ -369,7 +377,13 @@ pub fn status_parts(bar: PixelRect, dpi: u32, zoom_shown: bool) -> StatusParts {
     let inset = gap.min(bar.width / 2);
     let inner_x = bar.x.saturating_add(inset);
     let inner_width = bar.width.saturating_sub(inset.saturating_mul(2));
-    let meter_slot = Dip::METER_WIDTH.to_pixels(dpi).saturating_add(gap);
+    let label_gap = Dip::STATUS_LABEL_GAP.to_pixels(dpi);
+    let percent_width = Dip::STATUS_PERCENT_WIDTH.to_pixels(dpi);
+    let meter_slot = Dip::METER_WIDTH
+        .to_pixels(dpi)
+        .saturating_add(label_gap)
+        .saturating_add(percent_width)
+        .saturating_add(gap);
     let zoom_slot = Dip::STATUS_ZOOM_WIDTH.to_pixels(dpi).saturating_add(gap);
     let fits = |reserved: u32| reserved <= inner_width / 2;
     let (show_meter, show_zoom) = if zoom_shown && fits(meter_slot + zoom_slot) {
@@ -394,7 +408,7 @@ pub fn status_parts(bar: PixelRect, dpi: u32, zoom_shown: bool) -> StatusParts {
             ..PixelRect::default()
         }
     };
-    let meter = if show_meter {
+    let (meter, percent) = if show_meter {
         let width = Dip::METER_WIDTH.to_pixels(dpi);
         let height = Dip::METER_HEIGHT.to_pixels(dpi).min(bar.height);
         let end = if show_zoom {
@@ -402,18 +416,26 @@ pub fn status_parts(bar: PixelRect, dpi: u32, zoom_shown: bool) -> StatusParts {
         } else {
             right
         };
-        PixelRect {
-            x: end.saturating_sub(width),
+        let percent = PixelRect {
+            x: end.saturating_sub(percent_width),
+            y: bar.y,
+            width: percent_width,
+            height: bar.height,
+        };
+        let meter = PixelRect {
+            x: percent.x.saturating_sub(label_gap).saturating_sub(width),
             y: bar.y + bar.height.saturating_sub(height) / 2,
             width,
             height,
-        }
+        };
+        (meter, percent)
     } else {
-        PixelRect {
+        let none = PixelRect {
             x: right,
             y: bar.y,
             ..PixelRect::default()
-        }
+        };
+        (none, none)
     };
     StatusParts {
         text: PixelRect {
@@ -423,6 +445,7 @@ pub fn status_parts(bar: PixelRect, dpi: u32, zoom_shown: bool) -> StatusParts {
             height: bar.height,
         },
         meter,
+        percent,
         zoom,
     }
 }

@@ -372,6 +372,29 @@ pub fn palette(theme: EffectiveTheme) -> Palette {
     }
 }
 
+/// Brand Primary (spec 3.2, `#2563EB`).
+pub const BRAND_PRIMARY: ColorSpec = ColorSpec::Rgb(0x2563EB);
+
+/// Opacity in percent of the outline's current-row tint: brand blue over
+/// the deck, stronger on the dark decks so the pill stays visible (UI-31).
+#[must_use]
+pub fn current_row_tint_percent(theme: EffectiveTheme) -> u32 {
+    if theme.is_dark() { 28 } else { 14 }
+}
+
+/// The fill of the outline's current row (UI-31): brand blue at low
+/// opacity over the deck, as one opaque colour. High contrast has no tint:
+/// the row is `Highlight` (its text and marks `HighlightText`).
+#[must_use]
+pub fn current_row_tint(theme: EffectiveTheme) -> ColorSpec {
+    if theme == EffectiveTheme::HighContrast {
+        return ColorSpec::System(SystemColorRole::Highlight);
+    }
+    palette(theme)
+        .deck
+        .mix(BRAND_PRIMARY, current_row_tint_percent(theme))
+}
+
 // ---------------------------------------------------------------------------
 // Design tokens beyond colour (UI-1). Sizes are DIPs (device-independent
 // pixels); code converts them with the window DPI and the interface zoom.

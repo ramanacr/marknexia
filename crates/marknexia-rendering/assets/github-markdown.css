@@ -631,6 +631,7 @@ html.marknexia-diagram-expanded body {
   --mx-on-primary: #ffffff;
   --mx-selection: #dce7fb;
   --mx-thread: #0891b2;
+  --mx-on-thread: #0f172a;
   --mx-success: #187a35;
   --mx-warning: #8f6000;
   --mx-danger: #c42b1c;
@@ -660,6 +661,7 @@ html.marknexia-diagram-expanded body {
     --mx-on-primary: #ffffff;
     --mx-selection: #1d3357;
     --mx-thread: #22d3ee;
+    --mx-on-thread: #0c1320;
     --mx-success: #5bd98a;
     --mx-warning: #f2c14e;
     --mx-danger: #ff7a85;
@@ -688,6 +690,7 @@ html.marknexia-diagram-expanded body {
   --mx-on-primary: #ffffff;
   --mx-selection: #1d3357;
   --mx-thread: #22d3ee;
+  --mx-on-thread: #0c1320;
   --mx-success: #5bd98a;
   --mx-warning: #f2c14e;
   --mx-danger: #ff7a85;
@@ -715,6 +718,7 @@ html.marknexia-diagram-expanded body {
   --mx-on-primary: #ffffff;
   --mx-selection: #eadbc0;
   --mx-thread: #2f7a80;
+  --mx-on-thread: #ffffff;
   --mx-success: #3d6b21;
   --mx-warning: #855600;
   --mx-danger: #a8261e;
@@ -742,6 +746,7 @@ html.marknexia-diagram-expanded body {
   --mx-on-primary: #1c2027;
   --mx-selection: #283447;
   --mx-thread: #7fc8d6;
+  --mx-on-thread: #1a1e26;
   --mx-success: #8fc79a;
   --mx-warning: #d9b46a;
   --mx-danger: #e08a8a;
@@ -775,7 +780,8 @@ html.marknexia-diagram-expanded body {
   --marknexia-on-primary: var(--mx-on-primary);
   --marknexia-important: var(--mx-important);
   --marknexia-search-current-background: var(--mx-thread);
-  --marknexia-search-current-foreground: var(--mx-deck);
+  /* UI-33: the current find match keeps at least 4.5:1 on the thread. */
+  --marknexia-search-current-foreground: var(--mx-on-thread);
   --font-body: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", sans-serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
   --mx-font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", sans-serif;
@@ -943,6 +949,9 @@ body {
 
 .markdown-body .code-container pre {
   margin: 0;
+  /* UI-34: the block's text ends with a line break, which already leaves
+     one empty line under the code: no extra bottom padding. */
+  padding-bottom: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1240,9 +1249,11 @@ mark {
   font-weight: 400;
 }
 
-[data-page="home"] a[href$="#mx-home-open-folder"]::before { content: "\ED25" / ""; }
-[data-page="home"] a[href$="#mx-home-collections"]::before { content: "\E8F1" / ""; }
-[data-page="home"] a[href$="#mx-home-handbook"]::before { content: "\E897" / ""; }
+/* UI-34: one glyph per action; as specific as the rule above so that
+   they replace its file glyph. */
+[data-page="home"] .markdown-body > ul > li > a[href$="#mx-home-open-folder"]::before { content: "\ED25" / ""; }
+[data-page="home"] .markdown-body > ul > li > a[href$="#mx-home-collections"]::before { content: "\E8F1" / ""; }
+[data-page="home"] .markdown-body > ul > li > a[href$="#mx-home-handbook"]::before { content: "\E897" / ""; }
 
 /* A whole tile or row is its link's target. */
 [data-page="home"] .markdown-body li > a::after {
@@ -1302,6 +1313,7 @@ mark {
 }
 
 [data-page="home"] .mx-home-lists li > a {
+  min-width: 0;
   color: var(--mx-text);
   font-weight: 600;
   line-height: 18px;
@@ -1309,12 +1321,18 @@ mark {
   overflow-wrap: anywhere;
 }
 
+/* UI-34: the folder stays on one line and ends in an ellipsis; the link's
+   accessible name keeps the full path. */
 [data-page="home"] .mx-home-folder {
   display: block;
+  overflow: hidden;
   font-size: 0.75em;
   font-weight: 400;
   line-height: 16px;
   color: var(--mx-text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
 }
 
 [data-page="home"] .mx-home-read {
@@ -1402,7 +1420,9 @@ mark {
     border-top: 1px solid CanvasText;
   }
 
-  .markdown-body .task-list-item input[type="checkbox"] {
+  /* The :checked form outranks the themed :checked rule (0,4,1). */
+  .markdown-body .task-list-item input[type="checkbox"],
+  .markdown-body .task-list-item input[type="checkbox"]:checked {
     appearance: auto;
     background: none;
     border: 0;

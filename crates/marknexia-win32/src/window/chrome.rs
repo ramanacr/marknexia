@@ -2091,19 +2091,27 @@ pub(super) fn refresh_outline_current(hwnd: HWND) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
-    let found = state.try_borrow().ok().and_then(|state| {
-        let chrome = &state.chrome;
-        let list = chrome.controls?.sidebar.outline;
-        let (tab, _) = chrome.shown_outline?;
+    let Ok(state) = state.try_borrow() else {
+        return;
+    };
+    let chrome = &state.chrome;
+    let Some(list) = chrome.controls.map(|controls| controls.sidebar.outline) else {
+        return;
+    };
+    let found = chrome.shown_outline.and_then(|(tab, _)| {
         let path = chrome.locations.get(&tab)?.path().to_path_buf();
         let slugs: Vec<String> = chrome
             .outlines
             .get(&tab)
             .map(|(_, entries)| entries.iter().map(|entry| entry.slug.clone()).collect())
             .unwrap_or_default();
-        Some((list, tab, path, slugs))
+        Some((tab, path, slugs))
     });
-    let Some((list, tab, path, slugs)) = found else {
+    drop(state);
+    // No shown outline or no document location: no row is current, so a
+    // marker left from the previous document must not stay (UI-31).
+    let Some((tab, path, slugs)) = found else {
+        sidebar::set_outline_current(list, None);
         return;
     };
     let anchor = super::reading_state::current_anchor(tab, &path);

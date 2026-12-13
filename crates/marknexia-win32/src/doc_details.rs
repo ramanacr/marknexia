@@ -12,8 +12,8 @@ use std::{path::Path, time::SystemTime};
 
 use marknexia_markdown::stats::{DocumentStats, WORDS_PER_MINUTE};
 
-/// The separator between facts in the status bar.
-const STATUS_SEPARATOR: &str = " \u{b7} ";
+/// The separator between facts in the status bar: space, no dot (UI-32).
+pub const STATUS_SEPARATOR: &str = "   ";
 
 /// What is known about one rendered document file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,7 +121,9 @@ pub fn size_text(bytes: u64) -> String {
 
 /// The status bar facts for a document, in this order: words, reading time,
 /// percent read (when the page has reported its scroll range) and the
-/// last-modified date (when known and formatted by the caller).
+/// last-modified date (when known and formatted by the caller). This is the
+/// status control's text and so its accessible name; the bar paints
+/// [`status_visible_text`] and draws the percent next to its meter (UI-32).
 #[must_use]
 pub fn status_text(
     details: &DocumentDetails,
@@ -142,6 +144,20 @@ pub fn status_text(
         facts.push(format!("Modified {modified}"));
     }
     facts.join(STATUS_SEPARATOR)
+}
+
+/// The status facts the bar paints (UI-32): [`status_text`] without the
+/// percent read, which the bar draws as a label next to its meter
+/// ("2,101 words   10 min read   Modified 12 Dec 2026").
+#[must_use]
+pub fn status_visible_text(details: &DocumentDetails, modified: Option<&str>) -> String {
+    status_text(details, None, modified)
+}
+
+/// The label next to the status bar meter: `18%` (UI-32).
+#[must_use]
+pub fn meter_label(percent: u8) -> String {
+    format!("{}%", percent.min(100))
 }
 
 /// The lines of the Document details dialog: one fact per line, each line

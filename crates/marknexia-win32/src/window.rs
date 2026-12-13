@@ -26,10 +26,10 @@ use windows::{
             Gdi::{
                 BeginPaint, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
                 COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, CreateSolidBrush, DT_CENTER,
-                DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, EndPaint, FillRect,
-                FrameRect, GetSysColor, GetSysColorBrush, HBRUSH, HDC, HGDIOBJ, InvalidateRect,
-                PAINTSTRUCT, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
-                UpdateWindow,
+                DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, EndPaint,
+                FillRect, FrameRect, GetSysColor, GetSysColorBrush, HBRUSH, HDC, HGDIOBJ,
+                InvalidateRect, PAINTSTRUCT, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+                TRANSPARENT, UpdateWindow,
             },
         },
         Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
@@ -104,6 +104,7 @@ mod render2d;
 mod settings_bridge;
 mod shell_ops;
 mod sidebar;
+mod status_paint;
 mod style;
 mod tab_look;
 mod toolbar;
@@ -536,6 +537,8 @@ fn initialize(
             1005,
         )?,
     };
+    // The status text paints its facts without the percent read (UI-32).
+    status_paint::install(controls.status);
     let state = unsafe { app_state_handle(hwnd) }.ok_or(WindowError::State)?;
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let portable = {
@@ -1297,14 +1300,18 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
             meter: progress.map(crate::doc_details::ReadProgress::percent),
             scrolled: progress.is_some_and(|progress| progress.top > 0),
         };
-        let text = if let Some(link) = state.link_hover.as_deref() {
-            link.to_owned()
+        // (the control's text and accessible name, the text it paints):
+        // they differ only for the idle facts, whose percent read is
+        // painted next to the meter instead (UI-32).
+        let same = |text: String| (text.clone(), text);
+        let (text, painted) = if let Some(link) = state.link_hover.as_deref() {
+            same(link.to_owned())
         } else if let Some(error) = tab_error {
-            error.clone()
+            same(error.clone())
         } else if let (true, Some(title)) = (pending, title) {
-            format!("Rendering {title}\u{2026}")
+            same(format!("Rendering {title}\u{2026}"))
         } else if let Some(notice) = state.notice.as_deref() {
-            notice.to_owned()
+            same(notice.to_owned())
         } else {
             match state.shell_error.as_deref() {
                 // Idle: the active document's facts (words, reading time,
@@ -1315,14 +1322,15 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
                     .focused_pane_tab()
                     .or(active.map(TabId::get))
                     .and_then(|tab| state.details.status_text(tab))
-                    .unwrap_or_else(|| "Ready".to_owned()),
-                Some(error) if error.starts_with("WebView2 unavailable") => {
+                    .unwrap_or_else(|| same("Ready".to_owned())),
+                Some(error) if error.starts_with("WebView2 unavailable") => same(
                     "Microsoft Edge WebView2 Runtime is not available; documents cannot be displayed."
-                        .to_owned()
-                }
-                Some(error) => error.to_owned(),
+                        .to_owned(),
+                ),
+                Some(error) => same(error.to_owned()),
             }
         };
+        status_paint::set_painted(&text, &painted);
         (state.controls.map(|c| c.status), text, marks)
     };
     if let Some(status) = status {
@@ -2841,6 +2849,7 @@ impl Bands {
         status_parts: crate::layout::StatusParts {
             text: NO_RECT,
             meter: NO_RECT,
+            percent: NO_RECT,
             zoom: NO_RECT,
         },
         dpi: 96,
@@ -2928,8 +2937,8 @@ fn redraw_meter(hwnd: HWND, bands: &Bands) {
 }
 
 /// The pixels the meter can paint: its track widened by one node on each
-/// side (the node overhangs the track ends), over the status bar's height.
-/// `None` when the bar has no meter.
+/// side (the node overhangs the track ends) and its percent label (UI-32),
+/// over the status bar's height. `None` when the bar has no meter.
 fn meter_rect(bands: &Bands) -> Option<RECT> {
     let meter = bands.status_parts.meter;
     if meter.width == 0 || meter.height == 0 || bands.status.height == 0 {
@@ -2941,7 +2950,9 @@ fn meter_rect(bands: &Bands) -> Option<RECT> {
     Some(RECT {
         left: (track.left - node).max(status.left),
         top: status.top,
-        right: (track.right + node).min(status.right),
+        right: (track.right + node)
+            .max(to_rect(bands.status_parts.percent).right)
+            .min(status.right),
         bottom: status.bottom,
     })
 }
@@ -3227,10 +3238,11 @@ fn paint_sheet_corner(
     });
 }
 
-/// The status bar's reading-progress meter and interface zoom text (spec
-/// 5.9): a 96 x 4-DIP pill track in `hairline`, the read share in `thread`
-/// with a 6-DIP node at its end; "150%" in `caption` `text_secondary` when
-/// the zoom is not 100 %. High contrast: a one-pixel WindowText track with
+/// The status bar's reading-progress meter, its percent label and the
+/// interface zoom text (spec 5.9, UI-32): a 96 x 4-DIP pill track in
+/// `hairline`, the read share in `thread` with a 6-DIP node at its end;
+/// "18%" 8 DIPs right of it and "150%" (when the zoom is not 100 %) in
+/// `caption` `text_secondary`. High contrast: a one-pixel WindowText track with
 /// a Highlight fill, no node (spec 3.5).
 fn paint_status_marks(
     dc: HDC,
@@ -3254,19 +3266,25 @@ fn paint_status_marks(
     } else {
         (colors.deck, colors.text_secondary)
     };
-    if let Some(label) = zoom_text {
-        let rect = to_rect(parts.zoom);
+    // A caption label on the deck: Direct2D, else GDI.
+    let label = |label: &str, rect: RECT, centre: bool| {
+        let (align, format) = if centre {
+            (render2d::Align::Center, DT_CENTER)
+        } else {
+            (render2d::Align::Leading, DT_LEFT)
+        };
         let painted = render2d::enabled(theme)
             && render2d::paint(dc, &rect, dpi, |canvas| {
                 canvas.fill(&rect, native_color(deck));
                 canvas.text(
-                    &label,
+                    label,
                     &rect,
                     native_color(text),
-                    render2d::Font::new(type_scale::CAPTION, render2d::Align::Center),
+                    render2d::Font::new(type_scale::CAPTION, align),
                 );
             });
         if !painted && let Some(font) = caption_font {
+            fill(dc, &rect, native_color(deck));
             let mut wide: Vec<u16> = label.encode_utf16().collect();
             let mut area = rect;
             // SAFETY: the DC belongs to this WM_ERASEBKGND; the previous
@@ -3279,17 +3297,29 @@ fn paint_status_marks(
                     dc,
                     &mut wide,
                     &mut area,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    format | DT_VCENTER | DT_SINGLELINE,
                 );
                 SelectObject(dc, previous);
             }
         }
+    };
+    if let Some(zoom_label) = zoom_text {
+        label(&zoom_label, to_rect(parts.zoom), true);
     }
     let Some(percent) = marks.meter else {
         return;
     };
     if parts.meter.width == 0 || parts.meter.height == 0 {
         return;
+    }
+    // UI-32: the percent read next to the meter ("18%"); the status
+    // control's text keeps it for UI Automation.
+    if parts.percent.width > 0 {
+        label(
+            &crate::doc_details::meter_label(percent),
+            to_rect(parts.percent),
+            false,
+        );
     }
     let track = to_rect(parts.meter);
     let filled = i32::try_from(crate::layout::meter_fill(parts.meter.width, percent)).unwrap_or(0);

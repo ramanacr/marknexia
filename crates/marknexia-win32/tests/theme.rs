@@ -1,5 +1,6 @@
 use marknexia_win32::theme::{
-    ColorSpec, EffectiveTheme, SystemColorRole, ThemePreference, palette, resolve_theme,
+    BRAND_PRIMARY, ColorSpec, EffectiveTheme, SystemColorRole, ThemePreference, current_row_tint,
+    current_row_tint_percent, palette, resolve_theme,
 };
 
 #[test]
@@ -378,4 +379,35 @@ fn the_diagnostics_card_tint_keeps_text_readable() {
             );
         }
     }
+}
+
+/// UI-31: the outline's current row is brand blue `#2563EB` at low opacity
+/// over the deck (14 % on the light decks, 28 % on the dark ones), and its
+/// text keeps 4.5:1 on it. High contrast has no tint: Highlight.
+#[test]
+fn the_current_outline_row_is_a_brand_tint() {
+    assert_eq!(BRAND_PRIMARY, ColorSpec::Rgb(0x2563EB));
+    let expected = [
+        (EffectiveTheme::Light, 14, 0xD1DDF4),
+        (EffectiveTheme::Dark, 28, 0x132959),
+        (EffectiveTheme::Sepia, 14, 0xD3D4D7),
+        (EffectiveTheme::Dusk, 28, 0x1D315D),
+    ];
+    for (theme, percent, tint) in expected {
+        assert_eq!(current_row_tint_percent(theme), percent, "{theme:?}");
+        let fill = current_row_tint(theme);
+        assert_eq!(fill, ColorSpec::Rgb(tint), "{theme:?}");
+        assert_eq!(
+            fill,
+            palette(theme).deck.mix(BRAND_PRIMARY, percent),
+            "{theme:?}"
+        );
+        let ratio = contrast(palette(theme).text, fill);
+        assert!(ratio >= 4.5, "{theme:?}: text on the tint {ratio:.2}:1");
+        assert_ne!(fill, palette(theme).deck, "{theme:?}: the tint must show");
+    }
+    assert_eq!(
+        current_row_tint(EffectiveTheme::HighContrast),
+        ColorSpec::System(SystemColorRole::Highlight)
+    );
 }

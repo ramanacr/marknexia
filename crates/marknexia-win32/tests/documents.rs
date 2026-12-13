@@ -337,7 +337,31 @@ fn the_home_page_lists_documents_with_action_links() {
     };
     let empty = home_markdown(&[], &[]);
     assert!(empty.contains("The documents you open appear here."));
-    assert!(empty.contains("Press Ctrl+D in a document"));
+    // UI-34: Ctrl+D is a keycap; the sentence reads the same as text
+    // (tags removed), and the sanitizer keeps the `kbd`.
+    assert!(empty.contains("Press <kbd>Ctrl+D</kbd> in a document"));
+    let empty_page = build_shell_page_as(
+        PageKind::Home,
+        1,
+        WELCOME_TITLE,
+        &empty,
+        AppTheme::Light,
+        fixed_identity,
+    )
+    .expect("empty home page renders");
+    let empty_html = String::from_utf8_lossy(empty_page.html()).into_owned();
+    assert!(empty_html.contains("Press <kbd>Ctrl+D</kbd> in a document"));
+    let mut text = String::new();
+    let mut in_tag = false;
+    for character in empty_html.chars() {
+        match character {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            character if !in_tag => text.push(character),
+            _ => {}
+        }
+    }
+    assert!(text.contains("Press Ctrl+D in a document"));
     let mut recent: Vec<(String, Option<u8>)> = (0..HOME_LIST_LIMIT + 2)
         .map(|index| (format!("C:\\docs\\<b>{index}</b>.md"), Some(40)))
         .collect();

@@ -214,9 +214,11 @@ fn the_status_bar_shows_the_facts_and_the_dialog_lists_them() {
     // heading and five words count; the front matter does not.
     let status = until_ready("the document facts in the status bar", || {
         let status = shell.status();
-        (status.starts_with("6 words \u{b7} 1 min read \u{b7} ")
+        // UI-32: facts parted by spacing; the control's text (its UIA
+        // name) keeps the percent read that the bar paints by the meter.
+        (status.starts_with("6 words   1 min read   ")
             && status.contains("% read")
-            && status.contains(" \u{b7} Modified "))
+            && status.contains("   Modified "))
         .then_some(status)
     });
     eprintln!("status: {status}");
