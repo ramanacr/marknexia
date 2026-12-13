@@ -1240,9 +1240,9 @@ mark {
   font-weight: 400;
 }
 
-[data-page="home"] a[href="#mx-home-open-folder"]::before { content: "\ED25" / ""; }
-[data-page="home"] a[href="#mx-home-collections"]::before { content: "\E8F1" / ""; }
-[data-page="home"] a[href="#mx-home-handbook"]::before { content: "\E897" / ""; }
+[data-page="home"] a[href$="#mx-home-open-folder"]::before { content: "\ED25" / ""; }
+[data-page="home"] a[href$="#mx-home-collections"]::before { content: "\E8F1" / ""; }
+[data-page="home"] a[href$="#mx-home-handbook"]::before { content: "\E897" / ""; }
 
 /* A whole tile or row is its link's target. */
 [data-page="home"] .markdown-body li > a::after {
