@@ -53,13 +53,53 @@ function Invoke-Gate([string]$Name, [scriptblock]$Body, [int]$Attempts = 1) {
 # Windows then refuses to activate the shell under test (run 42106410645).
 # On GitHub Actions only, a watcher closes that prompt's process while the
 # gates run and logs each close. The ephemeral runner never signs in.
+#
+# The same image can also show a Windows toast ("New notification", a
+# ShellExperienceHost CoreWindow) that keeps the foreground for a whole run, so
+# every desktop gate fails all its attempts (main run 48979775081, ARM64).
+# Turning toasts off in the registry did not remove one already showing, and
+# the toast's title is not the process's MainWindowTitle (PR #34's runs). So
+# the watcher also reads the foreground window itself: when it is that toast,
+# it stops ShellExperienceHost, which Windows starts again by itself.
 $promptWatcher = $null
 if ($env:GITHUB_ACTIONS -eq 'true') {
+    $pushNotifications = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'
+    # `New-Item -Force` on the existing key is refused ("unauthorized
+    # operation", PR #34's first run), so the key is created only when it is
+    # missing. Turning toasts off only helps: if Windows refuses it, the gates
+    # still run and the watcher below still closes a toast.
+    try {
+        if (-not (Test-Path $pushNotifications)) {
+            New-Item -Path $pushNotifications | Out-Null
+        }
+        Set-ItemProperty -Path $pushNotifications -Name ToastEnabled -Type DWord -Value 0
+        "turned toasts off: ToastEnabled = $((Get-ItemProperty -Path $pushNotifications).ToastEnabled)"
+    }
+    catch {
+        Write-Host "::warning::Could not turn toasts off: $_"
+    }
+    Add-Type -Namespace MarknexiaGates -Name Foreground -MemberDefinition @'
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint processId);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr window, System.Text.StringBuilder text, int count);
+'@
     $promptWatcher = Start-ThreadJob {
         while ($true) {
             foreach ($prompt in Get-Process | Where-Object { $_.MainWindowTitle -eq 'Microsoft account' }) {
                 "closed sign-in prompt: $($prompt.Id) $($prompt.ProcessName) $($prompt.Path)"
                 Stop-Process -Id $prompt.Id -Force -ErrorAction SilentlyContinue
+            }
+            $window = [MarknexiaGates.Foreground]::GetForegroundWindow()
+            if ($window -ne [IntPtr]::Zero) {
+                $title = [Text.StringBuilder]::new(256)
+                [void][MarknexiaGates.Foreground]::GetWindowText($window, $title, $title.Capacity)
+                $owner = 0
+                [void][MarknexiaGates.Foreground]::GetWindowThreadProcessId($window, [ref]$owner)
+                $process = Get-Process -Id $owner -ErrorAction SilentlyContinue
+                if ($title.ToString() -eq 'New notification' -and $process.ProcessName -eq 'ShellExperienceHost') {
+                    "closed notification toast: $($process.Id) $($process.ProcessName)"
+                    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+                }
             }
             Start-Sleep -Milliseconds 500
         }
