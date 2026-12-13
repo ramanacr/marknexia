@@ -1674,16 +1674,7 @@ pub(super) fn paint_tab_content(
 ) {
     use windows::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_NOPREFIX, DT_VCENTER};
     let scale = |dip: u32| (dip.saturating_mul(dpi) / 96) as i32;
-    let minimum = Dip::INTERACTION_TARGET.to_pixels(dpi) as i32;
-    let close = close_button_slot(rect.left, rect.right, rect.bottom - rect.top, minimum);
-    let mut text_rect = RECT {
-        left: rect.left.saturating_add(scale(14)),
-        top: rect.top.saturating_add(scale(2)),
-        right: close
-            .map_or(rect.right, |(left, _)| left)
-            .saturating_sub(scale(2)),
-        bottom: rect.bottom,
-    };
+    let (mut text_rect, close) = tab_content_areas(rect, dpi);
     let mut text: Vec<u16> = title.encode_utf16().collect();
     // SAFETY: `dc` is the strip's paint DC for this WM_PAINT.
     unsafe {
@@ -1698,28 +1689,9 @@ pub(super) fn paint_tab_content(
             );
         }
     }
-    if let Some((left, right)) = close {
-        let glyph = RECT {
-            left,
-            top: rect.top.saturating_add(scale(2)),
-            right,
-            bottom: rect.bottom,
-        };
+    if let Some(glyph) = close {
         if let Some(face) = close_hover {
-            let half = scale(14);
-            let cx = (glyph.left + glyph.right) / 2;
-            let cy = (glyph.top + glyph.bottom) / 2;
-            super::style::fill_round(
-                dc,
-                &RECT {
-                    left: cx - half,
-                    top: cy - half,
-                    right: cx + half,
-                    bottom: cy + half,
-                },
-                face,
-                scale(4),
-            );
+            super::style::fill_round(dc, &close_face(&glyph, dpi), face, scale(4));
         }
         find_native::draw_glyph(
             dc,
@@ -1728,6 +1700,79 @@ pub(super) fn paint_tab_content(
             text_color,
             scale(9),
             scale(1).max(1),
+        );
+    }
+}
+
+/// The title box and the close-glyph box (pixels) of a tab slot `rect`:
+/// the title starts 14 DIPs in and ends 2 DIPs before the close button
+/// (`close_button_slot`, 44-DIP target); both sit 2 DIPs below the top.
+pub(super) fn tab_content_areas(rect: &RECT, dpi: u32) -> (RECT, Option<RECT>) {
+    let scale = |dip: u32| (dip.saturating_mul(dpi) / 96) as i32;
+    let minimum = Dip::INTERACTION_TARGET.to_pixels(dpi) as i32;
+    let close = close_button_slot(rect.left, rect.right, rect.bottom - rect.top, minimum);
+    let top = rect.top.saturating_add(scale(2));
+    let text = RECT {
+        left: rect.left.saturating_add(scale(14)),
+        top,
+        right: close
+            .map_or(rect.right, |(left, _)| left)
+            .saturating_sub(scale(2)),
+        bottom: rect.bottom,
+    };
+    let glyph = close.map(|(left, right)| RECT {
+        left,
+        top,
+        right,
+        bottom: rect.bottom,
+    });
+    (text, glyph)
+}
+
+/// The 28-DIP hover face centred on a tab's close glyph box.
+pub(super) fn close_face(glyph: &RECT, dpi: u32) -> RECT {
+    let half = (14_u32.saturating_mul(dpi) / 96) as i32;
+    let cx = (glyph.left + glyph.right) / 2;
+    let cy = (glyph.top + glyph.bottom) / 2;
+    RECT {
+        left: cx - half,
+        top: cy - half,
+        right: cx + half,
+        bottom: cy + half,
+    }
+}
+
+/// [`paint_tab_content`] through Direct2D (UI-7): DirectWrite title, and
+/// the close glyph from the icon font (`ChromeClose`, 12 DIPs) on an
+/// antialiased hover face.
+pub(super) fn paint_tab_content_2d(
+    canvas: &mut super::render2d::Canvas,
+    rect: &RECT,
+    title: &str,
+    text_color: COLORREF,
+    close_hover: Option<COLORREF>,
+    dpi: u32,
+) {
+    use super::render2d::{Align, Font};
+    let (text, close) = tab_content_areas(rect, dpi);
+    if text.right > text.left {
+        canvas.text(
+            title,
+            &text,
+            text_color,
+            Font::new(crate::theme::type_scale::BODY, Align::Leading),
+        );
+    }
+    if let Some(glyph) = close {
+        if let Some(face) = close_hover {
+            let radius = canvas.px(crate::theme::radius::CONTROL);
+            canvas.fill_round(&close_face(&glyph, dpi), face, radius);
+        }
+        canvas.glyph(
+            '\u{E8BB}',
+            &glyph,
+            text_color,
+            crate::theme::type_scale::ICON_SMALL.size,
         );
     }
 }

@@ -99,6 +99,7 @@ mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
 mod library_page;
 mod preferences;
+mod render2d;
 mod settings_bridge;
 mod shell_ops;
 mod sidebar;
@@ -1589,7 +1590,6 @@ fn paint_tabs(hwnd: HWND) {
     let dc = unsafe { BeginPaint(hwnd, &mut paint) };
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) }.is_ok() {
-        let previous_font = font.map(|font| unsafe { SelectObject(dc, HGDIOBJ(font.0)) });
         // The strip: on the deck, a one-pixel hairline below; the selected
         // tab is `raised` (UI-1). High contrast keeps ButtonFace for the
         // strip and every tab, as before the revamp.
@@ -1600,15 +1600,6 @@ fn paint_tabs(hwnd: HWND) {
         } else {
             (colors.deck, colors.raised)
         };
-        fill(dc, &client, native_color(strip));
-        fill(
-            dc,
-            &RECT {
-                top: client.bottom - 1,
-                ..client
-            },
-            native_color(colors.hairline),
-        );
         let width = client.right - client.left;
         let extent = tabs_extent(
             width,
@@ -1618,35 +1609,120 @@ fn paint_tabs(hwnd: HWND) {
         let minimum = i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44);
         let hot_hit =
             hot.and_then(|x| accessibility::hit_test_tab(extent, client.bottom, minimum, count, x));
-        for (index, (tab_id, title)) in tabs.iter().enumerate() {
-            let Some((left, right)) = tab_slot(extent, count, index) else {
-                continue;
-            };
-            let slot = RECT {
-                left,
-                top: 0,
-                right,
-                bottom: client.bottom,
-            };
-            let active = selected == Some(*tab_id);
-            // The visible tab: 2 DIPs apart, top corners rounded by 6 DIPs
-            // (the round rectangle runs below the strip, so only the top
-            // corners show).
-            let tab = RECT {
-                left: slot.left + px(2),
-                top: slot.top + px(4),
-                right: slot.right - px(2),
-                bottom: slot.bottom,
-            };
-            let body_hot =
-                matches!(hot_hit, Some(TabHit::Body(i) | TabHit::Close(i)) if i == index);
-            let face = if active {
-                Some(raised)
-            } else if body_hot && !high_contrast {
-                Some(colors.deck_hover)
-            } else {
-                None
-            };
+        // Each tab: its slot, the visible tab (2 DIPs apart, 4 below the
+        // top), whether it is selected, its fill and the close-hover face.
+        let faces = tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (tab_id, title))| {
+                let (left, right) = tab_slot(extent, count, index)?;
+                let slot = RECT {
+                    left,
+                    top: 0,
+                    right,
+                    bottom: client.bottom,
+                };
+                let tab = RECT {
+                    left: slot.left + px(2),
+                    top: slot.top + px(4),
+                    right: slot.right - px(2),
+                    bottom: slot.bottom,
+                };
+                let active = selected == Some(*tab_id);
+                let body_hot =
+                    matches!(hot_hit, Some(TabHit::Body(i) | TabHit::Close(i)) if i == index);
+                let face = if active {
+                    Some(raised)
+                } else if body_hot && !high_contrast {
+                    Some(colors.deck_hover)
+                } else {
+                    None
+                };
+                let close_hot = matches!(hot_hit, Some(TabHit::Close(i)) if i == index);
+                Some((slot, tab, active, face, close_hot, title.as_str()))
+            })
+            .collect::<Vec<_>>();
+        // Direct2D (UI-7): antialiased top corners with the theme button
+        // radius, DirectWrite titles, the close glyph from the icon font
+        // and a `primary` focus ring. Falls back to the GDI path below.
+        let drawn = render2d::enabled(theme)
+            && render2d::paint(dc, &client, dpi, |canvas| {
+                let radius = canvas.px(crate::theme::radius::BUTTON);
+                canvas.fill(&client, native_color(strip));
+                canvas.fill(
+                    &RECT {
+                        top: client.bottom - 1,
+                        ..client
+                    },
+                    native_color(colors.hairline),
+                );
+                for &(slot, tab, active, face, close_hot, title) in &faces {
+                    if let Some(face) = face {
+                        // The round rectangle runs below the strip, so
+                        // only the top corners show; the strip line stays
+                        // under inactive tabs only.
+                        canvas.fill_round(
+                            &RECT {
+                                bottom: tab.bottom + radius,
+                                ..tab
+                            },
+                            native_color(face),
+                            radius,
+                        );
+                        canvas.fill(
+                            &RECT {
+                                top: client.bottom - 1,
+                                ..tab
+                            },
+                            native_color(face),
+                        );
+                    }
+                    if active {
+                        // The selected-tab indicator: a 3-DIP thread line
+                        // with round ends.
+                        canvas.fill_round(
+                            &RECT {
+                                left: tab.left + px(8),
+                                right: tab.right - px(8),
+                                top: tab.bottom - px(3),
+                                bottom: tab.bottom,
+                            },
+                            native_color(style::indicator(theme, colors)),
+                            px(3),
+                        );
+                    }
+                    input::paint_tab_content_2d(
+                        canvas,
+                        &slot,
+                        title,
+                        native_color(input::tab_text_color(theme, colors, active)),
+                        close_hot.then(|| native_color(colors.deck_pressed)),
+                        dpi,
+                    );
+                    if active && focus_visible && has_focus {
+                        canvas.focus_ring(
+                            &style::inset(&tab, px(2), px(2)),
+                            native_color(colors.primary),
+                            radius,
+                        );
+                    }
+                }
+            });
+        if drawn {
+            let _ = unsafe { EndPaint(hwnd, &paint) };
+            return;
+        }
+        let previous_font = font.map(|font| unsafe { SelectObject(dc, HGDIOBJ(font.0)) });
+        fill(dc, &client, native_color(strip));
+        fill(
+            dc,
+            &RECT {
+                top: client.bottom - 1,
+                ..client
+            },
+            native_color(colors.hairline),
+        );
+        for &(slot, tab, active, face, close_hot, title) in &faces {
             if let Some(face) = face {
                 style::fill_round(
                     dc,
@@ -1680,7 +1756,6 @@ fn paint_tabs(hwnd: HWND) {
                     native_color(style::indicator(theme, colors)),
                 );
             }
-            let close_hot = matches!(hot_hit, Some(TabHit::Close(i)) if i == index);
             input::paint_tab_content(
                 dc,
                 &slot,
@@ -3021,6 +3096,7 @@ fn close_state(state: &Rc<RefCell<AppState>>) {
         .map(|error| format!("WebView2 close: {error:?}"));
     drop(session);
     drop(observer);
+    render2d::release();
     drop(apartment);
     style::clear_brushes();
     let mut state = state.borrow_mut();

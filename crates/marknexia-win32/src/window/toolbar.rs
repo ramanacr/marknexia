@@ -29,6 +29,7 @@ use windows::{
     core::{PCWSTR, PWSTR, w},
 };
 
+use super::render2d::{self, Align, Font};
 use super::style;
 use super::{
     COMMAND_OPEN_ID, child_style,
@@ -43,7 +44,7 @@ use super::{
 };
 use crate::{
     layout::PixelRect,
-    theme::{ColorSpec, EffectiveTheme, Palette, SystemColorRole},
+    theme::{ColorSpec, EffectiveTheme, Palette, SystemColorRole, type_scale},
 };
 use windows::Win32::Foundation::HINSTANCE;
 
@@ -852,6 +853,34 @@ pub(super) fn clear_brand() {
     let brand = BRAND.with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()));
     drop(brand);
 }
+/// The glyph box and the label box (pixels) of a button in `rect` with the
+/// face `face`. An icon button centres its glyph in the whole target. A
+/// labelled button (.NET: the glyph, 6 DIPs, the label; 12-DIP padding)
+/// has a 20-DIP glyph box 10 DIPs into the face, then 6 DIPs, then the
+/// label up to 8 DIPs before the face's right edge.
+pub(super) fn button_areas(
+    rect: &RECT,
+    face: &RECT,
+    labelled: bool,
+    dpi: u32,
+) -> (RECT, Option<RECT>) {
+    if !labelled {
+        return (*rect, None);
+    }
+    let px = |value: u32| i32::try_from(dip(value, dpi)).unwrap_or(0);
+    let glyph = RECT {
+        left: face.left + px(10),
+        right: face.left + px(10) + px(20),
+        ..*rect
+    };
+    let text = RECT {
+        left: glyph.right + px(6),
+        right: face.right - px(8),
+        ..*rect
+    };
+    (glyph, Some(text))
+}
+
 /// Paints an owner-drawn chrome button (toolbar, sidebar row action,
 /// diagnostics close): a WinUI-like face inside the 44-DIP target. A
 /// labelled button has a subtle filled, bordered face; an icon button is
@@ -934,6 +963,36 @@ pub(super) fn draw_button(
     } else {
         background
     };
+    let (glyph_area, text_area) = button_areas(&rect, &face_rect, label.is_some(), dpi);
+    // Direct2D (UI-7): antialiased faces with the theme radius, DirectWrite
+    // text, and a `primary` focus ring. Falls back to GDI below.
+    if render2d::enabled(theme)
+        && render2d::paint(dc, &rect, dpi, |canvas| {
+            let radius = canvas.px(crate::theme::radius::BUTTON);
+            canvas.fill(&rect, native_color(backdrop));
+            if let Some(face) = face {
+                canvas.fill_round(&face_rect, native_color(face), radius);
+            }
+            if let Some(border) = border {
+                canvas.stroke_round(&face_rect, native_color(border), radius, 1);
+            }
+            let text = native_color(text);
+            canvas.glyph(glyph, &glyph_area, text, type_scale::ICON.size);
+            if let (Some(label), Some(text_area)) = (label, text_area) {
+                canvas.text(
+                    label,
+                    &text_area,
+                    text,
+                    Font::new(type_scale::BODY, Align::Leading),
+                );
+            }
+            if focus {
+                canvas.focus_ring(&face_rect, native_color(colors.primary), radius);
+            }
+        })
+    {
+        return;
+    }
     fill(dc, &rect, native_color(backdrop));
     if let Some(face) = face {
         style::fill_round(dc, &face_rect, native_color(face), radius);
@@ -948,43 +1007,22 @@ pub(super) fn draw_button(
         SetTextColor(dc, native_color(text));
         let previous = SelectObject(dc, HGDIOBJ(fonts.0.0));
         let mut glyph_text: Vec<u16> = glyph.to_string().encode_utf16().collect();
-        match label {
-            None => {
-                let mut area = rect;
-                super::style::draw_text(
-                    dc,
-                    &mut glyph_text,
-                    &mut area,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-            }
-            Some(label) => {
-                // .NET: the glyph, 6 DIPs, the label; 12-DIP padding.
-                let mut glyph_area = RECT {
-                    left: face_rect.left + px(10),
-                    right: face_rect.left + px(10) + px(20),
-                    ..rect
-                };
-                super::style::draw_text(
-                    dc,
-                    &mut glyph_text,
-                    &mut glyph_area,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-                SelectObject(dc, HGDIOBJ(fonts.1.0));
-                let mut text_area = RECT {
-                    left: glyph_area.right + px(6),
-                    right: face_rect.right - px(8),
-                    ..rect
-                };
-                let mut label: Vec<u16> = label.encode_utf16().collect();
-                super::style::draw_text(
-                    dc,
-                    &mut label,
-                    &mut text_area,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-                );
-            }
+        let mut glyph_area = glyph_area;
+        super::style::draw_text(
+            dc,
+            &mut glyph_text,
+            &mut glyph_area,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        if let (Some(label), Some(mut text_area)) = (label, text_area) {
+            SelectObject(dc, HGDIOBJ(fonts.1.0));
+            let mut label: Vec<u16> = label.encode_utf16().collect();
+            super::style::draw_text(
+                dc,
+                &mut label,
+                &mut text_area,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
         }
         SelectObject(dc, previous);
     }
@@ -1051,7 +1089,6 @@ pub(super) fn draw_theme_item(
     };
     let dc = item.hDC;
     let rect = item.rcItem;
-    fill(dc, &rect, native_color(background));
     let mut value = String::new();
     if let Ok(index) = usize::try_from(item.itemID as i32) {
         let length = usize::try_from(send(item.hwndItem, CB_GETLBTEXTLEN, index, 0).0).unwrap_or(0);
@@ -1075,6 +1112,28 @@ pub(super) fn draw_theme_item(
         left: rect.left + i32::try_from(dip(10, dpi)).unwrap_or(10),
         ..rect
     };
+    let focus =
+        !field && item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0;
+    // Direct2D (UI-7): DirectWrite text; a drop-down item's focus is a
+    // `primary` ring. Falls back to GDI below.
+    if render2d::enabled(theme)
+        && render2d::paint(dc, &rect, dpi, |canvas| {
+            canvas.fill(&rect, native_color(background));
+            canvas.text(
+                &shown,
+                &area,
+                native_color(text),
+                Font::new(type_scale::BODY, Align::Leading),
+            );
+            if focus {
+                let radius = canvas.px(crate::theme::radius::CONTROL);
+                canvas.focus_ring(&rect, native_color(colors.primary), radius);
+            }
+        })
+    {
+        return;
+    }
+    fill(dc, &rect, native_color(background));
     let mut wide_text: Vec<u16> = shown.encode_utf16().collect();
     // SAFETY: the DC is valid for WM_DRAWITEM; the previous font is
     // selected back.
@@ -1089,10 +1148,7 @@ pub(super) fn draw_theme_item(
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         SelectObject(dc, previous);
-        if !field
-            && item.itemState.0 & ODS_FOCUS.0 != 0
-            && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0
-        {
+        if focus {
             let _ = DrawFocusRect(dc, &rect);
         }
     }
@@ -1142,6 +1198,42 @@ mod tests {
             previous = current;
         }
         assert!(seen_label_only);
+    }
+
+    #[test]
+    fn button_glyph_and_label_boxes_scale_with_the_dpi() {
+        // An icon button: the glyph is centred in the whole target.
+        let target = RECT {
+            left: 100,
+            top: 0,
+            right: 144,
+            bottom: 44,
+        };
+        let face = style::inset(&target, 2, 4);
+        assert_eq!(button_areas(&target, &face, false, 96), (target, None));
+        // A labelled button at 100%, 150% and 200%: glyph box 10 DIPs into
+        // the face and 20 wide, then 6 DIPs, label to 8 DIPs before the
+        // face's right edge; both span the target's height.
+        for (dpi, glyph_box, text_box) in [
+            (96, (12, 32), (38, 190)),
+            (144, (18, 48), (57, 185)),
+            (192, (24, 64), (76, 180)),
+        ] {
+            let px = |value: u32| i32::try_from(dip(value, dpi)).unwrap();
+            let target = RECT {
+                left: 0,
+                top: 0,
+                right: 200,
+                bottom: px(44),
+            };
+            let face = style::inset(&target, px(2), px(4));
+            let (glyph, text) = button_areas(&target, &face, true, dpi);
+            let text = text.expect("a labelled button has a label box");
+            assert_eq!((glyph.left, glyph.right), glyph_box, "dpi={dpi}");
+            assert_eq!((text.left, text.right), text_box, "dpi={dpi}");
+            assert_eq!((glyph.top, glyph.bottom), (target.top, target.bottom));
+            assert_eq!((text.top, text.bottom), (target.top, target.bottom));
+        }
     }
 
     #[test]
