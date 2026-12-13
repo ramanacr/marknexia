@@ -1079,18 +1079,20 @@ fn the_brand_tooltips_and_open_button_follow_dotnet() {
         .collect();
     assert_eq!(named.len(), 1, "\"Marknexia\" exposed once");
     assert!(is_onscreen(&product));
-    // The image is painted right of the sidebar toggle: some pixel of its
-    // 36-DIP slot differs from the background in the gap before it.
+    // The symbol is painted right of the sidebar toggle (UI-9): a 20-DIP
+    // square 4 DIPs into the 28-DIP slot that starts 4 DIPs after the
+    // toggle. Some pixel across it differs from the background in the gap
+    // before it.
     let toggle = shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
     let bounds = unsafe { toggle.CurrentBoundingRectangle() }.expect("toggle bounds");
     let scale = shell.dpi() / 96.0;
     let gap = bounds.right + (2.0 * scale) as i32;
-    let slot = bounds.right + (4.0 * scale) as i32;
+    let symbol = bounds.right + (8.0 * scale).ceil() as i32;
     let middle = (bounds.top + bounds.bottom) / 2;
     let mut points = vec![(gap, middle)];
     for step in 0..9 {
         points.push((
-            slot + ((8.0 + 2.5 * f64::from(step)) * scale) as i32,
+            symbol + ((2.0 + 2.0 * f64::from(step)) * scale) as i32,
             middle,
         ));
     }
@@ -1101,8 +1103,13 @@ fn the_brand_tooltips_and_open_button_follow_dotnet() {
         ),
         None => eprintln!("the window capture is unavailable on this desktop"),
     }
-    let tagline = shell.wait_id("2042", UIA_TextControlTypeId, "Read. Explore. Understand.");
-    assert!(is_onscreen(&tagline));
+    // The tagline left the command bar (D-8, UI-11); About shows it.
+    assert!(
+        shell
+            .find_id("2042")
+            .is_none_or(|tagline| !is_onscreen(&tagline)),
+        "the tagline is not on screen"
+    );
     // One tooltip window owned by the shell: six toolbar buttons, the
     // resize handle and the two row buttons.
     // The common controls (the tree view, for one) own tooltips of their
@@ -1149,8 +1156,9 @@ fn the_compact_layout_collapses_labels_and_closes_the_pane() {
     let folder = shell.wait_id("2005", UIA_ButtonControlTypeId, "Open repository folder");
     let theme = shell.wait_id("2007", UIA_ComboBoxControlTypeId, "Theme");
     assert!((width_of(&folder) - 96.0 * scale).abs() <= 2.0);
-    // The wide field shows "Theme: Light" (150 DIPs; CHROME-19).
-    assert!((width_of(&theme) - 150.0 * scale).abs() <= 2.0);
+    // The wide field shows the theme glyph, the value and the chevron
+    // (120 DIPs; UI-8, was 150 with "Theme: ").
+    assert!((width_of(&theme) - 120.0 * scale).abs() <= 2.0);
 
     // Below 720 DIPs: .NET `CompactWindow`.
     shell.resize(600.0, 700.0);
@@ -1167,7 +1175,8 @@ fn the_compact_layout_collapses_labels_and_closes_the_pane() {
         ((width_of(&folder) - 44.0 * scale).abs() <= 2.0).then_some(())
     });
     assert!(
-        (width_of(&theme) - 86.0 * scale).abs() <= 2.0,
+        // The glyph only (44 DIPs; UI-8, was 86).
+        (width_of(&theme) - 44.0 * scale).abs() <= 2.0,
         "compact theme width"
     );
     let open = shell.wait_id("1001", UIA_ButtonControlTypeId, "Open Markdown file");

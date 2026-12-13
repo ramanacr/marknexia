@@ -68,8 +68,98 @@ pub(super) fn show_help(owner: HWND) {
     message(owner, HELP_TITLE, &help_text());
 }
 
+/// About Marknexia (UI-11): the brand logo, the product name and, under
+/// it, the tagline "Read. Explore. Understand." (D-8: it left the command
+/// bar). A task dialog shows the logo; without one (comctl32 6 missing)
+/// the system message box shows the same text.
 pub(super) fn show_about(owner: HWND) {
-    message(owner, ABOUT_TITLE, &about_text(env!("CARGO_PKG_VERSION")));
+    let text = about_text(env!("CARGO_PKG_VERSION"));
+    if !about_with_logo(owner, &text) {
+        message(owner, ABOUT_TITLE, &text);
+    }
+}
+
+/// The About text in a task dialog: the first line (the product name) is
+/// the main instruction beside the logo, the rest (the tagline first) is
+/// the content. `false` when the dialog could not be shown.
+fn about_with_logo(owner: HWND, text: &str) -> bool {
+    use windows::{
+        Win32::{
+            Foundation::HMODULE,
+            System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+            UI::{
+                Controls::{
+                    TASKDIALOG_FLAGS, TASKDIALOGCONFIG, TDCBF_OK_BUTTON,
+                    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW,
+                    TDF_USE_HICON_MAIN,
+                },
+                WindowsAndMessaging::DestroyIcon,
+            },
+        },
+        core::{BOOL, HRESULT, PCWSTR, s, w},
+    };
+    type TaskDialogIndirect = unsafe extern "system" fn(
+        *const TASKDIALOGCONFIG,
+        *mut i32,
+        *mut i32,
+        *mut BOOL,
+    ) -> HRESULT;
+    let Some((name, rest)) = text.split_once('\n') else {
+        return false;
+    };
+    // TaskDialogIndirect exists in comctl32 6 only (the shell's manifest
+    // selects it); it is looked up so the library tests, which run
+    // without the manifest, still load.
+    // SAFETY: loads a system library by name and reads one export; the
+    // module stays loaded for the process (comctl32 is loaded already).
+    let function = unsafe {
+        LoadLibraryW(w!("comctl32.dll"))
+            .ok()
+            .and_then(|module: HMODULE| GetProcAddress(module, s!("TaskDialogIndirect")))
+    };
+    let Some(function) = function else {
+        return false;
+    };
+    // SAFETY: the export has the documented TaskDialogIndirect signature.
+    let function: TaskDialogIndirect = unsafe { std::mem::transmute(function) };
+    // SAFETY: plain DPI query for the live owner window.
+    let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
+    let icon = super::toolbar::brand_icon(32 * dpi / 96);
+    let title = HSTRING::from(ABOUT_TITLE);
+    let instruction = HSTRING::from(name);
+    let content = HSTRING::from(rest);
+    let mut config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: owner,
+        dwFlags: TASKDIALOG_FLAGS(
+            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
+        ),
+        dwCommonButtons: TDCBF_OK_BUTTON,
+        pszWindowTitle: PCWSTR(title.as_ptr()),
+        pszMainInstruction: PCWSTR(instruction.as_ptr()),
+        pszContent: PCWSTR(content.as_ptr()),
+        ..Default::default()
+    };
+    if let Some(icon) = icon {
+        config.dwFlags.0 |= TDF_USE_HICON_MAIN.0;
+        config.Anonymous1.hMainIcon = icon;
+    }
+    // SAFETY: the configuration and its strings outlive the modal call;
+    // the output pointers may be null.
+    let shown = unsafe {
+        function(
+            &config,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    }
+    .is_ok();
+    if let Some(icon) = icon {
+        // SAFETY: the dialog has closed; the icon was made above.
+        let _ = unsafe { DestroyIcon(icon) };
+    }
+    shown
 }
 
 /// .NET `CheckForUpdates_Click` "up to date" dialog.

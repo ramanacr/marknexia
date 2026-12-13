@@ -61,7 +61,7 @@ use windows::{
                 WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND,
                 WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
                 WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE,
-                WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSW, WS_CHILD,
+                WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CHILD,
                 WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
             },
         },
@@ -82,7 +82,7 @@ use crate::{
     keyboard::{KeyChord, ShellCommand, route_key},
     layout::{Dip, PixelRect, ShellLayout, ShellLayoutRequest},
     tabs::TabId,
-    theme::{ColorSpec, EffectiveTheme, SystemColorRole, palette, resolve_theme},
+    theme::{ColorSpec, EffectiveTheme, SystemColorRole, motion, palette, resolve_theme},
 };
 
 // Shell chrome ported from the .NET MainWindow (toolbar, menu, sidebar,
@@ -97,6 +97,7 @@ mod dialogs;
 mod handbook;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
+mod anim;
 mod library_page;
 mod preferences;
 mod render2d;
@@ -104,6 +105,7 @@ mod settings_bridge;
 mod shell_ops;
 mod sidebar;
 mod style;
+mod tab_look;
 mod toolbar;
 // Find in page, drag and drop, single instance, tab close and reorder.
 mod input;
@@ -1518,6 +1520,15 @@ unsafe extern "system" fn tab_proc(
             paint_tabs(hwnd);
             LRESULT(0)
         }
+        // The animation clock (thread slide, hover fades; UI-12).
+        WM_TIMER if wparam.0 == anim::TIMER_ID => {
+            anim::on_timer(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            anim::forget(hwnd);
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         // The focus rectangle follows real keyboard focus, and UIA clients
         // hear focus land on the selected tab.
         WM_SETFOCUS | WM_KILLFOCUS => {
@@ -1561,7 +1572,7 @@ fn paint_tabs(hwnd: HWND) {
         input::defer_repaint();
         return;
     }
-    let (tabs, selected, focus_visible, colors, dpi, theme, font) = {
+    let (tabs, selected, focus_visible, colors, dpi, theme, font, motion) = {
         let state = state.borrow();
         let app = state.portable.borrow();
         (
@@ -1576,10 +1587,16 @@ fn paint_tabs(hwnd: HWND) {
             state.dpi,
             state.theme,
             state.chrome.text_fonts().map(|fonts| fonts.0),
+            // Windows animations on and Reduce motion off (spec 3.9).
+            !state.chrome.reading().reduce_motion,
         )
     };
-    // The focus rectangle shows only while the strip owns keyboard focus,
-    // so focus elsewhere never leaves a second focus indicator here.
+    if !motion {
+        // Motion turned off: every running transition ends at once.
+        anim::stop(hwnd);
+    }
+    // The focus ring shows only while the strip owns keyboard focus, so
+    // focus elsewhere never leaves a second focus indicator here.
     let has_focus = unsafe { GetFocus() } == hwnd;
     let count = tabs.len();
     // The order a queued click is pinned against (`input`).
@@ -1590,9 +1607,12 @@ fn paint_tabs(hwnd: HWND) {
     let dc = unsafe { BeginPaint(hwnd, &mut paint) };
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) }.is_ok() {
-        // The strip: on the deck, a one-pixel hairline below; the selected
-        // tab is `raised` (UI-1). High contrast keeps ButtonFace for the
-        // strip and every tab, as before the revamp.
+        // The strip: on the deck, a one-pixel hairline below; tabs are
+        // pills (UI-10): the selected one `raised` with E2 strokes and the
+        // thread, a hovered one `deck_hover`, the others no fill. High
+        // contrast keeps ButtonFace for the strip and every tab, a
+        // WindowText frame on the selected pill and a Highlight frame on a
+        // hovered one.
         let high_contrast = theme == EffectiveTheme::HighContrast;
         let (strip, raised) = if high_contrast {
             let face = ColorSpec::System(SystemColorRole::ButtonFace);
@@ -1609,8 +1629,43 @@ fn paint_tabs(hwnd: HWND) {
         let minimum = i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44);
         let hot_hit =
             hot.and_then(|x| accessibility::hit_test_tab(extent, client.bottom, minimum, count, x));
-        // Each tab: its slot, the visible tab (2 DIPs apart, 4 below the
-        // top), whether it is selected, its fill and the close-hover face.
+        let hot_index = match hot_hit {
+            Some(TabHit::Body(index) | TabHit::Close(index)) => Some(index),
+            None => None,
+        };
+        // Hover fades (spec 3.9 `fast`; out at 0.6 times, accelerate).
+        let hot_tab = hot_index
+            .and_then(|index| tabs.get(index))
+            .map(|(id, _)| *id);
+        let previous_hot = TAB_HOVER_SHOWN.with(|shown| shown.replace(hot_tab));
+        if previous_hot != hot_tab {
+            if let Some(id) = hot_tab {
+                anim::start(
+                    hwnd,
+                    hover_key(id),
+                    0.0,
+                    1.0,
+                    motion::FAST,
+                    motion::DECELERATE,
+                    motion,
+                );
+            }
+            if let Some(id) = previous_hot {
+                anim::start(
+                    hwnd,
+                    hover_key(id),
+                    1.0,
+                    0.0,
+                    motion::exit(motion::FAST),
+                    motion::ACCELERATE,
+                    motion,
+                );
+            }
+        }
+        let strip_color = native_color(strip);
+        let hover_color = native_color(colors.deck_hover);
+        // Each tab: its slot, its pill, whether it is selected or hot, its
+        // fill (the hover amount blended in) and the close-hover face.
         let faces = tabs
             .iter()
             .enumerate()
@@ -1622,89 +1677,107 @@ fn paint_tabs(hwnd: HWND) {
                     right,
                     bottom: client.bottom,
                 };
-                let tab = RECT {
-                    left: slot.left + px(2),
-                    top: slot.top + px(4),
-                    right: slot.right - px(2),
-                    bottom: slot.bottom,
-                };
+                let pill = tab_look::pill(&slot, dpi);
                 let active = selected == Some(*tab_id);
-                let body_hot =
-                    matches!(hot_hit, Some(TabHit::Body(i) | TabHit::Close(i)) if i == index);
+                let body_hot = hot_index == Some(index);
+                let amount = anim::value(hwnd, hover_key(*tab_id))
+                    .filter(|_| motion)
+                    .unwrap_or(if body_hot { 1.0 } else { 0.0 });
                 let face = if active {
-                    Some(raised)
-                } else if body_hot && !high_contrast {
-                    Some(colors.deck_hover)
-                } else {
+                    Some(native_color(raised))
+                } else if high_contrast || amount <= 0.0 {
                     None
+                } else {
+                    Some(tab_look::mix(strip_color, hover_color, amount))
                 };
                 let close_hot = matches!(hot_hit, Some(TabHit::Close(i)) if i == index);
-                Some((slot, tab, active, face, close_hot, title.as_str()))
+                Some(TabFace {
+                    slot,
+                    pill,
+                    active,
+                    hot: body_hot,
+                    face,
+                    close_hot,
+                    title: title.as_str(),
+                })
             })
             .collect::<Vec<_>>();
-        // Direct2D (UI-7): antialiased top corners with the theme button
-        // radius, DirectWrite titles, the close glyph from the icon font
-        // and a `primary` focus ring. Falls back to the GDI path below.
+        // The thread under the selected pill: it slides from the previous
+        // selected tab (spec 3.9 `normal`), or jumps without motion.
+        let thread = faces.iter().find(|face| face.active).map(|face| {
+            let span = thread_span(hwnd, selected, &face.pill, dpi, motion);
+            let line = tab_look::thread_line(&face.pill, span, dpi);
+            (
+                line,
+                tab_look::thread_node(&line, span.0, dpi),
+                tab_look::thread_node(&line, span.1, dpi),
+            )
+        });
+        if thread.is_none() {
+            TAB_THREAD.with(|slide| slide.set(None));
+        }
+        let thread_color = native_color(style::indicator(theme, colors));
+        let hairline = native_color(colors.hairline);
+        // The E2 lower stroke: 8 % of the text colour over `raised`.
+        let lower_stroke = tab_look::mix(native_color(raised), native_color(colors.text), 0.08);
+        // Direct2D (UI-7, UI-10): antialiased pills, DirectWrite titles, the
+        // close glyph from the icon font and a `primary` focus ring. Falls
+        // back to the GDI path below.
         let drawn = render2d::enabled(theme)
             && render2d::paint(dc, &client, dpi, |canvas| {
                 let radius = canvas.px(crate::theme::radius::BUTTON);
-                canvas.fill(&client, native_color(strip));
+                canvas.fill(&client, strip_color);
                 canvas.fill(
                     &RECT {
                         top: client.bottom - 1,
                         ..client
                     },
-                    native_color(colors.hairline),
+                    hairline,
                 );
-                for &(slot, tab, active, face, close_hot, title) in &faces {
-                    if let Some(face) = face {
-                        // The round rectangle runs below the strip, so
-                        // only the top corners show; the strip line stays
-                        // under inactive tabs only.
-                        canvas.fill_round(
-                            &RECT {
-                                bottom: tab.bottom + radius,
-                                ..tab
-                            },
-                            native_color(face),
-                            radius,
-                        );
+                for face in &faces {
+                    if let Some(fill) = face.face {
+                        canvas.fill_round(&face.pill, fill, radius);
+                    }
+                    if face.active {
+                        canvas.stroke_round(&face.pill, hairline, radius, 1);
                         canvas.fill(
                             &RECT {
-                                top: client.bottom - 1,
-                                ..tab
+                                left: face.pill.left + radius,
+                                right: face.pill.right - radius,
+                                top: face.pill.bottom - 1,
+                                bottom: face.pill.bottom,
                             },
-                            native_color(face),
+                            lower_stroke,
                         );
                     }
-                    if active {
-                        // The selected-tab indicator: a 3-DIP thread line
-                        // with round ends.
-                        canvas.fill_round(
-                            &RECT {
-                                left: tab.left + px(8),
-                                right: tab.right - px(8),
-                                top: tab.bottom - px(3),
-                                bottom: tab.bottom,
-                            },
-                            native_color(style::indicator(theme, colors)),
-                            px(3),
-                        );
-                    }
+                    let text =
+                        native_color(input::tab_text_color(theme, colors, face.active, face.hot));
                     input::paint_tab_content_2d(
                         canvas,
-                        &slot,
-                        title,
-                        native_color(input::tab_text_color(theme, colors, active)),
-                        close_hot.then(|| native_color(colors.deck_pressed)),
+                        &face.slot,
+                        face.title,
+                        text,
+                        face.active,
+                        face.active || face.hot,
+                        face.close_hot.then_some(native_color(colors.deck_pressed)),
                         dpi,
                     );
-                    if active && focus_visible && has_focus {
+                    if face.active && focus_visible && has_focus {
+                        // 2 DIPs wide, 1 DIP outside the pill.
+                        let outset = px(1) + px(crate::theme::metrics::FOCUS_RING);
                         canvas.focus_ring(
-                            &style::inset(&tab, px(2), px(2)),
+                            &style::inset(&face.pill, -outset, -outset),
                             native_color(colors.primary),
-                            radius,
+                            radius + outset,
                         );
+                    }
+                }
+                if let Some((line, start, end)) = thread {
+                    let round = (line.bottom - line.top) / 2;
+                    canvas.fill_round(&line, thread_color, round.max(1));
+                    for node in [start, end] {
+                        let size = node.right - node.left;
+                        canvas.fill_round(&node, thread_color, size / 2 + 1);
                     }
                 }
             });
@@ -1713,59 +1786,52 @@ fn paint_tabs(hwnd: HWND) {
             return;
         }
         let previous_font = font.map(|font| unsafe { SelectObject(dc, HGDIOBJ(font.0)) });
-        fill(dc, &client, native_color(strip));
+        fill(dc, &client, strip_color);
+        let line_color = if high_contrast {
+            native_color(ColorSpec::System(SystemColorRole::WindowText))
+        } else {
+            hairline
+        };
         fill(
             dc,
             &RECT {
                 top: client.bottom - 1,
                 ..client
             },
-            native_color(colors.hairline),
+            line_color,
         );
-        for &(slot, tab, active, face, close_hot, title) in &faces {
-            if let Some(face) = face {
-                style::fill_round(
-                    dc,
-                    &RECT {
-                        bottom: tab.bottom + px(6),
-                        ..tab
-                    },
-                    native_color(face),
-                    px(6),
-                );
-                // The strip line stays under inactive tabs only.
-                fill(
-                    dc,
-                    &RECT {
-                        top: client.bottom - 1,
-                        ..tab
-                    },
-                    native_color(face),
-                );
+        for face in &faces {
+            if let Some(fill_color) = face.face {
+                style::fill_round(dc, &face.pill, fill_color, px(6));
             }
-            if active {
-                // The selected-tab indicator: a 3-DIP accent line.
-                fill(
+            if face.active {
+                style::frame_round(dc, &face.pill, line_color, px(6));
+            } else if high_contrast && face.hot {
+                style::frame_round(
                     dc,
-                    &RECT {
-                        left: tab.left + px(8),
-                        right: tab.right - px(8),
-                        top: tab.bottom - px(3),
-                        bottom: tab.bottom,
-                    },
-                    native_color(style::indicator(theme, colors)),
+                    &face.pill,
+                    native_color(ColorSpec::System(SystemColorRole::Highlight)),
+                    px(6),
                 );
             }
             input::paint_tab_content(
                 dc,
-                &slot,
-                title,
-                native_color(input::tab_text_color(theme, colors, active)),
-                (close_hot && !high_contrast).then(|| native_color(colors.deck_pressed)),
+                &face.slot,
+                face.title,
+                native_color(input::tab_text_color(theme, colors, face.active, face.hot)),
+                face.active || face.hot,
+                (face.close_hot && !high_contrast).then(|| native_color(colors.deck_pressed)),
                 dpi,
             );
-            if active && focus_visible && has_focus {
-                let _ = unsafe { DrawFocusRect(dc, &style::inset(&tab, px(2), px(2))) };
+            if face.active && focus_visible && has_focus {
+                let _ = unsafe { DrawFocusRect(dc, &style::inset(&face.pill, -px(1), -px(1))) };
+            }
+        }
+        if let Some((line, start, end)) = thread {
+            fill(dc, &line, thread_color);
+            for node in [start, end] {
+                let size = node.right - node.left;
+                style::fill_round(dc, &node, thread_color, size);
             }
         }
         if let Some(previous) = previous_font {
@@ -1775,9 +1841,84 @@ fn paint_tabs(hwnd: HWND) {
     let _ = unsafe { EndPaint(hwnd, &paint) };
 }
 
+/// The thread span (pixels) to paint under the selected `pill`: a change
+/// of the selected tab starts a slide from the span last painted (spec
+/// 3.9 `normal`, decelerate); without `motion` the thread jumps.
+fn thread_span(
+    hwnd: HWND,
+    selected: Option<TabId>,
+    pill: &RECT,
+    dpi: u32,
+    motion: bool,
+) -> (i32, i32) {
+    let target = tab_look::thread_span(pill, dpi);
+    let tab = selected.map(TabId::get);
+    let previous = TAB_THREAD.with(Cell::get);
+    let from = match previous {
+        // The selection moved: slide from what was on screen.
+        Some(previous) if previous.tab != tab => {
+            anim::start(
+                hwnd,
+                THREAD_KEY,
+                0.0,
+                1.0,
+                motion::NORMAL,
+                motion::DECELERATE,
+                motion,
+            );
+            previous.shown
+        }
+        Some(previous) => previous.from,
+        None => target,
+    };
+    let span = anim::value(hwnd, THREAD_KEY)
+        .filter(|_| motion)
+        .map_or(target, |progress| tab_look::slide(from, target, progress));
+    TAB_THREAD.with(|slide| {
+        slide.set(Some(ThreadSlide {
+            tab,
+            from,
+            shown: span,
+        }));
+    });
+    span
+}
+
+/// One tab as `paint_tabs` draws it.
+struct TabFace<'a> {
+    slot: RECT,
+    pill: RECT,
+    active: bool,
+    hot: bool,
+    face: Option<COLORREF>,
+    close_hot: bool,
+    title: &'a str,
+}
+
+/// The thread's slide state: the selected tab it marks, where the running
+/// slide started and the span last painted.
+#[derive(Clone, Copy)]
+struct ThreadSlide {
+    tab: Option<u64>,
+    from: (i32, i32),
+    shown: (i32, i32),
+}
+
+/// The animation clock key of the thread slide.
+const THREAD_KEY: u64 = 1;
+
+/// The animation clock key of a tab's hover fade.
+fn hover_key(tab: TabId) -> u64 {
+    (1 << 40) | tab.get()
+}
+
 thread_local! {
     /// The pointer's x in the tab strip while it is over it (hover).
     static TAB_HOT: Cell<Option<i32>> = const { Cell::new(None) };
+    /// The tab painted as hovered last time (for the hover fades).
+    static TAB_HOVER_SHOWN: Cell<Option<TabId>> = const { Cell::new(None) };
+    /// The thread's slide between selected tabs.
+    static TAB_THREAD: Cell<Option<ThreadSlide>> = const { Cell::new(None) };
 }
 
 /// Tracks the pointer over the tab strip for the hover look. Reads no
@@ -2647,7 +2788,8 @@ fn to_rect(rect: PixelRect) -> RECT {
 /// Paints the shell window's background in every theme (UI-1): the deck
 /// behind everything, the command bar and the status bar on the deck, the
 /// find bar and the document header on the sheet, each band with a
-/// one-pixel hairline (below, or above for the status bar), and the sidebar
+/// one-pixel hairline (below, or above for the status bar; the command bar
+/// has none, UI-8), and the sidebar
 /// on its pane color. High contrast uses system colors only.
 fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     let Some(state) = (unsafe { app_state_handle(hwnd) }) else {
@@ -2675,7 +2817,12 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     let sidebar = style::sidebar_colors(theme, colors);
     let [command, side, find, status, breadcrumb] = BANDS.with(Cell::get);
     fill(dc, &client, native_color(page));
-    for (band, fill_color) in [(command, bar), (find, sheet), (breadcrumb, sheet)] {
+    // The command bar has no rule below it (UI-8): it is one deck with
+    // the tab strip under it.
+    if command.height > 0 {
+        fill(dc, &to_rect(command), native_color(bar));
+    }
+    for (band, fill_color) in [(find, sheet), (breadcrumb, sheet)] {
         if band.height > 0 {
             let rect = to_rect(band);
             fill(dc, &rect, native_color(fill_color));

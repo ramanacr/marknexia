@@ -28,9 +28,13 @@ use windows::{
         Foundation::{COLORREF, D2DERR_RECREATE_TARGET, RECT},
         Graphics::{
             Direct2D::{
-                Common::{D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT},
-                D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
+                Common::{
+                    D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+                    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+                },
+                D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+                D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+                D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
                 D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
                 D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory, ID2D1DCRenderTarget,
                 ID2D1Factory, ID2D1SolidColorBrush,
@@ -49,6 +53,7 @@ use windows::{
     },
     core::{PCWSTR, w},
 };
+use windows_numerics::Vector2;
 
 use crate::{
     layout::Dip,
@@ -180,6 +185,78 @@ struct FormatKey {
     size: u32,
     weight: u32,
     align: Align,
+}
+
+// ---------------------------------------------------------------------------
+// The Marknexia symbol (UI-9)
+// ---------------------------------------------------------------------------
+
+/// The Marknexia symbol of `branding-docs/logo/marknexia-symbol.svg`, as
+/// vector data in the SVG's 512-unit view box, so the command bar draws it
+/// sharp at every DPI. Only straight-line figures, circles and one rounded
+/// tile: Direct2D fills them; the high-contrast GDI path draws the same
+/// figures as polygons in system colours (`toolbar::paint_brand`).
+pub(super) mod symbol {
+    /// The rounded tile: left, top, right, bottom and corner radius.
+    pub const TILE: [f32; 5] = [16.0, 16.0, 496.0, 496.0, 112.0];
+    /// The tile gradient, top left to bottom right: (offset, 0xRRGGBB).
+    pub const GRADIENT: [(f32, u32); 3] = [(0.0, 0x60A5FA), (0.52, 0x2563EB), (1.0, 0x1E40AF)];
+    /// The white document "M".
+    pub const M: [(f32, f32); 14] = [
+        (112.0, 142.0),
+        (176.0, 142.0),
+        (176.0, 274.0),
+        (256.0, 183.0),
+        (336.0, 274.0),
+        (336.0, 142.0),
+        (400.0, 142.0),
+        (400.0, 370.0),
+        (336.0, 370.0),
+        (336.0, 281.0),
+        (256.0, 369.0),
+        (176.0, 281.0),
+        (176.0, 370.0),
+        (112.0, 370.0),
+    ];
+    pub const M_COLOR: u32 = 0xFFFFFF;
+    /// The light chevron inside the "M" (95 % opaque).
+    pub const CHEVRON: [(f32, f32); 6] = [
+        (192.0, 173.0),
+        (256.0, 245.0),
+        (320.0, 173.0),
+        (320.0, 252.0),
+        (256.0, 326.0),
+        (192.0, 252.0),
+    ];
+    pub const CHEVRON_COLOR: (u32, f32) = (0xDBEAFE, 0.95);
+    /// The thread: a node at each end and the line between them (90 %
+    /// opaque, round caps).
+    pub const NODES: [(f32, f32); 2] = [(118.0, 398.0), (394.0, 398.0)];
+    pub const NODE_RADIUS: f32 = 14.0;
+    pub const LINE: [f32; 4] = [132.0, 380.0, 398.0, 10.0];
+    pub const THREAD_COLOR: (u32, f32) = (0x06B6D4, 0.9);
+
+    /// `point` (view-box units) in a square box at `(left, top)` that is
+    /// `size` wide: the tile fills the box exactly.
+    #[must_use]
+    pub fn map(point: (f32, f32), left: f32, top: f32, size: f32) -> (f32, f32) {
+        let scale = size / (TILE[2] - TILE[0]);
+        (
+            left + (point.0 - TILE[0]) * scale,
+            top + (point.1 - TILE[1]) * scale,
+        )
+    }
+}
+
+/// A 0xRRGGBB colour with `alpha` as a Direct2D colour.
+#[must_use]
+pub(super) fn rgb_f(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: channel(rgb >> 16),
+        g: channel(rgb >> 8),
+        b: channel(rgb),
+        a: alpha,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -516,6 +593,130 @@ impl Canvas<'_> {
             Font::new(token, Align::Center),
         );
     }
+
+    /// The Marknexia symbol ([`symbol`]) in the square at the top left of
+    /// `rect` that is as wide as the smaller side: the gradient tile, the
+    /// "M", the chevron and the thread with its nodes, all antialiased.
+    pub(super) fn symbol(&mut self, rect: &RECT) {
+        let area = local_rect(rect, self.origin);
+        if !has_area(area) {
+            return;
+        }
+        let size = (area.right - area.left).min(area.bottom - area.top);
+        let at = |point: (f32, f32)| {
+            let (x, y) = symbol::map(point, area.left, area.top, size);
+            Vector2 { X: x, Y: y }
+        };
+        let scale = size / (symbol::TILE[2] - symbol::TILE[0]);
+        if self.symbol_tile(at, scale).is_none() {
+            self.complete = false;
+            return;
+        }
+        let (chevron, alpha) = symbol::CHEVRON_COLOR;
+        let figures = [
+            (&symbol::M[..], rgb_f(symbol::M_COLOR, 1.0)),
+            (&symbol::CHEVRON[..], rgb_f(chevron, alpha)),
+        ];
+        for (points, color) in figures {
+            if self.fill_polygon(points, at, color).is_none() {
+                self.complete = false;
+                return;
+            }
+        }
+        let (thread, alpha) = symbol::THREAD_COLOR;
+        // SAFETY: drawing between BeginDraw and EndDraw (`paint`); every
+        // argument is a live local.
+        unsafe {
+            self.brush.SetColor(&rgb_f(thread, alpha));
+            let [left, right, y, width] = symbol::LINE;
+            let half = width / 2.0;
+            let (x0, y0) = symbol::map((left - half, y - half), area.left, area.top, size);
+            let (x1, y1) = symbol::map((right + half, y + half), area.left, area.top, size);
+            let line = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x0,
+                    top: y0,
+                    right: x1,
+                    bottom: y1,
+                },
+                radiusX: half * scale,
+                radiusY: half * scale,
+            };
+            self.target.FillRoundedRectangle(&line, self.brush);
+            self.brush.SetColor(&rgb_f(thread, 1.0));
+            for node in symbol::NODES {
+                let ellipse = D2D1_ELLIPSE {
+                    point: at(node),
+                    radiusX: symbol::NODE_RADIUS * scale,
+                    radiusY: symbol::NODE_RADIUS * scale,
+                };
+                self.target.FillEllipse(&ellipse, self.brush);
+            }
+        }
+    }
+
+    /// The symbol's gradient tile.
+    fn symbol_tile(&mut self, at: impl Fn((f32, f32)) -> Vector2, scale: f32) -> Option<()> {
+        let stops = symbol::GRADIENT.map(|(position, rgb)| D2D1_GRADIENT_STOP {
+            position,
+            color: rgb_f(rgb, 1.0),
+        });
+        let [left, top, right, bottom, radius] = symbol::TILE;
+        let start = at((left, top));
+        let end = at((right, bottom));
+        // SAFETY: drawing between BeginDraw and EndDraw (`paint`); the
+        // stops and properties are live locals; the brush is dropped here.
+        unsafe {
+            let collection = self
+                .target
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .ok()?;
+            let properties = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: start,
+                endPoint: end,
+            };
+            let brush = self
+                .target
+                .CreateLinearGradientBrush(&properties, None, &collection)
+                .ok()?;
+            let tile = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: start.X,
+                    top: start.Y,
+                    right: end.X,
+                    bottom: end.Y,
+                },
+                radiusX: radius * scale,
+                radiusY: radius * scale,
+            };
+            self.target.FillRoundedRectangle(&tile, &brush);
+        }
+        Some(())
+    }
+
+    /// Fills the closed straight-line figure `points` (view-box units).
+    fn fill_polygon(
+        &mut self,
+        points: &[(f32, f32)],
+        at: impl Fn((f32, f32)) -> Vector2,
+        color: D2D1_COLOR_F,
+    ) -> Option<()> {
+        let (first, rest) = points.split_first()?;
+        let rest: Vec<Vector2> = rest.iter().map(|point| at(*point)).collect();
+        // SAFETY: the geometry and sink are made and closed here; drawing
+        // between BeginDraw and EndDraw (`paint`).
+        unsafe {
+            let geometry = self.engine.d2d.CreatePathGeometry().ok()?;
+            let sink = geometry.Open().ok()?;
+            sink.BeginFigure(at(*first), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLines(&rest);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close().ok()?;
+            self.brush.SetColor(&color);
+            self.target.FillGeometry(&geometry, self.brush, None);
+        }
+        Some(())
+    }
 }
 
 #[cfg(test)]
@@ -525,7 +726,9 @@ mod tests {
         Graphics::Direct2D::Common::D2D_RECT_F,
     };
 
-    use super::{channel, clamp_radius, color_f, font_px, local_rect, px, stroke_rect};
+    use super::{
+        channel, clamp_radius, color_f, font_px, local_rect, px, rgb_f, stroke_rect, symbol,
+    };
     use crate::theme::{metrics, radius, type_scale};
 
     fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
@@ -710,6 +913,31 @@ mod tests {
         assert_eq!(
             clamp_radius(rect(0.0, 0.0, 100.0, 32.0), radius::pill(32) as f32),
             16.0
+        );
+    }
+
+    #[test]
+    fn the_symbol_fills_its_box_and_keeps_the_logo_proportions() {
+        // The tile corners land on the box corners at every size.
+        for size in [20.0_f32, 25.0, 30.0, 40.0] {
+            assert_eq!(symbol::map((16.0, 16.0), 4.0, 12.0, size), (4.0, 12.0));
+            let (x, y) = symbol::map((496.0, 496.0), 4.0, 12.0, size);
+            assert!((x - (4.0 + size)).abs() < 1e-4 && (y - (12.0 + size)).abs() < 1e-4);
+        }
+        // Every figure lies inside the tile.
+        let inside =
+            |(x, y): (f32, f32)| (16.0..=496.0).contains(&x) && (16.0..=496.0).contains(&y);
+        assert!(symbol::M.iter().copied().all(inside));
+        assert!(symbol::CHEVRON.iter().copied().all(inside));
+        assert!(symbol::NODES.iter().copied().all(inside));
+        // The symbol uses the logo colours only: brand blue in the tile,
+        // brand cyan for the thread.
+        assert!(symbol::GRADIENT.iter().any(|(_, rgb)| *rgb == 0x2563EB));
+        assert_eq!(symbol::THREAD_COLOR.0, 0x06B6D4);
+        let blue = rgb_f(0x2563EB, 0.5);
+        assert_eq!(
+            [blue.r, blue.g, blue.b, blue.a].map(|value| (value * 255.0).round() as u32),
+            [0x25, 0x63, 0xEB, 128]
         );
     }
 }

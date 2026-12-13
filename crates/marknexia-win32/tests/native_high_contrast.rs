@@ -677,8 +677,9 @@ impl Strip {
         }
     }
 
+    /// DIPs in pixels, rounded up as the shell's layout rounds.
     fn px(&self, dip: u32) -> i32 {
-        (dip * self.dpi / 96) as i32
+        Dip(dip).to_pixels(self.dpi) as i32
     }
 
     fn slot(&self, index: usize) -> Option<(i32, i32)> {
@@ -691,13 +692,15 @@ impl Strip {
     }
 
     /// (inactive, active) tab fills; tab 0 must be the active tab. Sampled
-    /// away from the slot edges (focus rectangle) and the title text.
+    /// inside the tab pill (UI-10: 32 DIPs high, 4 DIPs above the strip
+    /// bottom), 8 DIPs inside the slot's right edge and 20 DIPs above the
+    /// strip bottom: clear of the pill outline, the focus ring, the title,
+    /// the close glyph and the thread.
     fn fills(&self, frame: &Frame) -> Option<(u32, u32)> {
-        let inset = self.px(6).max(4);
-        let y = self.origin.y + self.rect.bottom - inset;
+        let y = self.origin.y + self.rect.bottom - self.px(20);
         let at = |index: usize| {
             let (_, right) = self.slot(index)?;
-            frame.at(self.origin.x + right - inset, y)
+            frame.at(self.origin.x + right - self.px(8), y)
         };
         Some((at(1)?, at(0)?))
     }
@@ -707,8 +710,10 @@ impl Strip {
         let Some((left, right)) = self.slot(0) else {
             return 0.0;
         };
-        // The 3-DIP line runs 10 DIPs inside each slot edge.
-        let y = self.origin.y + self.rect.bottom - 2;
+        // The thread (UI-10) is centred 3 DIPs above the pill bottom, which
+        // is 4 DIPs above the strip bottom; its line runs 14 DIPs inside
+        // each slot edge and its nodes reach about 2 DIPs further.
+        let y = self.origin.y + self.rect.bottom - self.px(4) - self.px(3);
         let (from, to) = (left + self.px(12), right - self.px(12));
         let row: Vec<u32> = (from..to)
             .filter_map(|x| frame.at(self.origin.x + x, y))

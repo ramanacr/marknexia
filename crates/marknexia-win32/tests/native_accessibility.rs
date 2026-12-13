@@ -501,9 +501,13 @@ fn sample_tab_fills(shell_hwnd: HWND, strip: HWND, dpi: u32) -> Option<(u32, u32
     let previous = unsafe { SelectObject(memory, HGDIOBJ(bitmap.0)) };
     let printed = unsafe { PrintWindow(shell_hwnd, memory, PRINT_CLIENT_FULL_CONTENT) }.as_bool();
 
-    // Away from the slot edges (focus rectangle) and the title text.
-    let inset = (6 * dpi / 96).max(4) as i32;
-    let y = origin[0].y + strip_rect.bottom - inset;
+    // Inside the tab pill (UI-10: 32 DIPs high, 4 DIPs above the strip
+    // bottom, 2 DIPs inside the slot): 8 DIPs inside the slot's right
+    // edge, 20 DIPs above the strip bottom, clear of the pill outline, the
+    // focus ring, the title, the close glyph and the thread.
+    let px = |dip: u32| Dip(dip).to_pixels(dpi) as i32;
+    let inset = px(8);
+    let y = origin[0].y + strip_rect.bottom - px(20);
     // Tabs are at most `Dip::TAB_MAX_WIDTH` wide (`tabs_extent`).
     let extent = tabs_extent(
         strip_rect.right,

@@ -44,7 +44,7 @@ use super::{
 };
 use crate::{
     layout::PixelRect,
-    theme::{ColorSpec, EffectiveTheme, Palette, SystemColorRole, type_scale},
+    theme::{ColorSpec, EffectiveTheme, Palette, SystemColorRole, TypeFace, type_scale},
 };
 use windows::Win32::Foundation::HINSTANCE;
 
@@ -62,11 +62,17 @@ const TTS_ALWAYSTIP: u32 = 0x01;
 const TTS_NOPREFIX: u32 = 0x02;
 const TTM_ADDTOOLW: u32 = 0x0432;
 
-/// The brand image (.NET `Assets/marknexia-48.png` family), drawn at
-/// 28 DIPs. The larger source is used above 64 pixels.
+/// The brand image (.NET `Assets/marknexia-48.png` family). Direct2D
+/// draws the symbol as vector data (`render2d::symbol`, UI-9); these PNGs
+/// serve the GDI fallback and the About dialog. The larger source is used
+/// above 64 pixels.
 const BRAND_PNG_64: &[u8] = include_bytes!("../../assets/marknexia-64.png");
 const BRAND_PNG_128: &[u8] = include_bytes!("../../assets/marknexia-128.png");
-const BRAND_ICON_DIP: u32 = 28;
+/// The symbol: 20 DIPs (spec 5.1), in a 28-DIP slot after the sidebar
+/// toggle, 4 DIPs in and 12 DIPs down in the 44-DIP bar (4-DIP grid).
+const BRAND_SYMBOL: u32 = 20;
+const BRAND_SLOT: u32 = 28;
+const BRAND_INSET: u32 = 4;
 
 /// One toolbar button: control id, glyph (Segoe MDL2 Assets, as the .NET
 /// `FontIcon`), optional label, width in DIPs (with and without the label)
@@ -139,20 +145,21 @@ const OPEN_FACE: (char, Option<&str>) = ('\u{E8E5}', Some("Open"));
 const OPEN_BUTTON_WIDTH: u32 = 88;
 /// A labelled button collapsed to its glyph (.NET `CompactWindow`).
 const ICON_WIDTH: u32 = 44;
-const BRAND_ICON_WIDTH: u32 = 36;
-const BRAND_DETAILS_WIDTH: u32 = 150;
-/// .NET `BrandDetails` right margin (16) beyond the panel spacing.
-const BRAND_MARGIN: u32 = 12;
-/// .NET `AppBarSeparator` before the Open button.
-const SEPARATOR: u32 = 8;
-/// The theme field with its "Theme: " prefix (replaces the Rust-only
-/// "Theme" label beside the box), and without it (.NET `Width="110"`).
-const THEME_PREFIX_WIDTH: u32 = 150;
-const THEME_WIDTH: u32 = 110;
-/// .NET `CompactWindow`: `ThemeSelector.Width = 86`.
-const COMPACT_THEME_WIDTH: u32 = 86;
+/// The wordmark "Marknexia" (`type_scale::WORDMARK`) right of the symbol.
+const WORDMARK_WIDTH: u32 = 80;
+/// A divider slot: a 1 x 20 `hairline` in its middle (spec 5.3).
+const DIVIDER: u32 = 8;
+const DIVIDER_HEIGHT: u32 = 20;
+/// The theme field: glyph, value and chevron (spec 5.3; was 150 with the
+/// "Theme: " prefix), and its glyph only in the compact layout.
+const THEME_WIDTH: u32 = 120;
+const COMPACT_THEME_WIDTH: u32 = 44;
 const GAP: u32 = 4;
 const PADDING: u32 = 8;
+/// Button faces inside the 44-DIP targets: icon buttons 36 x 32, labelled
+/// buttons 32 high (spec 5.3).
+const FACE_HEIGHT: u32 = 32;
+const ICON_FACE_WIDTH: u32 = 36;
 
 #[derive(Clone, Copy)]
 pub(super) struct Toolbar {
@@ -228,6 +235,9 @@ pub(super) fn create(parent: HWND, instance: HINSTANCE) -> Result<Toolbar, super
     for button in &buttons {
         style::track_hover(*button, style::HoverKind::Button);
     }
+    // The theme field: hover look and its own paint (UI-8).
+    style::track_hover(theme, style::HoverKind::Button);
+    own_theme_field(theme);
     Ok(Toolbar {
         toggle: buttons[0],
         brand_name,
@@ -510,15 +520,14 @@ pub(super) fn create_menu(parent: HWND, updates_enabled: bool) -> Option<HMENU> 
     }
 }
 
-/// What fits in the command bar: the .NET `CompactWindow` state collapses
-/// the brand details and the Open and Folder labels and narrows the theme
-/// selector. The "Theme: " prefix in the theme field, then the brand
-/// details, also give way when the wide layout does not fit.
+/// What fits in the command bar (UI-8): the .NET `CompactWindow` state
+/// collapses the wordmark and the Open and Folder labels and shows the
+/// theme field's glyph only. In the wide layout the wordmark gives way
+/// first when the bar is crowded; the labels stay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Plan {
     details: bool,
     labels: bool,
-    pub(super) theme_prefix: bool,
     theme_width: u32,
 }
 
@@ -527,50 +536,29 @@ fn plan(compact: bool, width_dip: u32) -> Plan {
         return Plan {
             details: false,
             labels: false,
-            theme_prefix: false,
             theme_width: COMPACT_THEME_WIDTH,
         };
     }
-    let navigation = 4 * (ICON_WIDTH + GAP) + SEPARATOR;
-    let left = PADDING
-        + BRAND_ICON_WIDTH
-        + GAP
-        + navigation
-        + OPEN_BUTTON_WIDTH
+    let left = PADDING + ICON_WIDTH + GAP + BRAND_SLOT + DIVIDER + 3 * ICON_WIDTH + 2 * GAP;
+    let right = OPEN_BUTTON_WIDTH
         + GAP
         + BUTTONS[4].width
-        + GAP;
-    let right = ICON_WIDTH + GAP + THEME_WIDTH + PADDING;
-    let details = BRAND_DETAILS_WIDTH + BRAND_MARGIN;
-    let label = THEME_PREFIX_WIDTH - THEME_WIDTH;
-    let (details, theme_prefix) = if left + details + right + label <= width_dip {
-        (true, true)
-    } else if left + details + right <= width_dip {
-        (true, false)
-    } else {
-        (false, false)
-    };
+        + DIVIDER
+        + ICON_WIDTH
+        + GAP
+        + THEME_WIDTH
+        + PADDING;
     Plan {
-        details,
+        details: left + WORDMARK_WIDTH + GAP + right <= width_dip,
         labels: true,
-        theme_prefix,
-        theme_width: if theme_prefix {
-            THEME_PREFIX_WIDTH
-        } else {
-            THEME_WIDTH
-        },
+        theme_width: THEME_WIDTH,
     }
 }
 
-/// Whether the theme field shows its "Theme: " prefix for a bar `width`
-/// pixels wide at `dpi` (`draw_theme_item`).
-pub(super) fn theme_prefix(compact: bool, width: u32, dpi: u32) -> bool {
-    plan(compact, width * 96 / dpi.max(1)).theme_prefix
-}
-
-/// Lays the toolbar out in the command bar row: sidebar toggle, brand,
-/// navigation buttons, Open and Folder on the left; find and the theme
-/// selector on the right.
+/// Lays the toolbar out in the command bar row (spec 5.3, classic frame):
+/// sidebar toggle, brand symbol and wordmark, a divider, Back, Forward and
+/// Reload on the left; after a flexible gap, Open and Folder, a divider,
+/// Find and the theme field on the right.
 pub(super) fn layout(
     controls: &ChromeControls,
     open: HWND,
@@ -580,116 +568,82 @@ pub(super) fn layout(
 ) {
     let plan = plan(compact, bar.width * 96 / dpi.max(1));
     let height = bar.height;
+    let at = |x: u32, width: u32| PixelRect {
+        x,
+        y: bar.y,
+        width,
+        height,
+    };
     let mut x = bar.x.saturating_add(dip(PADDING, dpi));
     let place = |x: &mut u32, window: HWND, width: u32, gap: u32| {
         let width = dip(width, dpi);
-        set_bounds(
-            window,
-            PixelRect {
-                x: *x,
-                y: bar.y,
-                width,
-                height,
-            },
-        );
+        set_bounds(window, at(*x, width));
         *x = x.saturating_add(width).saturating_add(dip(gap, dpi));
     };
     let toolbar = &controls.toolbar;
     place(&mut x, toolbar.toggle, ICON_WIDTH, GAP);
-    // The brand image has no window: the shell window paints it here.
-    if let Ok(parent) =
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(toolbar.toggle) }
-    {
-        set_brand(
-            parent,
-            PixelRect {
-                x,
-                y: bar.y,
-                width: dip(BRAND_ICON_WIDTH, dpi),
-                height,
-            },
-            dpi,
-        );
-    }
-    x = x.saturating_add(dip(BRAND_ICON_WIDTH + GAP, dpi));
+    // The brand symbol has no window: the shell window paints it here.
+    let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(toolbar.toggle) };
+    let brand = at(x, dip(BRAND_SLOT, dpi));
+    x = x.saturating_add(dip(BRAND_SLOT, dpi));
     show(toolbar.brand_name, plan.details);
-    show(toolbar.brand_tagline, plan.details);
+    // The tagline leaves the bar (D-8, UI-11): About shows it.
+    show(toolbar.brand_tagline, false);
     if plan.details {
-        let left = x;
-        let width = dip(BRAND_DETAILS_WIDTH, dpi);
-        // .NET: the name (15 DIPs) above the tagline (10 DIPs).
-        let name_height = dip(24, dpi).min(height);
-        set_bounds(
-            toolbar.brand_name,
-            PixelRect {
-                x: left,
-                y: bar.y.saturating_add(dip(3, dpi)),
-                width,
-                height: name_height,
-            },
-        );
-        set_bounds(
-            toolbar.brand_tagline,
-            PixelRect {
-                x: left,
-                y: bar
-                    .y
-                    .saturating_add(dip(3, dpi))
-                    .saturating_add(name_height),
-                width,
-                height: dip(15, dpi).min(height.saturating_sub(name_height)),
-            },
-        );
-        x = x.saturating_add(dip(BRAND_DETAILS_WIDTH + BRAND_MARGIN + GAP, dpi));
+        set_bounds(toolbar.brand_name, at(x, dip(WORDMARK_WIDTH, dpi)));
+        x = x.saturating_add(dip(WORDMARK_WIDTH + GAP, dpi));
     }
+    let first_divider = at(x, dip(DIVIDER, dpi));
+    x = x.saturating_add(dip(DIVIDER, dpi));
     place(&mut x, toolbar.back, ICON_WIDTH, GAP);
     place(&mut x, toolbar.forward, ICON_WIDTH, GAP);
-    place(&mut x, toolbar.reload, ICON_WIDTH, GAP + SEPARATOR);
+    place(&mut x, toolbar.reload, ICON_WIDTH, 0);
+    // The right group, laid from the bar's right end; it never overlaps
+    // the left group.
+    let left_end = x;
+    let mut right = bar.right().saturating_sub(dip(PADDING, dpi));
+    let mut take = |width: u32, gap: u32| {
+        let width = dip(width, dpi);
+        right = right.saturating_sub(width).max(left_end);
+        let rect = at(right, width);
+        right = right.saturating_sub(dip(gap, dpi)).max(left_end);
+        rect
+    };
+    let theme = take(plan.theme_width, GAP);
+    let find = take(BUTTONS[5].width, 0);
+    let second_divider = take(DIVIDER, 0);
     let (open_width, folder_width) = if plan.labels {
         (OPEN_BUTTON_WIDTH, BUTTONS[4].width)
     } else {
         (ICON_WIDTH, ICON_WIDTH)
     };
-    place(&mut x, open, open_width, GAP);
-    place(&mut x, toolbar.folder, folder_width, GAP);
-    let theme_width = dip(plan.theme_width, dpi);
-    let theme_x = bar
-        .right()
-        .saturating_sub(dip(PADDING, dpi))
-        .saturating_sub(theme_width)
-        .max(x);
+    let folder = take(folder_width, GAP);
+    let open_rect = take(open_width, 0);
+    set_bounds(open, open_rect);
+    set_bounds(toolbar.folder, folder);
+    set_bounds(toolbar.find, find);
     set_bounds(
         toolbar.theme,
         PixelRect {
-            x: theme_x,
-            y: bar.y,
-            width: theme_width,
             // The drop-down list extends below the selection field: room
             // for every theme (five with RP-1) without a scroll bar.
             height: height.saturating_mul(6),
+            ..theme
         },
     );
-    // The prefix in the field replaces the separate label; the label stays
+    // The glyph in the field replaces the separate label; the label stays
     // (hidden) as the combo box's name source for older MSAA clients.
-    let label_x = theme_x;
     show(toolbar.theme_label, false);
-    // The find toggle sits left of the theme selector, as in .NET.
-    let find_width = dip(BUTTONS[5].width, dpi);
-    set_bounds(
-        toolbar.find,
-        PixelRect {
-            x: label_x
-                .saturating_sub(dip(GAP, dpi))
-                .saturating_sub(find_width)
-                .max(x),
-            y: bar.y,
-            width: find_width,
-            height,
-        },
-    );
+    if let Ok(parent) = parent {
+        set_brand(
+            parent,
+            brand,
+            [first_divider, second_divider].map(|slot| divider_line(slot, dpi)),
+            dpi,
+        );
+    }
     // The selection field and list items meet the 44-DIP target; the item
-    // height excludes the field's borders (3 pixels each side), so the
-    // owner-drawn text is centred in a 44-DIP box.
+    // height excludes the field's borders (3 pixels each side).
     let field = isize::try_from(height.saturating_sub(6)).unwrap_or(0);
     send(toolbar.theme, CB_SETITEMHEIGHT, usize::MAX, field);
     send(
@@ -698,6 +652,19 @@ pub(super) fn layout(
         0,
         isize::try_from(height).unwrap_or(0),
     );
+}
+
+/// The visible line of a divider `slot`: one hairline (at least one pixel,
+/// whole pixels at higher scales) 20 DIPs high, centred.
+fn divider_line(slot: PixelRect, dpi: u32) -> PixelRect {
+    let width = (dpi / 96).max(1);
+    let height = dip(DIVIDER_HEIGHT, dpi).min(slot.height);
+    PixelRect {
+        x: slot.x + (slot.width.saturating_sub(width)) / 2,
+        y: slot.y + (slot.height - height) / 2,
+        width,
+        height,
+    }
 }
 
 /// Glyph font for button faces at `dpi` (.NET `FontIcon`, 16 DIPs:
@@ -724,36 +691,51 @@ pub(super) fn heading_font(dpi: u32) -> HFONT {
     style::font(style::text_face(), 12, FW_SEMIBOLD, dpi)
 }
 
-/// .NET `BrandDetails` fonts: the name (15 DIPs, SemiBold) and the tagline
-/// (10 DIPs).
+/// The brand fonts: the wordmark (`type_scale::WORDMARK`: Segoe UI
+/// Variable Display, 14 DIPs, SemiBold; UI-9) and the tagline (10 DIPs;
+/// the tagline control stays hidden, UI-11).
 pub(super) fn brand_fonts(dpi: u32) -> (HFONT, HFONT) {
+    let token = type_scale::WORDMARK;
+    let face = if style::text_face() == TypeFace::Text.names().0 {
+        token.face.names().0
+    } else {
+        style::text_face()
+    };
     (
-        style::font(style::text_face(), 15, FW_SEMIBOLD, dpi),
+        style::font(
+            face,
+            token.size,
+            windows::Win32::Graphics::Gdi::FONT_WEIGHT(token.weight),
+            dpi,
+        ),
         style::font(style::text_face(), 10, FW_NORMAL, dpi),
     )
 }
 
-/// The brand image at 28 DIPs for `dpi`, from the embedded PNG (an icon
-/// resource may hold PNG data). `None` if it could not be decoded.
-fn brand_icon(dpi: u32) -> Option<HICON> {
-    let size = dip(BRAND_ICON_DIP, dpi);
+/// The brand image `size` pixels square, from the embedded PNG (an icon
+/// resource may hold PNG data). `None` if it could not be decoded. The
+/// caller destroys it.
+pub(super) fn brand_icon(size: u32) -> Option<HICON> {
     let source = if size <= 64 {
         BRAND_PNG_64
     } else {
         BRAND_PNG_128
     };
     let size = i32::try_from(size).ok()?;
-    // SAFETY: reads the embedded bytes during the call; `Brand` owns and
-    // destroys the returned icon.
+    // SAFETY: reads the embedded bytes during the call; the caller owns
+    // and destroys the returned icon.
     unsafe { CreateIconFromResourceEx(source, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR) }.ok()
 }
 
-/// The brand image (.NET `BrandIcon`), painted by the shell window itself:
-/// no child window and no UI Automation element, so "Marknexia" is exposed
-/// once, by the product name text. The icon is destroyed on drop.
+/// The brand symbol (.NET `BrandIcon`) and the command-bar dividers,
+/// painted by the shell window itself: no child window and no UI
+/// Automation element, so "Marknexia" is exposed once, by the wordmark
+/// text. The fallback icon is destroyed on drop.
 struct Brand {
     window: HWND,
+    /// The 28-DIP slot after the sidebar toggle.
     rect: PixelRect,
+    dividers: [PixelRect; 2],
     dpi: u32,
     icon: Option<HICON>,
 }
@@ -774,53 +756,86 @@ thread_local! {
 }
 
 fn invalidate(window: HWND, rect: PixelRect) {
-    let area = RECT {
-        left: i32::try_from(rect.x).unwrap_or(i32::MAX),
-        top: i32::try_from(rect.y).unwrap_or(i32::MAX),
-        right: i32::try_from(rect.right()).unwrap_or(i32::MAX),
-        bottom: i32::try_from(rect.bottom()).unwrap_or(i32::MAX),
-    };
+    let area = to_rect(rect);
     // SAFETY: repaint request for this thread's window; the background is
     // erased first.
     let _ = unsafe { InvalidateRect(Some(window), Some(&area), true) };
 }
 
-/// `layout`: the brand image's place in `window` at `dpi`. A DPI change
-/// makes a new icon; the old and new places repaint.
-fn set_brand(window: HWND, rect: PixelRect, dpi: u32) {
+fn to_rect(rect: PixelRect) -> RECT {
+    RECT {
+        left: i32::try_from(rect.x).unwrap_or(i32::MAX),
+        top: i32::try_from(rect.y).unwrap_or(i32::MAX),
+        right: i32::try_from(rect.right()).unwrap_or(i32::MAX),
+        bottom: i32::try_from(rect.bottom()).unwrap_or(i32::MAX),
+    }
+}
+
+/// The symbol's square (pixels) in the brand slot `rect` at `dpi`: 20
+/// DIPs, 4 DIPs into the slot, centred in the bar's height.
+fn symbol_rect(rect: PixelRect, dpi: u32) -> RECT {
+    let size = dip(BRAND_SYMBOL, dpi).min(rect.height).min(rect.width);
+    let left = rect.x + dip(BRAND_INSET, dpi).min(rect.width - size);
+    let top = rect.y + (rect.height - size) / 2;
+    to_rect(PixelRect {
+        x: left,
+        y: top,
+        width: size,
+        height: size,
+    })
+}
+
+/// `layout`: the brand slot and the divider lines in `window` at `dpi`. A
+/// DPI change makes a new fallback icon; the old and new places repaint.
+fn set_brand(window: HWND, rect: PixelRect, dividers: [PixelRect; 2], dpi: u32) {
     let previous = BRAND.with(|slot| {
         let Ok(mut slot) = slot.try_borrow_mut() else {
             return None;
         };
-        let previous = slot.as_ref().map(|brand| brand.rect);
+        let previous = slot.as_ref().map(|brand| (brand.rect, brand.dividers));
         match slot.as_mut() {
             Some(brand) if brand.dpi == dpi => {
                 brand.window = window;
                 brand.rect = rect;
+                brand.dividers = dividers;
             }
             _ => {
                 *slot = Some(Brand {
                     window,
                     rect,
+                    dividers,
                     dpi,
-                    icon: brand_icon(dpi),
+                    icon: brand_icon(dip(BRAND_SYMBOL, dpi)),
                 });
             }
         }
         previous
     });
-    if previous != Some(rect) {
-        if let Some(previous) = previous {
-            invalidate(window, previous);
+    if previous != Some((rect, dividers)) {
+        if let Some((rect, dividers)) = previous {
+            invalidate(window, rect);
+            dividers
+                .into_iter()
+                .for_each(|line| invalidate(window, line));
         }
         invalidate(window, rect);
+        dividers
+            .into_iter()
+            .for_each(|line| invalidate(window, line));
     }
 }
 
-/// `WM_PAINT` of the shell window: the brand image on the background that
-/// `WM_ERASEBKGND` painted (the dark background, or the system window color,
-/// which is also the high-contrast pair). Reads no shell state.
-pub(super) fn paint_brand(window: HWND) {
+/// `WM_PAINT` of the shell window: the brand symbol and the dividers on
+/// the background that `WM_ERASEBKGND` painted (the deck, or the system
+/// window color in high contrast). `theme` is `None` while the state is
+/// busy: the symbol then shows the fallback icon.
+///
+/// The symbol (UI-9) is vector data drawn through Direct2D, sharp at every
+/// DPI. When Direct2D is not available the embedded PNG is drawn at the
+/// symbol size. High contrast draws the same figures with GDI in system
+/// colours only: the tile outline and the "M" in WindowText, the thread in
+/// Highlight.
+pub(super) fn paint_brand(window: HWND, theme: Option<EffectiveTheme>) {
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: BeginPaint/EndPaint pair for this window's WM_PAINT.
     let dc = unsafe { BeginPaint(window, &mut paint) };
@@ -831,21 +846,136 @@ pub(super) fn paint_brand(window: HWND) {
         let Some(brand) = slot.as_ref().filter(|brand| brand.window == window) else {
             return;
         };
+        let high_contrast = theme == Some(EffectiveTheme::HighContrast);
+        let colors = theme.map(crate::theme::palette);
+        if let Some(colors) = colors {
+            let line = native_color(if high_contrast {
+                ColorSpec::System(SystemColorRole::WindowText)
+            } else {
+                colors.hairline
+            });
+            for divider in brand.dividers {
+                if divider.width > 0 && divider.height > 0 {
+                    fill(dc, &to_rect(divider), line);
+                }
+            }
+        }
+        let symbol = symbol_rect(brand.rect, brand.dpi);
+        if symbol.right <= symbol.left {
+            return;
+        }
+        if high_contrast {
+            paint_symbol_high_contrast(dc, &symbol);
+            return;
+        }
+        if let (Some(theme), Some(colors)) = (theme, colors)
+            && render2d::enabled(theme)
+            && render2d::paint(dc, &symbol, brand.dpi, |canvas| {
+                canvas.fill(&symbol, native_color(colors.deck));
+                canvas.symbol(&symbol);
+            })
+        {
+            return;
+        }
         let Some(icon) = brand.icon else {
             return;
         };
-        let size = i32::try_from(dip(BRAND_ICON_DIP, brand.dpi)).unwrap_or(28);
-        let rect = brand.rect;
-        let x = i32::try_from(rect.x).unwrap_or(0)
-            + (i32::try_from(rect.width).unwrap_or(0) - size) / 2;
-        let y = i32::try_from(rect.y).unwrap_or(0)
-            + (i32::try_from(rect.height).unwrap_or(0) - size) / 2;
+        let size = symbol.right - symbol.left;
         // SAFETY: the paint DC is valid until EndPaint; the icon is alive
         // while the slot is borrowed.
-        let _ = unsafe { DrawIconEx(dc, x, y, icon, size, size, 0, None, DI_NORMAL) };
+        let _ = unsafe {
+            DrawIconEx(
+                dc,
+                symbol.left,
+                symbol.top,
+                icon,
+                size,
+                size,
+                0,
+                None,
+                DI_NORMAL,
+            )
+        };
     });
     // SAFETY: ends the paint started above.
     let _ = unsafe { EndPaint(window, &paint) };
+}
+
+/// The symbol in high contrast (GDI, system colours only): the tile as a
+/// one-pixel WindowText outline, the "M" filled with WindowText, the
+/// thread line and nodes in Highlight.
+fn paint_symbol_high_contrast(dc: windows::Win32::Graphics::Gdi::HDC, rect: &RECT) {
+    use render2d::symbol;
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{
+            CreatePen, CreateSolidBrush, DeleteObject, Ellipse, GetStockObject, NULL_BRUSH,
+            PS_SOLID, Polygon, RoundRect,
+        },
+    };
+    let text = native_color(ColorSpec::System(SystemColorRole::WindowText));
+    let highlight = native_color(ColorSpec::System(SystemColorRole::Highlight));
+    let size = (rect.right - rect.left) as f32;
+    let (left, top) = (rect.left as f32, rect.top as f32);
+    let point = |at: (f32, f32)| {
+        let (x, y) = symbol::map(at, left, top, size);
+        POINT {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        }
+    };
+    let scale = size / (symbol::TILE[2] - symbol::TILE[0]);
+    // SAFETY: GDI objects are made, selected, restored and deleted here on
+    // the paint DC of this WM_PAINT.
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, text);
+        let previous_pen = SelectObject(dc, HGDIOBJ(pen.0));
+        let previous_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        let corner = (symbol::TILE[4] * scale * 2.0).round() as i32;
+        let _ = RoundRect(
+            dc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            corner,
+            corner,
+        );
+        let brush = CreateSolidBrush(text);
+        SelectObject(dc, HGDIOBJ(brush.0));
+        let m: Vec<POINT> = symbol::M.iter().map(|at| point(*at)).collect();
+        let _ = Polygon(dc, &m);
+        let thread_pen = CreatePen(PS_SOLID, 1, highlight);
+        let thread_brush = CreateSolidBrush(highlight);
+        SelectObject(dc, HGDIOBJ(thread_pen.0));
+        SelectObject(dc, HGDIOBJ(thread_brush.0));
+        let [from, to, y, width] = symbol::LINE;
+        let start = point((from, y - width / 2.0));
+        let end = point((to, y + width / 2.0));
+        let _ = windows::Win32::Graphics::Gdi::Rectangle(
+            dc,
+            start.x,
+            start.y,
+            end.x,
+            end.y.max(start.y + 1),
+        );
+        let radius = (symbol::NODE_RADIUS * scale).round().max(1.0) as i32;
+        for node in symbol::NODES {
+            let centre = point(node);
+            let _ = Ellipse(
+                dc,
+                centre.x - radius,
+                centre.y - radius,
+                centre.x + radius + 1,
+                centre.y + radius + 1,
+            );
+        }
+        SelectObject(dc, previous_pen);
+        SelectObject(dc, previous_brush);
+        for object in [pen.0, brush.0, thread_pen.0, thread_brush.0] {
+            let _ = DeleteObject(HGDIOBJ(object));
+        }
+    }
 }
 
 /// `WM_DESTROY`: destroys the brand icon.
@@ -855,9 +985,9 @@ pub(super) fn clear_brand() {
 }
 /// The glyph box and the label box (pixels) of a button in `rect` with the
 /// face `face`. An icon button centres its glyph in the whole target. A
-/// labelled button (.NET: the glyph, 6 DIPs, the label; 12-DIP padding)
-/// has a 20-DIP glyph box 10 DIPs into the face, then 6 DIPs, then the
-/// label up to 8 DIPs before the face's right edge.
+/// labelled button (spec 5.3: 12-DIP padding, the glyph, 8 DIPs, the
+/// label) has a 16-DIP glyph box 12 DIPs into the face, then 8 DIPs, then
+/// the label up to 8 DIPs before the face's right edge.
 pub(super) fn button_areas(
     rect: &RECT,
     face: &RECT,
@@ -869,16 +999,52 @@ pub(super) fn button_areas(
     }
     let px = |value: u32| i32::try_from(dip(value, dpi)).unwrap_or(0);
     let glyph = RECT {
-        left: face.left + px(10),
-        right: face.left + px(10) + px(20),
+        left: face.left + px(12),
+        right: face.left + px(12) + px(16),
         ..*rect
     };
     let text = RECT {
-        left: glyph.right + px(6),
+        left: glyph.right + px(8),
         right: face.right - px(8),
         ..*rect
     };
     (glyph, Some(text))
+}
+
+/// The face of a button in its target `rect` (spec 5.3): 32 DIPs high,
+/// centred; an icon button 36 DIPs wide, a labelled button the target's
+/// width less 2 DIPs each side. Never larger than the target.
+pub(super) fn face_rect(rect: &RECT, labelled: bool, dpi: u32) -> RECT {
+    let px = |value: u32| i32::try_from(dip(value, dpi)).unwrap_or(0);
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    let face_width = if labelled {
+        width - 2 * px(2)
+    } else {
+        px(ICON_FACE_WIDTH).min(width - 2 * px(2))
+    }
+    .max(0);
+    let face_height = px(FACE_HEIGHT).min(height - 2 * px(2)).max(0);
+    let left = rect.left + (width - face_width) / 2;
+    let top = rect.top + (height - face_height) / 2;
+    RECT {
+        left,
+        top,
+        right: left + face_width,
+        bottom: top + face_height,
+    }
+}
+
+/// The focus ring rectangle of a `face` in its target `rect`: 1 DIP outside
+/// the face plus the 2-DIP ring, kept inside the target.
+fn ring_rect(face: &RECT, rect: &RECT, dpi: u32) -> RECT {
+    let outset = i32::try_from(dip(1 + crate::theme::metrics::FOCUS_RING, dpi)).unwrap_or(3);
+    RECT {
+        left: (face.left - outset).max(rect.left),
+        top: (face.top - outset).max(rect.top),
+        right: (face.right + outset).min(rect.right),
+        bottom: (face.bottom + outset).min(rect.bottom),
+    }
 }
 
 /// Paints an owner-drawn chrome button (toolbar, sidebar row action,
@@ -905,10 +1071,11 @@ pub(super) fn draw_button(
     let dc = item.hDC;
     let rect = item.rcItem;
     let high_contrast = theme == EffectiveTheme::HighContrast;
-    // The face sits inside the 44-DIP target: 4 DIPs above and below, 2 on
-    // each side, rounded by 4 DIPs (WinUI `ControlCornerRadius`).
-    let face_rect = style::inset(&rect, px(2), px(4));
-    let radius = px(4);
+    // The face sits centred inside the 44-DIP target (spec 5.3), rounded by
+    // `radius::BUTTON` (6 DIPs).
+    let face_rect = face_rect(&rect, label.is_some(), dpi);
+    let radius = px(crate::theme::radius::BUTTON);
+    let ring = ring_rect(&face_rect, &rect, dpi);
     let (face, border, text) = if high_contrast {
         use ColorSpec::System;
         use SystemColorRole as S;
@@ -987,7 +1154,7 @@ pub(super) fn draw_button(
                 );
             }
             if focus {
-                canvas.focus_ring(&face_rect, native_color(colors.primary), radius);
+                canvas.focus_ring(&ring, native_color(colors.primary), radius + px(3));
             }
         })
     {
@@ -1059,19 +1226,80 @@ pub(super) fn bar_line(item: &DRAWITEMSTRUCT, theme: EffectiveTheme, colors: Pal
     );
 }
 
-/// Paints the theme selector's field ("Theme: Light", or "Light" without
-/// `prefix`) or one of its drop-down items, vertically centred, in the
-/// palette (system colors in high contrast).
+/// The Segoe Fluent Icons glyph of a theme choice (spec 5.3): half circle
+/// for System, sun for the light themes, moon for the dark ones.
+#[must_use]
+pub(super) fn theme_glyph(choice: crate::theme::ThemePreference) -> char {
+    use crate::theme::ThemePreference as T;
+    match choice {
+        T::System => '\u{E793}',
+        T::Light | T::Sepia => '\u{E706}',
+        T::Dark | T::Dusk => '\u{E708}',
+    }
+}
+
+/// The theme choice shown in list position `index`.
+fn theme_choice(index: usize) -> Option<crate::theme::ThemePreference> {
+    crate::theme::ThemePreference::ALL.get(index).copied()
+}
+
+/// The text of list item `index` of the theme combo box `combo`.
+fn theme_text(combo: HWND, index: usize) -> String {
+    const CB_GETLBTEXT: u32 = 0x0148;
+    const CB_GETLBTEXTLEN: u32 = 0x0149;
+    let length = usize::try_from(send(combo, CB_GETLBTEXTLEN, index, 0).0).unwrap_or(0);
+    let mut buffer = vec![0_u16; length + 1];
+    let copied = send(combo, CB_GETLBTEXT, index, buffer.as_mut_ptr() as isize).0;
+    buffer.truncate(usize::try_from(copied).unwrap_or(0));
+    String::from_utf16_lossy(&buffer)
+}
+
+/// The boxes (pixels) of the theme field's content in its `face`: the
+/// glyph, the value and the chevron (spec 5.3). In the compact layout the
+/// glyph alone is centred in the face.
+pub(super) fn theme_field_areas(
+    face: &RECT,
+    compact: bool,
+    dpi: u32,
+) -> (RECT, Option<(RECT, RECT)>) {
+    let px = |value: u32| i32::try_from(dip(value, dpi)).unwrap_or(0);
+    if compact {
+        return (*face, None);
+    }
+    let glyph = RECT {
+        left: face.left + px(8),
+        right: face.left + px(8) + px(16),
+        ..*face
+    };
+    let chevron = RECT {
+        left: face.right - px(8) - px(12),
+        right: face.right - px(8),
+        ..*face
+    };
+    let label = RECT {
+        left: glyph.right + px(8),
+        right: chevron.left - px(4),
+        ..*face
+    };
+    (glyph, Some((label, chevron)))
+}
+
+/// Paints one drop-down item of the theme selector (the field paints in
+/// [`paint_theme_field`]): the theme glyph, the name and, on the current
+/// choice, the `primary` check mark `E73E`; a hovered row is `deck_hover`
+/// on the `sheet` list. High contrast uses Highlight / HighlightText and
+/// Window / WindowText with GDI text. A field request (when the default
+/// paint runs, high contrast or a busy state) draws the value with the
+/// glyph.
 pub(super) fn draw_theme_item(
     item: &DRAWITEMSTRUCT,
     theme: EffectiveTheme,
     colors: Palette,
     font: HFONT,
     dpi: u32,
-    prefix: bool,
+    compact: bool,
 ) {
-    const CB_GETLBTEXT: u32 = 0x0148;
-    const CB_GETLBTEXTLEN: u32 = 0x0149;
+    const CB_GETCURSEL: u32 = 0x0147;
     const ODS_COMBOBOXEDIT: u32 = 0x1000;
     let field = item.itemState.0 & ODS_COMBOBOXEDIT != 0;
     let selected = !field && item.itemState.0 & ODS_SELECTED.0 != 0;
@@ -1089,42 +1317,61 @@ pub(super) fn draw_theme_item(
     };
     let dc = item.hDC;
     let rect = item.rcItem;
-    let mut value = String::new();
-    if let Ok(index) = usize::try_from(item.itemID as i32) {
-        let length = usize::try_from(send(item.hwndItem, CB_GETLBTEXTLEN, index, 0).0).unwrap_or(0);
-        let mut buffer = vec![0_u16; length + 1];
-        let copied = send(
-            item.hwndItem,
-            CB_GETLBTEXT,
-            index,
-            buffer.as_mut_ptr() as isize,
-        )
-        .0;
-        buffer.truncate(usize::try_from(copied).unwrap_or(0));
-        value = String::from_utf16_lossy(&buffer);
-    }
-    let shown = if field && prefix && !value.is_empty() {
-        format!("Theme: {value}")
+    let index = usize::try_from(item.itemID as i32).ok();
+    let value = index
+        .map(|index| theme_text(item.hwndItem, index))
+        .unwrap_or_default();
+    let glyph = index.and_then(theme_choice).map(theme_glyph);
+    let current = !field
+        && index.is_some_and(|index| {
+            usize::try_from(send(item.hwndItem, CB_GETCURSEL, 0, 0).0).ok() == Some(index)
+        });
+    let px = |value: u32| i32::try_from(dip(value, dpi)).unwrap_or(0);
+    let glyph_box = RECT {
+        left: rect.left + px(12),
+        right: rect.left + px(28),
+        ..rect
+    };
+    let check_box = RECT {
+        left: rect.right - px(28),
+        right: rect.right - px(12),
+        ..rect
+    };
+    let label_box = RECT {
+        left: glyph_box.right + px(8),
+        right: check_box.left - px(4),
+        ..rect
+    };
+    let shown = if field && compact {
+        String::new()
     } else {
         value
     };
-    let mut area = RECT {
-        left: rect.left + i32::try_from(dip(10, dpi)).unwrap_or(10),
-        ..rect
-    };
     let focus =
         !field && item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0;
-    // Direct2D (UI-7): DirectWrite text; a drop-down item's focus is a
-    // `primary` ring. Falls back to GDI below.
+    // Direct2D (UI-7, UI-8): DirectWrite text and Fluent glyphs; a
+    // drop-down item's focus is a `primary` ring. Falls back to GDI below.
     if render2d::enabled(theme)
         && render2d::paint(dc, &rect, dpi, |canvas| {
+            let color = native_color(text);
             canvas.fill(&rect, native_color(background));
+            if let Some(glyph) = glyph {
+                canvas.glyph(glyph, &glyph_box, color, type_scale::ICON.size);
+            }
             canvas.text(
                 &shown,
-                &area,
-                native_color(text),
+                &label_box,
+                color,
                 Font::new(type_scale::BODY, Align::Leading),
             );
+            if current {
+                canvas.glyph(
+                    '\u{E73E}',
+                    &check_box,
+                    native_color(colors.primary),
+                    type_scale::ICON.size,
+                );
+            }
             if focus {
                 let radius = canvas.px(crate::theme::radius::CONTROL);
                 canvas.focus_ring(&rect, native_color(colors.primary), radius);
@@ -1134,7 +1381,14 @@ pub(super) fn draw_theme_item(
         return;
     }
     fill(dc, &rect, native_color(background));
+    let mut area = RECT {
+        left: rect.left + px(10),
+        ..rect
+    };
     let mut wide_text: Vec<u16> = shown.encode_utf16().collect();
+    if current {
+        wide_text.extend(" \u{2713}".encode_utf16());
+    }
     // SAFETY: the DC is valid for WM_DRAWITEM; the previous font is
     // selected back.
     unsafe {
@@ -1152,6 +1406,196 @@ pub(super) fn draw_theme_item(
             let _ = DrawFocusRect(dc, &rect);
         }
     }
+}
+
+/// Subclass id of the theme field's own paint (UI-8).
+const THEME_FIELD_SUBCLASS: usize = 0x4D58_0A02;
+
+/// Paints the theme combo box's selection field itself (UI-8): no system
+/// frame or arrow; a face 32 DIPs high with the theme glyph, the value and
+/// the chevron `E70D` (spec 5.3). High contrast, a busy state or a missing
+/// Direct2D engine keep the system paint (with the owner-drawn field).
+pub(super) fn own_theme_field(combo: HWND) {
+    // SAFETY: subclasses a control of this thread; the procedure is
+    // removed at WM_NCDESTROY.
+    let _ = unsafe {
+        windows::Win32::UI::Shell::SetWindowSubclass(
+            combo,
+            Some(theme_field_proc),
+            THEME_FIELD_SUBCLASS,
+            0,
+        )
+    };
+}
+
+/// What the theme field paint reads from the shell: theme, palette, DPI
+/// and the compact layout. `None` while the state is busy.
+fn theme_field_inputs(combo: HWND) -> Option<(EffectiveTheme, Palette, u32, bool)> {
+    let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(combo) }.ok()?;
+    // SAFETY: the parent is this thread's shell window; the helper returns
+    // a scoped strong reference and no borrow.
+    let state = unsafe { super::app_state_handle(parent) }?;
+    let state = state.try_borrow().ok()?;
+    Some((
+        state.theme,
+        crate::theme::palette(state.theme),
+        state.dpi,
+        state.chrome.compact == Some(true),
+    ))
+}
+
+unsafe extern "system" fn theme_field_proc(
+    window: HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::{
+        Foundation::LRESULT,
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass},
+            WindowsAndMessaging::{WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT},
+        },
+    };
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    let owned = || theme_field_inputs(window).filter(|(theme, ..)| render2d::enabled(*theme));
+    match message {
+        WM_PAINT => {
+            if let Some(inputs) = owned()
+                && paint_theme_field(window, inputs)
+            {
+                return LRESULT(0);
+            }
+            // SAFETY: the default paint of this subclassed control.
+            unsafe { DefSubclassProc(window, message, wparam, lparam) }
+        }
+        WM_ERASEBKGND if owned().is_some() => LRESULT(1),
+        WM_NCDESTROY => {
+            // SAFETY: removes this procedure from its own control.
+            let _ = unsafe {
+                RemoveWindowSubclass(window, Some(theme_field_proc), THEME_FIELD_SUBCLASS)
+            };
+            // SAFETY: as above.
+            unsafe { DefSubclassProc(window, message, wparam, lparam) }
+        }
+        _ => {
+            // SAFETY: the default handling of this subclassed control.
+            let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+            // The combo box repaints its field for these itself; paint the
+            // owned field over it again.
+            const CB_SETCURSEL: u32 = 0x014E;
+            const CB_SHOWDROPDOWN: u32 = 0x014F;
+            const WM_UPDATEUISTATE: u32 = 0x0128;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                WM_CAPTURECHANGED, WM_CHAR, WM_ENABLE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN,
+            };
+            if matches!(
+                message,
+                WM_SETFOCUS
+                    | WM_KILLFOCUS
+                    | WM_LBUTTONDOWN
+                    | WM_LBUTTONUP
+                    | WM_KEYDOWN
+                    | WM_KEYUP
+                    | WM_SYSKEYDOWN
+                    | WM_CHAR
+                    | WM_ENABLE
+                    | WM_CAPTURECHANGED
+                    | WM_MOUSELEAVE
+                    | WM_UPDATEUISTATE
+                    | CB_SETCURSEL
+                    | CB_SHOWDROPDOWN
+            ) {
+                // SAFETY: repaint request for this thread's own control.
+                let _ = unsafe { InvalidateRect(Some(window), None, false) };
+            }
+            result
+        }
+    }
+}
+
+/// `WM_PAINT` of the owned theme field: the deck, a face that is
+/// `deck_hover` while hovered and `deck_pressed` while the list is open,
+/// the glyph, the value, the chevron and a `primary` focus ring with
+/// keyboard cues. `false` when Direct2D could not paint (the caller then
+/// runs the system paint).
+fn paint_theme_field(window: HWND, inputs: (EffectiveTheme, Palette, u32, bool)) -> bool {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::GetClientRect,
+    };
+    const CB_GETCURSEL: u32 = 0x0147;
+    const CB_GETDROPPEDSTATE: u32 = 0x0157;
+    const WM_QUERYUISTATE: u32 = 0x0129;
+    const UISF_HIDEFOCUS: isize = 1;
+    let (theme, colors, dpi, compact) = inputs;
+    let mut client = RECT::default();
+    // SAFETY: reads this thread's own control.
+    if unsafe { GetClientRect(window, &mut client) }.is_err() {
+        return false;
+    }
+    let index = usize::try_from(send(window, CB_GETCURSEL, 0, 0).0).ok();
+    let value = index
+        .map(|index| theme_text(window, index))
+        .unwrap_or_default();
+    let glyph = index.and_then(theme_choice).map(theme_glyph);
+    let dropped = send(window, CB_GETDROPPEDSTATE, 0, 0).0 != 0;
+    let hot = style::hot(window).is_some();
+    // SAFETY: plain focus query on this thread.
+    let focus = unsafe { GetFocus() } == window
+        && send(window, WM_QUERYUISTATE, 0, 0).0 & UISF_HIDEFOCUS == 0;
+    let face = face_rect(&client, true, dpi);
+    let fill_color = if dropped {
+        Some(colors.deck_pressed)
+    } else if hot {
+        Some(colors.deck_hover)
+    } else {
+        None
+    };
+    let (glyph_box, rest) = theme_field_areas(&face, compact, dpi);
+    let mut paint = PAINTSTRUCT::default();
+    // SAFETY: BeginPaint/EndPaint pair for this control's WM_PAINT.
+    let dc = unsafe { BeginPaint(window, &mut paint) };
+    let drawn = render2d::paint(dc, &client, dpi, |canvas| {
+        let radius = canvas.px(crate::theme::radius::BUTTON);
+        let text = native_color(colors.text);
+        canvas.fill(&client, native_color(colors.deck));
+        if let Some(fill_color) = fill_color {
+            canvas.fill_round(&face, native_color(fill_color), radius);
+        }
+        if let Some(glyph) = glyph {
+            canvas.glyph(glyph, &glyph_box, text, type_scale::ICON.size);
+        }
+        if let Some((label, chevron)) = rest {
+            canvas.text(
+                &value,
+                &label,
+                text,
+                Font::new(type_scale::BODY, Align::Leading),
+            );
+            canvas.glyph(
+                '\u{E70D}',
+                &chevron,
+                native_color(colors.text_secondary),
+                type_scale::ICON_SMALL.size,
+            );
+        }
+        if focus {
+            let ring = ring_rect(&face, &client, dpi);
+            canvas.focus_ring(&ring, native_color(colors.primary), radius + canvas.px(3));
+        }
+    });
+    if !drawn {
+        // The system paint follows: the whole field repaints.
+        // SAFETY: repaint request for this thread's own control.
+        let _ = unsafe { InvalidateRect(Some(window), None, true) };
+    }
+    // SAFETY: ends the paint started above.
+    let _ = unsafe { EndPaint(window, &paint) };
+    let _ = theme;
+    drawn
 }
 
 /// Glyph and label for an owner-drawn toolbar button id, including the
@@ -1173,51 +1617,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compact_collapses_the_brand_details_and_labels() {
+    fn compact_collapses_the_wordmark_labels_and_theme_value() {
         let compact = plan(true, 600);
-        assert!(!compact.details && !compact.labels && !compact.theme_prefix);
-        assert_eq!(compact.theme_width, 86);
+        assert!(!compact.details && !compact.labels);
+        // The theme field shows its glyph only (UI-8; was 86).
+        assert_eq!(compact.theme_width, 44);
         let wide = plan(false, 1200);
-        assert!(wide.details && wide.labels && wide.theme_prefix);
-        assert_eq!(wide.theme_width, 150);
+        assert!(wide.details && wide.labels);
+        // Glyph, value and chevron (UI-8; was 150 with "Theme: ").
+        assert_eq!(wide.theme_width, 120);
     }
 
     #[test]
-    fn a_crowded_wide_bar_drops_the_theme_prefix_then_the_details() {
-        let full = plan(false, 2000);
-        let mut previous = full;
-        let mut seen_label_only = false;
-        for width in (720..=2000).rev() {
+    fn a_crowded_wide_bar_drops_the_wordmark_and_keeps_the_labels() {
+        // Every wide bar (720 DIPs and more, the compact breakpoint) has
+        // room for the whole bar.
+        for width in 720..=2000 {
+            assert_eq!(
+                plan(false, width),
+                Plan {
+                    details: true,
+                    labels: true,
+                    theme_width: 120
+                },
+                "width={width}"
+            );
+        }
+        // Narrower than that (interface zoom): the wordmark goes first and
+        // never returns while the bar shrinks; labels and the field stay.
+        let mut previous = plan(false, 720);
+        let mut dropped = false;
+        for width in (300..720).rev() {
             let current = plan(false, width);
             assert!(current.labels);
-            // The prefix goes first; the details never return once gone.
-            assert!(!current.theme_prefix || current.details);
+            assert_eq!(current.theme_width, 120);
             assert!(previous.details || !current.details);
-            assert_eq!(current.theme_width == 150, current.theme_prefix);
-            seen_label_only |= current.details && !current.theme_prefix;
+            dropped |= !current.details;
             previous = current;
         }
-        assert!(seen_label_only);
+        assert!(dropped);
     }
 
     #[test]
-    fn button_glyph_and_label_boxes_scale_with_the_dpi() {
-        // An icon button: the glyph is centred in the whole target.
+    fn button_faces_and_content_boxes_scale_with_the_dpi() {
+        // An icon button: a 36 x 32 face centred in the 44 x 44 target; the
+        // glyph is centred in the whole target.
         let target = RECT {
             left: 100,
             top: 0,
             right: 144,
             bottom: 44,
         };
-        let face = style::inset(&target, 2, 4);
+        let face = face_rect(&target, false, 96);
+        assert_eq!(
+            (face.left, face.top, face.right, face.bottom),
+            (104, 6, 140, 38)
+        );
         assert_eq!(button_areas(&target, &face, false, 96), (target, None));
-        // A labelled button at 100%, 150% and 200%: glyph box 10 DIPs into
-        // the face and 20 wide, then 6 DIPs, label to 8 DIPs before the
-        // face's right edge; both span the target's height.
+        // The focus ring stays inside the target, 1 DIP outside the face.
+        let ring = ring_rect(&face, &target, 96);
+        assert_eq!(
+            (ring.left, ring.top, ring.right, ring.bottom),
+            (101, 3, 143, 41)
+        );
+        // A labelled button at 100%, 150% and 200%: face 2 DIPs inside the
+        // target's sides and 32 DIPs high; glyph box 12 DIPs into the face
+        // and 16 wide, then 8 DIPs, label to 8 DIPs before the face's right
+        // edge; both span the target's height.
         for (dpi, glyph_box, text_box) in [
-            (96, (12, 32), (38, 190)),
-            (144, (18, 48), (57, 185)),
-            (192, (24, 64), (76, 180)),
+            (96, (14, 30), (38, 190)),
+            (144, (21, 45), (57, 185)),
+            (192, (28, 60), (76, 180)),
         ] {
             let px = |value: u32| i32::try_from(dip(value, dpi)).unwrap();
             let target = RECT {
@@ -1226,13 +1696,77 @@ mod tests {
                 right: 200,
                 bottom: px(44),
             };
-            let face = style::inset(&target, px(2), px(4));
+            let face = face_rect(&target, true, dpi);
+            assert_eq!(face.bottom - face.top, px(32), "dpi={dpi}");
+            assert_eq!((face.left, face.right), (px(2), 200 - px(2)), "dpi={dpi}");
             let (glyph, text) = button_areas(&target, &face, true, dpi);
             let text = text.expect("a labelled button has a label box");
             assert_eq!((glyph.left, glyph.right), glyph_box, "dpi={dpi}");
             assert_eq!((text.left, text.right), text_box, "dpi={dpi}");
             assert_eq!((glyph.top, glyph.bottom), (target.top, target.bottom));
             assert_eq!((text.top, text.bottom), (target.top, target.bottom));
+        }
+        // A target smaller than the face keeps the face inside it.
+        let small = RECT {
+            left: 0,
+            top: 0,
+            right: 24,
+            bottom: 24,
+        };
+        let face = face_rect(&small, false, 96);
+        assert!(face.left >= 0 && face.right <= 24 && face.top >= 0 && face.bottom <= 24);
+    }
+
+    #[test]
+    fn the_theme_field_shows_glyph_value_and_chevron() {
+        use crate::theme::ThemePreference as T;
+        assert_eq!(theme_glyph(T::System), '\u{E793}');
+        assert_eq!(theme_glyph(T::Light), '\u{E706}');
+        assert_eq!(theme_glyph(T::Dark), '\u{E708}');
+        let face = RECT {
+            left: 2,
+            top: 6,
+            right: 118,
+            bottom: 38,
+        };
+        let (glyph, rest) = theme_field_areas(&face, false, 96);
+        let (label, chevron) = rest.expect("the wide field has a value");
+        assert_eq!((glyph.left, glyph.right), (10, 26));
+        assert_eq!((label.left, label.right), (34, 94));
+        assert_eq!((chevron.left, chevron.right), (98, 110));
+        let (glyph, rest) = theme_field_areas(&face, true, 96);
+        assert_eq!(glyph, face);
+        assert!(rest.is_none());
+    }
+
+    #[test]
+    fn the_brand_symbol_and_dividers_sit_on_the_four_dip_grid() {
+        for dpi in [96, 120, 144, 192] {
+            let slot = PixelRect {
+                x: dip(56, dpi),
+                y: 0,
+                width: dip(28, dpi),
+                height: dip(44, dpi),
+            };
+            let symbol = symbol_rect(slot, dpi);
+            let size = i32::try_from(dip(20, dpi)).unwrap();
+            assert_eq!(symbol.right - symbol.left, size, "dpi={dpi}");
+            assert_eq!(symbol.bottom - symbol.top, size, "dpi={dpi}");
+            assert_eq!(
+                symbol.left,
+                i32::try_from(dip(56, dpi) + dip(4, dpi)).unwrap()
+            );
+            let line = divider_line(
+                PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: dip(8, dpi),
+                    height: dip(44, dpi),
+                },
+                dpi,
+            );
+            assert_eq!(line.width, (dpi / 96).max(1));
+            assert_eq!(line.height, dip(20, dpi));
         }
     }
 
