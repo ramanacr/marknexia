@@ -52,10 +52,10 @@ use windows::{
                 IDC_SIZEWE, IsChild, LoadCursorW, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED,
                 MF_UNCHECKED, OBJID_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow,
-                WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND,
-                WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-                WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-                WS_EX_CONTROLPARENT, WS_TABSTOP,
+                WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_CREATE,
+                WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS,
+                WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_TABSTOP,
             },
         },
     },
@@ -1182,9 +1182,22 @@ unsafe extern "system" fn divider_proc(
             paint_divider(hwnd);
             LRESULT(0)
         }
+        // A new divider starts cold and so does the next one after this
+        // one is gone: the hover line shows only after a WM_MOUSEMOVE that
+        // also arms `TrackMouseEvent` for its WM_MOUSELEAVE.
+        WM_CREATE | WM_NCDESTROY => {
+            reset_divider_hover();
+            // SAFETY: default handling for this window.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         // SAFETY: default handling for this window.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+/// Forgets the divider's hover state (`WM_CREATE`, `WM_NCDESTROY`).
+fn reset_divider_hover() {
+    DIVIDER_HOT.with(|cell| cell.set(false));
 }
 
 /// The divider follows the pointer during a drag.

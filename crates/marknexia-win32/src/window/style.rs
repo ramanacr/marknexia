@@ -311,20 +311,15 @@ pub(super) fn inset(rect: &RECT, dx: i32, dy: i32) -> RECT {
 // Colors
 // ---------------------------------------------------------------------------
 
-/// The sidebar's colors (.NET `MarknexiaSurfaceSubtleBrush` pane, ListView
-/// hover and selection). High contrast uses system colors only: Window
-/// and WindowText, Highlight and HighlightText for the selection.
+/// The sidebar's pane and text colors for the native controls on it (the
+/// heading, the list boxes, the tree). High contrast uses system colors
+/// only: Window and WindowText. The rows' other colours are
+/// `sidebar::RowTones`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SidebarColors {
     pub background: ColorSpec,
     pub text: ColorSpec,
     pub muted: ColorSpec,
-    pub hover: ColorSpec,
-    pub selected: ColorSpec,
-    pub selected_text: ColorSpec,
-    /// The selection pill and the selector underline.
-    pub accent: ColorSpec,
-    pub border: ColorSpec,
 }
 
 pub(super) fn sidebar_colors(theme: EffectiveTheme, colors: Palette) -> SidebarColors {
@@ -335,21 +330,11 @@ pub(super) fn sidebar_colors(theme: EffectiveTheme, colors: Palette) -> SidebarC
             background: System(S::Window),
             text: System(S::WindowText),
             muted: System(S::WindowText),
-            hover: System(S::Window),
-            selected: System(S::Highlight),
-            selected_text: System(S::HighlightText),
-            accent: System(S::Highlight),
-            border: System(S::WindowText),
         },
         _ => SidebarColors {
             background: colors.deck,
             text: colors.text,
             muted: colors.text_secondary,
-            hover: colors.deck_hover,
-            selected: colors.selection,
-            selected_text: colors.text,
-            accent: colors.primary,
-            border: colors.hairline,
         },
     }
 }

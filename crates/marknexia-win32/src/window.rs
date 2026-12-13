@@ -1366,6 +1366,14 @@ unsafe extern "system" fn window_proc(
     {
         redraw_band(hwnd, BANDS.with(Cell::get).find);
     }
+    // The sidebar's filter field shows the focus the same way (UI-22).
+    if message == WM_COMMAND
+        && wparam.0 & 0xffff == 2050
+        && matches!((wparam.0 >> 16) & 0xffff, 0x0100 | 0x0200)
+        && let Some(field) = sidebar::filter_field()
+    {
+        redraw_band(hwnd, field);
+    }
     match message {
         WM_NCCREATE => {
             let creation = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
@@ -2888,6 +2896,48 @@ fn redraw_band(hwnd: HWND, band: PixelRect) {
     };
 }
 
+/// Repaints the reading-progress meter only: its track with the node's
+/// overhang, over the status bar's height. The status text control (1005)
+/// sits beside the meter, so it is neither erased nor redrawn and does not
+/// flicker while the reader scrolls. The shell window paints the meter in
+/// `WM_ERASEBKGND`, so the request keeps `RDW_ERASE` for that rectangle;
+/// `RDW_NOCHILDREN` keeps every child control out of it.
+fn redraw_meter(hwnd: HWND, bands: &Bands) {
+    use windows::Win32::Graphics::Gdi::{RDW_ERASE, RDW_INVALIDATE, RDW_NOCHILDREN, RedrawWindow};
+    let Some(rect) = meter_rect(bands) else {
+        return;
+    };
+    // SAFETY: a repaint request for this thread's own window; the rectangle
+    // is a live local.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(hwnd),
+            Some(&rect),
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_NOCHILDREN,
+        )
+    };
+}
+
+/// The pixels the meter can paint: its track widened by one node on each
+/// side (the node overhangs the track ends), over the status bar's height.
+/// `None` when the bar has no meter.
+fn meter_rect(bands: &Bands) -> Option<RECT> {
+    let meter = bands.status_parts.meter;
+    if meter.width == 0 || meter.height == 0 || bands.status.height == 0 {
+        return None;
+    }
+    let node = render2d::px(Dip::METER_NODE.0, bands.dpi);
+    let track = to_rect(meter);
+    let status = to_rect(bands.status);
+    Some(RECT {
+        left: (track.left - node).max(status.left),
+        top: status.top,
+        right: (track.right + node).min(status.right),
+        bottom: status.bottom,
+    })
+}
+
 /// `refresh_status`: the meter and the header hairline follow the reading
 /// state; their bands repaint when they changed.
 fn update_sheet_marks(hwnd: Option<HWND>, marks: SheetMarks) {
@@ -2897,7 +2947,7 @@ fn update_sheet_marks(hwnd: Option<HWND>, marks: SheetMarks) {
     };
     let bands = BANDS.with(Cell::get);
     if previous.meter != marks.meter {
-        redraw_band(hwnd, bands.status);
+        redraw_meter(hwnd, &bands);
     }
     if previous.scrolled != marks.scrolled {
         redraw_band(hwnd, bands.breadcrumb);
@@ -2987,6 +3037,9 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     }
     let focused = find.is_some_and(|find| unsafe { GetFocus() } == find);
     paint_find_field(dc, &bands, theme, colors, focused, fonts.glyph);
+    if bands.sidebar.width > 0 {
+        sidebar::paint_filter_field(dc, theme, colors, fonts.glyph);
+    }
     diagnostics::paint_card(
         dc,
         bands.diagnostics,

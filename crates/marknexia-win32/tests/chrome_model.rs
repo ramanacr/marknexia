@@ -368,7 +368,7 @@ fn layout_uses_the_persisted_sidebar_width_and_carves_the_diagnostics_bar() {
     let target = Dip::INTERACTION_TARGET.to_pixels(144);
     assert_eq!(wide.sidebar.width, 600);
     assert_eq!(wide.webview.x, 600);
-    // The splitter is the sidebar's right edge, 6 DIPs wide.
+    // The splitter is the sidebar's right edge, 8 DIPs wide (UI-24).
     assert_eq!(wide.splitter.width, Dip::SPLITTER_WIDTH.to_pixels(144));
     assert_eq!(wide.splitter.right(), wide.sidebar.right());
     assert_eq!(wide.splitter.height, wide.sidebar.height);

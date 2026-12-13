@@ -58,6 +58,8 @@ use shell_support::{
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const TARGET_DIP: f64 = 44.0;
+/// Sidebar list rows and the heading row (owner decision D-3, UI-20).
+const ROW_DIP: f64 = 36.0;
 
 struct Apartment;
 
@@ -333,6 +335,41 @@ fn assert_target(element: &IUIAutomationElement, minimum: f64, check_width: bool
     }
 }
 
+/// A sidebar list row (D-3, UI-20): at least the 36-DIP row target high,
+/// and one row (not more than 36 DIPs and a pixel of rounding).
+fn assert_row(element: &IUIAutomationElement, shell: &Launched) {
+    let rect = unsafe { element.CurrentBoundingRectangle() }.expect("BoundingRectangle");
+    let height = f64::from(rect.bottom - rect.top);
+    let row = shell.dip_px(ROW_DIP);
+    eprintln!("{:?}: {height} px high; row {row} px", name(element));
+    assert!(
+        (height - row).abs() <= 1.0,
+        "{:?} is {height} px high; a 36-DIP row is {row} px",
+        name(element)
+    );
+}
+
+/// A sidebar heading-row button (spec 5.5, D-3, UI-21): the 44-DIP target
+/// wide and the 36-DIP heading row high.
+fn assert_row_button(element: &IUIAutomationElement, shell: &Launched) {
+    let rect = unsafe { element.CurrentBoundingRectangle() }.expect("BoundingRectangle");
+    let width = f64::from(rect.right - rect.left);
+    let height = f64::from(rect.bottom - rect.top);
+    eprintln!("{:?}: {width} x {height} px", name(element));
+    assert!(
+        width >= shell.minimum_pixels(),
+        "{:?} is {width} px wide; minimum {}",
+        name(element),
+        shell.minimum_pixels()
+    );
+    assert!(
+        height >= shell.dip_px(ROW_DIP) - 1.0,
+        "{:?} is {height} px high; the 36-DIP row is {} px",
+        name(element),
+        shell.dip_px(ROW_DIP)
+    );
+}
+
 fn read_settings(shell: &ShellProcess) -> Option<marknexia_core::settings::AppSettings> {
     let bytes = std::fs::read(shell.settings_path()).ok()?;
     parse_settings(&bytes).ok().map(|parsed| parsed.settings)
@@ -378,7 +415,9 @@ fn chrome_controls_are_native_named_and_meet_the_44_dip_target() {
             .into_iter()
             .find(|item| name(item) == "GFM Full Features Test")
     });
-    assert_target(&heading, minimum, false);
+    // Outline rows are 36 DIPs (D-3, UI-20; were 44): the row meets the
+    // list-row target and is not taller than one row.
+    assert_row(&heading, &shell);
     // A newly opened document has no history yet; it can be reloaded.
     assert!(!is_enabled(&shell.wait_id(
         "2002",
@@ -1661,7 +1700,7 @@ fn copy_heading_anchor_copies_only_the_anchor() {
         is_enabled(&copy).then_some(())
     });
     assert!(is_onscreen(&copy));
-    assert_target(&copy, shell.minimum_pixels(), true);
+    assert_row_button(&copy, &shell);
     invoke(&copy);
     let notice = shell.wait_diagnostic("Informational: Copied #");
     let anchor = notice
@@ -1714,7 +1753,7 @@ fn reveal_in_file_explorer_selects_the_file_in_its_folder() {
     unsafe { select.Select() }.expect("Select README.md");
     let reveal = shell.wait_id("2019", UIA_ButtonControlTypeId, "Reveal in File Explorer");
     shell.until("Reveal to be enabled", || is_enabled(&reveal).then_some(()));
-    assert_target(&reveal, shell.minimum_pixels(), true);
+    assert_row_button(&reveal, &shell);
     // Closes the Explorer windows this test opened, also on failure.
     let _explorer = ExplorerWindows::new();
     invoke(&reveal);

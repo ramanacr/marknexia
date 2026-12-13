@@ -683,6 +683,8 @@ fn scrolled(hwnd: HWND, tab: u64, epoch: u64, top: u32, reading: Option<ReadingP
         // split: the other pane follows when scrolling is synchronized.
         crate::window::split::scrolled(&state, tab, &reading);
         crate::window::reading_state::scrolled(tab, &path, reading);
+        // The outline's reading thread follows the report (UI-20).
+        crate::window::chrome::refresh_outline_current(hwnd);
     }
 }
 
