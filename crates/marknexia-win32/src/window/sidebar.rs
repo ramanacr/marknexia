@@ -1062,6 +1062,9 @@ pub(super) struct RowTones {
     pub hover: ColorSpec,
     pub selection: ColorSpec,
     pub selection_text: ColorSpec,
+    /// The outline's current row: a brand-blue tint over the deck (UI-31;
+    /// high contrast: Highlight).
+    pub current: ColorSpec,
     /// The selected tree row's bar and the splitter's line.
     pub primary: ColorSpec,
     /// The keyboard focus ring.
@@ -1096,6 +1099,7 @@ impl RowTones {
                 hover: System(S::Highlight),
                 selection: System(S::Highlight),
                 selection_text: System(S::HighlightText),
+                current: crate::theme::current_row_tint(theme),
                 primary: System(S::Highlight),
                 focus: System(S::WindowText),
                 thread: System(S::Highlight),
@@ -1117,6 +1121,7 @@ impl RowTones {
                 hover: colors.deck_hover,
                 selection: colors.selection,
                 selection_text: colors.text,
+                current: crate::theme::current_row_tint(theme),
                 primary: colors.primary,
                 focus: colors.primary,
                 thread: colors.thread,
@@ -1358,6 +1363,13 @@ pub(super) fn node_diameter(level: u32, state: NodeState) -> u32 {
     }
 }
 
+/// A node is filled with the thread colour up to and including the
+/// current heading; every node ahead of the reader is a hollow
+/// `stroke_strong` ring, at every level (UI-31).
+pub(super) fn node_filled(state: NodeState) -> bool {
+    state != NodeState::Ahead
+}
+
 /// The thread line's two halves in a row: (above the node, below it) are
 /// drawn, and in the thread colour (`true`) or ahead (`false`). The first
 /// row has no upper half and the last no lower half.
@@ -1417,14 +1429,16 @@ fn outline_current(list: HWND) -> Option<usize> {
 
 /// Paints one outline row as a stop on the reading thread (spec 5.5,
 /// UI-20): a 2-DIP vertical line 20 DIPs in through every row, a node per
-/// heading (rings for levels 1 and 2, a dot below), the sections before
-/// the current heading in the thread colour, the current heading as a
-/// filled 10-DIP node with a 3-DIP sheet halo and its text in
-/// `body_strong`, the rest in `hairline` and `stroke_strong`. The text
+/// heading, the line and nodes up to and including the current heading
+/// filled in the thread colour, the current heading as a 10-DIP node with
+/// a 3-DIP halo, its text in `body_strong` and its row a brand-tint pill
+/// (UI-31); the rest a `hairline` line and hollow `stroke_strong` rings
+/// (10, 8 and 6 DIPs for levels 1, 2 and deeper). The text
 /// starts 36 DIPs in, 14 more per level, with an ellipsis at the end;
 /// levels 3 and deeper in `text_secondary`. Hover: a `deck_hover` pill;
-/// the list's selection: a `selection` pill; keyboard focus: the 2-DIP
-/// `primary` ring.
+/// the list's selection on another row: a `selection` pill; keyboard
+/// focus: the 2-DIP `primary` ring. High contrast: Highlight pills with
+/// HighlightText text and marks, no tint.
 pub(super) fn draw_outline_item(
     item: &DRAWITEMSTRUCT,
     theme: EffectiveTheme,
@@ -1447,10 +1461,19 @@ pub(super) fn draw_outline_item(
     let level = outline_level(indent);
     let state = node_state(index, current);
     let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-    // High contrast fills only the list's selection with Highlight (as
-    // before P4): the current heading shows by its node and weight, so the
-    // chrome stays on Window (the high-contrast gate's 96 % share).
-    let marked = selected || (state == NodeState::Current && !tones.high_contrast);
+    // The current heading's row is a brand-tint pill (UI-31); the list's
+    // selection elsewhere keeps the `selection` pill. High contrast fills
+    // both with Highlight (no tint) and draws on them in HighlightText.
+    let is_current = state == NodeState::Current;
+    let marked = selected || is_current;
+    let row_tones = if is_current {
+        RowTones {
+            selection: tones.current,
+            ..tones
+        }
+    } else {
+        tones
+    };
     let hot = i32::try_from(item.itemID).ok() == style::hot(list);
     let focus = item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0;
     let (above, below) = thread_halves(index, count, current);
@@ -1468,7 +1491,7 @@ pub(super) fn draw_outline_item(
     };
     let line_color = |read: bool| on_pill(if read { tones.thread } else { tones.line_ahead });
     let pill_color = if marked {
-        tones.selection
+        row_tones.selection
     } else {
         tones.background
     };
@@ -1492,7 +1515,7 @@ pub(super) fn draw_outline_item(
         ..rect
     };
     let draw = |pen: &mut dyn Pen| {
-        paint_row_base(pen, &rect, tones, marked, hot, dpi);
+        paint_row_base(pen, &rect, row_tones, marked, hot, dpi);
         for (half, top, bottom) in [(above, rect.top, centre.1), (below, centre.1, rect.bottom)] {
             if let Some(read) = half {
                 pen.fill(
@@ -1507,19 +1530,21 @@ pub(super) fn draw_outline_item(
             }
         }
         let node = circle(centre, diameter);
-        match state {
-            NodeState::Current => {
-                let halo = circle(centre, diameter + 2 * px(NODE_HALO));
-                pen.fill_round(&halo, on_pill(tones.background_sheet), halo_radius(&halo));
-                pen.fill_round(&node, on_pill(tones.thread), halo_radius(&node));
-            }
-            NodeState::Read => pen.fill_round(&node, on_pill(tones.thread), halo_radius(&node)),
-            NodeState::Ahead if level <= 2 => {
-                // A ring: the row colour hides the line inside it.
-                pen.fill_round(&node, pill_color, halo_radius(&node));
-                pen.stroke_round(&node, on_pill(tones.stroke), halo_radius(&node), ring);
-            }
-            NodeState::Ahead => pen.fill_round(&node, on_pill(tones.stroke), halo_radius(&node)),
+        if state == NodeState::Current {
+            // The halo takes the pill colour: it parts the node from the
+            // line on the tint (and on Highlight in high contrast).
+            let halo = circle(centre, diameter + 2 * px(NODE_HALO));
+            pen.fill_round(&halo, pill_color, halo_radius(&halo));
+        }
+        if node_filled(state) {
+            pen.fill_round(&node, on_pill(tones.thread), halo_radius(&node));
+        } else {
+            // A hollow ring at every level: the row colour hides the line
+            // inside it. The 6-DIP node of level 3 and deeper gets a
+            // one-DIP stroke so that its hole stays open.
+            let width = if level <= 2 { ring } else { px(1).max(1) };
+            pen.fill_round(&node, pill_color, halo_radius(&node));
+            pen.stroke_round(&node, on_pill(tones.stroke), halo_radius(&node), width);
         }
         pen.text(&text, &text_rect, foreground, token, false);
         if focus {
@@ -2413,6 +2438,11 @@ mod tests {
         assert_eq!(node_diameter(2, NodeState::Read), 8);
         assert_eq!(node_diameter(4, NodeState::Ahead), 6);
         assert_eq!(node_diameter(4, NodeState::Current), 10);
+        // UI-31: filled up to and including the current heading, hollow
+        // rings after it.
+        assert!(node_filled(NodeState::Read));
+        assert!(node_filled(NodeState::Current));
+        assert!(!node_filled(NodeState::Ahead));
         // The item data is the .NET indent: 14 DIPs per level.
         for level in 1_u8..=6 {
             let entry = OutlineEntry {

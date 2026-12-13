@@ -823,7 +823,8 @@ Read. Explore. Understand.
     }
     page.push_str("</section>\n<section class=\"mx-home-favorites\">\n\n## Favorites\n\n");
     if favorites.is_empty() {
-        page.push_str("Press Ctrl+D in a document to add it to your favorites.\n\n");
+        // The shortcut as a keycap (UI-34); the sentence's text is unchanged.
+        page.push_str("Press <kbd>Ctrl+D</kbd> in a document to add it to your favorites.\n\n");
     } else {
         for (index, path) in favorites.iter().take(HOME_LIST_LIMIT).enumerate() {
             page.push_str(&format!(

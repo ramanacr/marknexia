@@ -427,8 +427,9 @@ fn the_diagnostics_card_sits_inside_its_row_at_every_scale() {
     assert!(card.y >= squeezed.y && card.bottom() <= squeezed.bottom());
 }
 
-/// The status bar: the text at the left, the 96 x 4-DIP meter and the zoom
-/// text right-aligned 12 DIPs from the end, at every scale (spec 5.9).
+/// The status bar: the text at the left, the 96 x 4-DIP meter, its percent
+/// label 8 DIPs right of it (UI-32) and the zoom text right-aligned 12 DIPs
+/// from the end, at every scale (spec 5.9).
 #[test]
 fn the_status_bar_places_the_text_the_meter_and_the_zoom() {
     for dpi in DPIS {
@@ -454,21 +455,35 @@ fn the_status_bar_places_the_text_the_meter_and_the_zoom() {
             let below = bar.bottom() - parts.meter.bottom();
             assert!(above.abs_diff(below) <= 1, "{context}");
             assert!(parts.text.right() + gap <= parts.meter.x, "{context}");
+            // UI-32: the percent label follows the meter on the bar's height.
+            let label_gap = Dip::STATUS_LABEL_GAP.to_pixels(dpi);
+            assert_eq!(
+                parts.meter.right() + label_gap,
+                parts.percent.x,
+                "{context}"
+            );
+            assert_eq!(
+                parts.percent.width,
+                Dip::STATUS_PERCENT_WIDTH.to_pixels(dpi),
+                "{context}"
+            );
+            assert_eq!(parts.percent.y, bar.y, "{context}");
+            assert_eq!(parts.percent.height, bar.height, "{context}");
             if zoom {
                 assert_eq!(
                     parts.zoom.width,
                     Dip::STATUS_ZOOM_WIDTH.to_pixels(dpi),
                     "{context}"
                 );
-                assert_eq!(parts.meter.right() + gap, parts.zoom.x, "{context}");
+                assert_eq!(parts.percent.right() + gap, parts.zoom.x, "{context}");
                 assert_eq!(parts.zoom.right(), bar.right() - gap, "{context}");
                 assert_eq!(parts.zoom.y, bar.y, "{context}");
                 assert_eq!(parts.zoom.height, bar.height, "{context}");
             } else {
                 assert_eq!(parts.zoom.width, 0, "{context}");
-                assert_eq!(parts.meter.right(), bar.right() - gap, "{context}");
+                assert_eq!(parts.percent.right(), bar.right() - gap, "{context}");
             }
-            for part in [parts.text, parts.meter, parts.zoom] {
+            for part in [parts.text, parts.meter, parts.percent, parts.zoom] {
                 assert!(part.x >= bar.x && part.right() <= bar.right(), "{context}");
                 assert!(
                     part.y >= bar.y && part.bottom() <= bar.bottom(),
@@ -492,8 +507,10 @@ fn a_narrow_status_bar_gives_the_text_priority() {
     // Wide: everything.
     let wide = status_parts(bar(800), 96, true);
     assert!(wide.meter.width > 0 && wide.zoom.width > 0);
-    // 24 + 2 x (108 + 56) = 352 needed for both: only the meter fits.
-    let middle = status_parts(bar(300), 96, true);
+    // The meter slot is 96 + 8 + 36 + 12 = 152 (with the percent label,
+    // UI-32; was 108); 24 + 2 x (152 + 56) = 440 needed for both: at 400
+    // only the meter fits.
+    let middle = status_parts(bar(400), 96, true);
     assert!(middle.meter.width > 0);
     assert_eq!(middle.zoom.width, 0);
     // Too narrow for the meter too.
@@ -501,7 +518,8 @@ fn a_narrow_status_bar_gives_the_text_priority() {
     assert_eq!(narrow.meter.width, 0);
     assert_eq!(narrow.zoom.width, 0);
     assert_eq!(narrow.text.width, 200 - 24);
-    for (parts, width) in [(wide, 800), (middle, 300), (narrow, 200)] {
+    assert_eq!(narrow.percent.width, 0);
+    for (parts, width) in [(wide, 800), (middle, 400), (narrow, 200)] {
         assert!(parts.text.width * 2 >= width - 24, "{width}");
     }
     // An empty bar has empty parts.
