@@ -156,7 +156,7 @@ pub mod testing {
 }
 
 pub use math::MAX_MATH_DEPTH;
-pub use template::{InvalidPageIdentity, PageIdentity};
+pub use template::{InvalidPageIdentity, PageIdentity, PageKind};
 
 /// Resource limits. Defaults are the .NET constants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -209,6 +209,10 @@ pub struct RenderContext {
     /// Font, size, width, spacing and motion (Rust edition only, RP-2 to
     /// RP-6). The default adds nothing to the page.
     pub reading: ReadingPreferences,
+    /// A document, or one of the shell's own pages (Rust edition only, UI
+    /// revamp P5): shell pages get a `data-page` attribute. The default,
+    /// [`PageKind::Document`], leaves the .NET page unchanged.
+    pub page: PageKind,
 }
 
 impl RenderContext {
@@ -225,6 +229,7 @@ impl RenderContext {
             document_directory: String::new(),
             identity,
             reading: ReadingPreferences::default(),
+            page: PageKind::Document,
         }
     }
 }
@@ -619,7 +624,8 @@ impl<E: MarkdownEngine> Renderer<E> {
             has_mermaid && context.enable_diagrams,
             text_diagrams > 0,
             &context.reading,
-        );
+        )
+        .with_page(context.page);
         let mut counter = template::Counter(0);
         head.write(body.as_str(), &mut counter);
         let maximum_bytes = self.limits.max_rendered_html_bytes;

@@ -290,6 +290,7 @@ fn job(tab_id: u64, path: PathBuf) -> (RenderJob, Arc<AtomicBool>) {
             render_text_diagrams: true,
             reading: marknexia_core::reading::ReadingPreferences::default(),
             builtin: None,
+            page: marknexia_rendering::PageKind::Document,
             asset_root_hint: None,
             cancelled: Arc::clone(&cancelled),
         },
@@ -323,30 +324,59 @@ fn shell_pages_use_the_themed_document_template() {
     assert!(!String::from_utf8_lossy(page.html()).contains("<b>x</b>"));
 }
 
-/// The home page (COL-6): the start page text, one heading, the action
-/// links as same-page anchors that survive the sanitizer, escaped paths,
-/// and only the exact link forms are actions.
+/// The home page (COL-6, UI-28): the start page text, the heading
+/// structure of spec section 7, the action links as same-page anchors that
+/// survive the sanitizer in their lists, escaped paths, and only the exact
+/// link forms are actions.
 #[test]
 fn the_home_page_lists_documents_with_action_links() {
+    use marknexia_rendering::PageKind;
     use marknexia_win32::documents::{
-        HOME_LIST_LIMIT, HomeLink, WELCOME_TITLE, build_shell_page, document_label, home_markdown,
+        HOME_LIST_LIMIT, HomeLink, WELCOME_TITLE, build_shell_page_as, document_label,
+        home_markdown,
     };
     let empty = home_markdown(&[], &[]);
     assert!(empty.contains("The documents you open appear here."));
     assert!(empty.contains("Press Ctrl+D in a document"));
-    let recent: Vec<(String, Option<u8>)> = (0..HOME_LIST_LIMIT + 2)
+    let mut recent: Vec<(String, Option<u8>)> = (0..HOME_LIST_LIMIT + 2)
         .map(|index| (format!("C:\\docs\\<b>{index}</b>.md"), Some(40)))
         .collect();
+    recent[1].1 = Some(100);
     let favorites = vec!["\\\\server\\share\\Guide.md".to_owned()];
     let markdown = home_markdown(&recent, &favorites);
     for theme in [AppTheme::Light, AppTheme::Dark] {
-        let page = build_shell_page(1, WELCOME_TITLE, &markdown, theme, fixed_identity)
-            .expect("home page renders");
+        let page = build_shell_page_as(
+            PageKind::Home,
+            1,
+            WELCOME_TITLE,
+            &markdown,
+            theme,
+            fixed_identity,
+        )
+        .expect("home page renders");
         let html = String::from_utf8_lossy(page.html()).into_owned();
         assert!(html.contains("Read. Explore. Understand."));
-        // One heading: the outline of the start page does not change.
+        assert!(html.contains(" data-page=\"home\">\n<head>"));
+        // The heading structure of spec section 7 (UI-28): one title, then
+        // exactly the three section headings, in order.
         assert_eq!(html.matches("<h1").count(), 1);
-        assert!(!html.contains("<h2"));
+        let sections: Vec<&str> = html
+            .split("<h2")
+            .skip(1)
+            .map(|rest| {
+                let text = &rest[rest.find('>').unwrap() + 1..];
+                &text[..text.find("</h2>").unwrap()]
+            })
+            .collect();
+        assert_eq!(sections, ["Start", "Recent documents", "Favorites"]);
+        // The sanitizer keeps the lists: the four actions, the recent
+        // entries up to the limit and the favorite are list items.
+        assert_eq!(html.matches("<ul>").count(), 3);
+        assert_eq!(html.matches("<li>").count(), 4 + HOME_LIST_LIMIT + 1);
+        for keys in ["Ctrl+O", "Ctrl+Shift+O", "Ctrl+L", "F1"] {
+            assert!(html.contains(&format!("<kbd>{keys}</kbd>")), "{keys}");
+        }
+        assert!(html.contains(">Finished</span>"));
         for link in [
             HomeLink::OpenFile,
             HomeLink::OpenFolder,
@@ -397,6 +427,66 @@ fn the_home_page_lists_documents_with_action_links() {
     ] {
         assert_eq!(HomeLink::parse(href), None, "{href}");
     }
+}
+
+/// The home page HTML (UI-28) for fixed lists: the `<html>` opening and
+/// the sanitized body, compared with `tests/snapshots/home_page.html`.
+/// Set `MARKNEXIA_UPDATE_SNAPSHOTS=1` to write the file after a reviewed
+/// change of the page.
+#[test]
+fn the_home_page_html_matches_its_snapshot() {
+    use marknexia_rendering::PageKind;
+    use marknexia_win32::documents::{WELCOME_TITLE, build_shell_page_as, home_markdown};
+    let recent = vec![
+        (
+            "D:\\src\\openpdf\\docs\\architecture.md".to_owned(),
+            Some(41),
+        ),
+        (
+            "D:\\src\\openpdf\\docs\\getting-started.md".to_owned(),
+            Some(18),
+        ),
+        (
+            "C:\\Users\\docs\\notes\\release-notes.md".to_owned(),
+            Some(100),
+        ),
+        ("C:\\Users\\docs\\notes\\unread & <new>.md".to_owned(), None),
+    ];
+    let favorites = vec!["\\\\server\\share\\Guide.md".to_owned()];
+    let mut snapshot = String::new();
+    for (name, recent, favorites) in [
+        ("lists", recent.as_slice(), favorites.as_slice()),
+        ("empty", &[][..], &[][..]),
+    ] {
+        let page = build_shell_page_as(
+            PageKind::Home,
+            1,
+            WELCOME_TITLE,
+            &home_markdown(recent, favorites),
+            AppTheme::Light,
+            fixed_identity,
+        )
+        .expect("home page renders");
+        let html = String::from_utf8_lossy(page.html()).into_owned();
+        let opening = html.lines().nth(1).expect("the html element");
+        let start = html
+            .find("<div class=\"markdown-body\">")
+            .expect("the body");
+        let end = start + html[start..].find("\n  </div>\n").expect("the body end");
+        snapshot.push_str(&format!(
+            "<!-- {name} -->\n{opening}\n{}\n",
+            &html[start..end]
+        ));
+    }
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/home_page.html");
+    if std::env::var_os("MARKNEXIA_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&path, &snapshot).unwrap();
+    }
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .replace("\r\n", "\n");
+    assert_eq!(snapshot, expected, "the home page HTML changed");
 }
 
 fn fixed_identity() -> Result<PageIdentity, String> {

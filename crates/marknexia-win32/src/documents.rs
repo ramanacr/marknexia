@@ -22,7 +22,7 @@ use marknexia_files::{
     path::GatedPath,
     repository::detect_repository_root,
 };
-use marknexia_rendering::{PageIdentity, RenderContext, RenderError, Renderer};
+use marknexia_rendering::{PageIdentity, PageKind, RenderContext, RenderError, Renderer};
 use marknexia_webview::policy::HostDocument;
 
 use crate::{chrome_model::OutlineEntry, doc_details::DocumentDetails, tabs::TabId};
@@ -556,6 +556,9 @@ pub fn build_document_full(
     context.enable_text_diagrams = job.render_text_diagrams;
     // Rust edition only: the reading preferences (RP-2 to RP-6).
     context.reading = job.reading;
+    // Rust edition only (UI revamp P5): the shell's own pages get their
+    // `data-page` attribute; a document page is unchanged.
+    context.page = job.page;
     // Closing the tab or starting a newer render for it sets the job's flag;
     // the render then stops at its next poll (between stages, inside the
     // sanitizer and inside highlighting) instead of finishing for nothing.
@@ -755,19 +758,27 @@ pub fn document_label(path: &str) -> String {
 /// the favorites. At most [`HOME_LIST_LIMIT`] of each are listed; link
 /// `n` of a list is entry `n`. Paths are escaped ([`markdown_text`]).
 ///
-/// The page has one heading, like the start page before it, so the outline
-/// stays the same; the parts are bold paragraphs.
+/// The structure (UI revamp P5, spec section 7): an `h1` "Marknexia" and
+/// the tagline in a hero block, an `h2` "Start" with a list of the four
+/// actions (each with its shortcut in `kbd`), then the "Recent documents"
+/// and "Favorites" sections (an `h2` and a list, or the empty-state
+/// paragraph), and a closing paragraph for drag and drop. The few HTML
+/// wrappers (`div`, `section`, `span` with `mx-home-*` classes, `kbd`)
+/// are elements and attributes the sanitizer keeps; the bundled
+/// stylesheet lays them out under `[data-page="home"]`.
 #[must_use]
 pub fn home_markdown(recent: &[(String, Option<u8>)], favorites: &[String]) -> String {
     let mut page = String::from(
         "\
+<div class=\"mx-home-hero\">
+
 # Marknexia
 
-**Read. Explore. Understand.**
+Read. Explore. Understand.
 
-GitHub-style Markdown. Native on Windows.
+</div>
 
-**Start**
+## Start
 
 ",
     );
@@ -777,19 +788,33 @@ GitHub-style Markdown. Native on Windows.
         (HomeLink::Library, "Open collections", "Ctrl+L"),
         (HomeLink::Handbook, "Read the handbook", "F1"),
     ] {
-        page.push_str(&format!("- [{text}](#{}) ({hint})\n", link.fragment()));
+        page.push_str(&format!(
+            "- [{text}](#{}) <kbd>{hint}</kbd>\n",
+            link.fragment()
+        ));
     }
-    page.push_str("- Drop a Markdown file or a folder on the window.\n\n**Recent documents**\n\n");
+    page.push_str(
+        "\n<div class=\"mx-home-lists\">\n<section class=\"mx-home-recent\">\n\n## Recent documents\n\n",
+    );
     if recent.is_empty() {
         page.push_str("The documents you open appear here.\n\n");
     } else {
         for (index, (path, progress)) in recent.iter().take(HOME_LIST_LIMIT).enumerate() {
-            let read = progress.map_or_else(String::new, |percent| format!(", {percent}% read"));
+            let read = progress.map_or_else(String::new, |percent| {
+                let text = if percent >= 100 {
+                    "Finished".to_owned()
+                } else {
+                    format!("{percent}% read")
+                };
+                format!(
+                    " <span class=\"mx-home-read\">{}</span>",
+                    markdown_text(&text)
+                )
+            });
             page.push_str(&format!(
-                "- [{}](#{}){}\n",
-                markdown_text(&document_label(path)),
+                "- [{}](#{}){read}\n",
+                home_entry_text(path),
                 HomeLink::Recent(index).fragment(),
-                markdown_text(&read),
             ));
         }
         page.push_str(&format!(
@@ -797,23 +822,44 @@ GitHub-style Markdown. Native on Windows.
             HomeLink::Library.fragment()
         ));
     }
-    page.push_str("**Favorites**\n\n");
+    page.push_str("</section>\n<section class=\"mx-home-favorites\">\n\n## Favorites\n\n");
     if favorites.is_empty() {
-        page.push_str("Press Ctrl+D in a document to add it to your favorites.\n");
+        page.push_str("Press Ctrl+D in a document to add it to your favorites.\n\n");
     } else {
         for (index, path) in favorites.iter().take(HOME_LIST_LIMIT).enumerate() {
             page.push_str(&format!(
                 "- [{}](#{})\n",
-                markdown_text(&document_label(path)),
+                home_entry_text(path),
                 HomeLink::Favorite(index).fragment(),
             ));
         }
         page.push_str(&format!(
-            "\n[All favorites and bookmarks](#{})\n",
+            "\n[All favorites and bookmarks](#{})\n\n",
             HomeLink::Favorites.fragment()
         ));
     }
+    page.push_str("</section>\n</div>\n\nDrop a Markdown file or a folder on the window.\n");
     page
+}
+
+/// The link text of a home page list entry: the file name, then its
+/// folder in a `mx-home-folder` span (the second line of the row), both
+/// escaped. The link's name is still "name folder", so two entries with
+/// the same file name stay apart.
+fn home_entry_text(path: &str) -> String {
+    let file = Path::new(path);
+    let name = markdown_text(&tab_title(file));
+    match file
+        .parent()
+        .map(Path::as_os_str)
+        .filter(|parent| !parent.is_empty())
+    {
+        Some(parent) => format!(
+            "{name} <span class=\"mx-home-folder\">{}</span>",
+            markdown_text(&parent.to_string_lossy())
+        ),
+        None => name,
+    }
 }
 
 /// The tab title of the start page (.NET has no tab for it; CHROME-27).
@@ -862,6 +908,19 @@ pub fn build_shell_page(
     theme: AppTheme,
     identity: impl FnOnce() -> Result<PageIdentity, String>,
 ) -> Result<HostDocument, OpenError> {
+    build_shell_page_as(PageKind::Document, tab_id, title, markdown, theme, identity)
+}
+
+/// [`build_shell_page`] for a page of the `page` kind: the home page and
+/// the handbook carry their `data-page` attribute (UI revamp P5).
+pub fn build_shell_page_as(
+    page: PageKind,
+    tab_id: u64,
+    title: &str,
+    markdown: &str,
+    theme: AppTheme,
+    identity: impl FnOnce() -> Result<PageIdentity, String>,
+) -> Result<HostDocument, OpenError> {
     let job = RenderJob {
         tab_id,
         ticket: 0,
@@ -872,6 +931,7 @@ pub fn build_shell_page(
         render_text_diagrams: false,
         reading: ReadingPreferences::default(),
         builtin: Some(markdown.to_owned()),
+        page,
         asset_root_hint: None,
         cancelled: Arc::new(AtomicBool::new(false)),
     };
@@ -1038,6 +1098,9 @@ pub struct RenderJob {
     /// Shell-generated Markdown (the start page) rendered instead of the
     /// file at `path`, through the same renderer, template and theme.
     pub builtin: Option<String>,
+    /// The page kind (UI revamp P5): [`PageKind::Document`] for a file and
+    /// for error pages, `Home` for the start page, `Handbook` for help.
+    pub page: PageKind,
     /// The open library folder or repository, used as the document's asset
     /// root when it holds the document ([`document_asset_context`]).
     pub asset_root_hint: Option<PathBuf>,
