@@ -377,6 +377,9 @@ fn the_home_page_lists_documents_with_action_links() {
             assert!(html.contains(&format!("<kbd>{keys}</kbd>")), "{keys}");
         }
         assert!(html.contains(">Finished</span>"));
+        // An entry's link keeps its accessible name "name (folder)" (the
+        // native gates find the favorite by it); its text is two lines.
+        assert!(html.contains(&format!("aria-label=\"{}\"", document_label(&favorites[0]))));
         for link in [
             HomeLink::OpenFile,
             HomeLink::OpenFolder,

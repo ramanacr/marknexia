@@ -812,9 +812,8 @@ Read. Explore. Understand.
                 )
             });
             page.push_str(&format!(
-                "- [{}](#{}){read}\n",
-                home_entry_text(path),
-                HomeLink::Recent(index).fragment(),
+                "- {}{read}\n",
+                home_entry_link(path, HomeLink::Recent(index))
             ));
         }
         page.push_str(&format!(
@@ -828,9 +827,8 @@ Read. Explore. Understand.
     } else {
         for (index, path) in favorites.iter().take(HOME_LIST_LIMIT).enumerate() {
             page.push_str(&format!(
-                "- [{}](#{})\n",
-                home_entry_text(path),
-                HomeLink::Favorite(index).fragment(),
+                "- {}\n",
+                home_entry_link(path, HomeLink::Favorite(index))
             ));
         }
         page.push_str(&format!(
@@ -842,14 +840,14 @@ Read. Explore. Understand.
     page
 }
 
-/// The link text of a home page list entry: the file name, then its
-/// folder in a `mx-home-folder` span (the second line of the row), both
-/// escaped. The link's name is still "name folder", so two entries with
-/// the same file name stay apart.
-fn home_entry_text(path: &str) -> String {
+/// The link of a home page list entry: the file name, then its folder in
+/// a `mx-home-folder` span (the second line of the row), both escaped as
+/// Markdown text. The link's accessible name stays [`document_label`]
+/// ("name (folder)", HTML-escaped in `aria-label`), as before the layout.
+fn home_entry_link(path: &str, link: HomeLink) -> String {
     let file = Path::new(path);
     let name = markdown_text(&tab_title(file));
-    match file
+    let text = match file
         .parent()
         .map(Path::as_os_str)
         .filter(|parent| !parent.is_empty())
@@ -859,7 +857,30 @@ fn home_entry_text(path: &str) -> String {
             markdown_text(&parent.to_string_lossy())
         ),
         None => name,
+    };
+    format!(
+        "<a href=\"#{}\" aria-label=\"{}\">{text}</a>",
+        link.fragment(),
+        attribute_text(&document_label(path))
+    )
+}
+
+/// `text` for a double-quoted HTML attribute value: `&`, `<`, `>`, `"` and
+/// `'` as character references, line breaks as spaces.
+fn attribute_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            '\r' | '\n' => escaped.push(' '),
+            character => escaped.push(character),
+        }
     }
+    escaped
 }
 
 /// The tab title of the start page (.NET has no tab for it; CHROME-27).
