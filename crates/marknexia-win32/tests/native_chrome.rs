@@ -2282,7 +2282,14 @@ fn menu_strip_opens_every_menu_with_mouse_and_keyboard() {
             .any(|item| item == "Restore open tabs at start"))
         .then_some(())
     });
-    // F10: menu mode, "File" has keyboard focus.
+    // F10: menu mode, "File" has keyboard focus. Where focus was (the
+    // document keeps F10 unless the shell owns it) is logged as evidence.
+    if let Ok(focused) = unsafe { shell.automation.GetFocusedElement() } {
+        let class = unsafe { focused.CurrentClassName() }
+            .map(|class| class.to_string())
+            .unwrap_or_default();
+        eprintln!("before F10: focus on {:?} ({class})", name(&focused));
+    }
     send_chord_to(shell.shell.id(), &[VK_F10]);
     shell.until("F10 to focus File", || {
         let focused = unsafe { shell.automation.GetFocusedElement() }.ok()?;

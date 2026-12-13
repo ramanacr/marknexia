@@ -1568,6 +1568,25 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
 /// A shell accelerator pressed inside the document that `route_key` did
 /// not handle.
 pub(super) fn route_accelerator(hwnd: HWND, chord: ShellAccelerator) {
+    // F10 from the document: the menu strip's menu mode, or the native
+    // menu bar's (what the default window procedure does for F10).
+    if menu_strip::chord(chord.virtual_key, chord.ctrl, chord.shift, chord.alt)
+        == Some(menu_strip::Chord::MenuMode)
+    {
+        if !menu_strip::enter_menu_mode() {
+            const SC_KEYMENU: usize = 0xF100;
+            // SAFETY: posts to this thread's own window.
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(hwnd),
+                    windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND,
+                    WPARAM(SC_KEYMENU),
+                    LPARAM(0),
+                )
+            };
+        }
+        return;
+    }
     if let Some(command) = route_chrome_key(chord.virtual_key, chord.ctrl, chord.shift, chord.alt) {
         run_command(hwnd, command);
     }

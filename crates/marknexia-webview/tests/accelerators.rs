@@ -35,6 +35,13 @@ fn only_shell_owned_chords_leave_the_document() {
     assert!(ShellAccelerator::from_key(VK_W, true, true, false).is_none());
     assert!(ShellAccelerator::from_key(VK_F6, true, false, false).is_none());
     assert!(ShellAccelerator::from_key(VK_TAB, true, false, true).is_none());
+
+    // F10 (the menu key) leaves the page; Shift+F10 is the page's context
+    // menu key and stays.
+    const VK_F10: u16 = 0x79;
+    assert!(ShellAccelerator::from_key(VK_F10, false, false, false).is_some());
+    assert!(ShellAccelerator::from_key(VK_F10, false, true, false).is_none());
+    assert!(ShellAccelerator::from_key(VK_F10, true, false, false).is_none());
 }
 
 #[test]

@@ -23,7 +23,7 @@ use windows::{
     Win32::{
         Foundation::{HWND, RECT},
         UI::Input::KeyboardAndMouse::{
-            GetKeyState, VK_CONTROL, VK_F, VK_F3, VK_F6, VK_MENU, VK_SHIFT, VK_TAB, VK_W,
+            GetKeyState, VK_CONTROL, VK_F, VK_F3, VK_F6, VK_F10, VK_MENU, VK_SHIFT, VK_TAB, VK_W,
         },
     },
     core::{BOOL, Interface, PCWSTR},
@@ -308,7 +308,7 @@ pub struct ShellAccelerator {
 
 impl ShellAccelerator {
     /// Only chords the native shell owns leave the page: Ctrl+Tab,
-    /// Ctrl+Shift+Tab, Ctrl+W, F6/Shift+F6, the shell's find chords Ctrl+F,
+    /// Ctrl+Shift+Tab, Ctrl+W, F6/Shift+F6, F10 (the menu key), the shell's find chords Ctrl+F,
     /// F3 and Shift+F3 (so WebView2's own find bar never opens), and the .NET
     /// command accelerators (see [`Self::is_command_chord`]). Everything
     /// else, including copy and Escape inside the document, stays with
@@ -322,6 +322,9 @@ impl ShellAccelerator {
                 key if key == VK_F6.0 => !ctrl,
                 key if key == VK_F.0 => ctrl && !shift,
                 key if key == VK_F3.0 => !ctrl,
+                // F10 is the menu key: WebView2 keeps it otherwise, so it
+                // never reached the menu strip from the document (UI-36).
+                key if key == VK_F10.0 => !ctrl && !shift,
                 _ => false,
             };
         (owned || Self::is_command_chord(virtual_key, ctrl, shift, alt)).then_some(Self {

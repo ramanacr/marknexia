@@ -564,6 +564,16 @@ pub(super) fn translate(owner: HWND, msg: &MSG) -> bool {
     handled
 }
 
+/// F10 pressed inside the document (a shell accelerator): menu mode, with
+/// focus returning to the document on Esc. False while the strip is hidden.
+pub(super) fn enter_menu_mode() -> bool {
+    let Some(strip) = read(|strip| strip.shown.then_some(strip.hwnd)).flatten() else {
+        return false;
+    };
+    post(strip, WM_STRIP_FOCUS, 0, 1);
+    true
+}
+
 /// Alt or F10: enter menu mode, or leave it when the strip has focus.
 fn toggle_menu_mode(strip: HWND) {
     // SAFETY: reads this thread's focus window.
