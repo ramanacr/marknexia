@@ -2282,21 +2282,44 @@ fn menu_strip_opens_every_menu_with_mouse_and_keyboard() {
             .any(|item| item == "Restore open tabs at start"))
         .then_some(())
     });
-    // F10: menu mode, "File" has keyboard focus. Where focus was (the
-    // document keeps F10 unless the shell owns it) is logged as evidence.
-    if let Ok(focused) = unsafe { shell.automation.GetFocusedElement() } {
-        let class = unsafe { focused.CurrentClassName() }
-            .map(|class| class.to_string())
-            .unwrap_or_default();
-        eprintln!("before F10: focus on {:?} ({class})", name(&focused));
+    // F10: menu mode, "File" has keyboard focus; F10 again leaves it and
+    // focus returns. The runner's Alt unlock (`activate_attempt`) is an Alt
+    // tap, which itself enters menu mode (CI showed focus already on the
+    // strip's "Help" before F10, so F10 left menu mode): start from a known
+    // control, Toggle sidebar.
+    let toggle = shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    let focused_name = || {
+        let focused = unsafe { shell.automation.GetFocusedElement() }.ok()?;
+        let kind = unsafe { focused.CurrentControlType() }.ok()?;
+        Some((kind, name(&focused)))
+    };
+    // Activate first: a lost foreground is recovered with an Alt tap.
+    assert!(
+        shell.activate(),
+        "the shell must own the foreground to send keys"
+    );
+    unsafe { toggle.SetFocus() }.expect("focus Toggle sidebar");
+    shell.until("Toggle sidebar to have focus", || {
+        focused_name()
+            .filter(|(kind, name)| *kind == UIA_ButtonControlTypeId && name == "Toggle sidebar")
+            .map(|_| ())
+    });
+    if let Some((_, before)) = focused_name() {
+        eprintln!("before F10: focus on {before:?}");
     }
     send_chord_to(shell.shell.id(), &[VK_F10]);
     shell.until("F10 to focus File", || {
-        let focused = unsafe { shell.automation.GetFocusedElement() }.ok()?;
-        let kind = unsafe { focused.CurrentControlType() }.ok()?;
-        (kind == windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId
-            && name(&focused) == "File")
-            .then_some(())
+        focused_name()
+            .filter(|(kind, name)| {
+                *kind == windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId
+                    && name == "File"
+            })
+            .map(|_| ())
     });
     send_chord_to(shell.shell.id(), &[VK_ESCAPE]);
+    shell.until("Esc to return focus to Toggle sidebar", || {
+        focused_name()
+            .filter(|(kind, name)| *kind == UIA_ButtonControlTypeId && name == "Toggle sidebar")
+            .map(|_| ())
+    });
 }
