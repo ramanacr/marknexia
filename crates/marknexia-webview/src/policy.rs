@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use marknexia_rendering::{PageIdentity, RenderLimits, RenderedDocument};
+use marknexia_rendering::{PageIdentity, PageKind, RenderLimits, RenderedDocument};
 use marknexia_security::{ContentPolicy, HtmlPolicy, SanitizedFragment};
 
 use crate::{
@@ -176,7 +176,15 @@ impl HostDocument {
         remote_images: bool,
     ) -> Result<Self, DocumentError> {
         const PREFIX: &str = "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"";
-        const HEAD: &str = "\">\n<head>\n  <meta charset=\"utf-8\" />\n";
+        const HEAD: &str = ">\n<head>\n  <meta charset=\"utf-8\" />\n";
+        // The renderer's `PageKind` attributes: none for a document, one
+        // fixed `data-page` value for a shell page. Nothing else may
+        // follow the theme.
+        const PAGE_ATTRIBUTES: [&str; 3] = [
+            PageKind::Document.attribute(),
+            PageKind::Home.attribute(),
+            PageKind::Handbook.attribute(),
+        ];
         const HEAD_END: &str = "\n  </style>\n</head>\n<body>\n";
         if rendered.page_bytes() > MAX_DOCUMENT_BYTES - MAX_TITLE_MARKUP_BYTES {
             return Err(DocumentError::TooLarge);
@@ -193,10 +201,17 @@ impl HostDocument {
             .and_then(|window| window.find('"'))
             .map(|offset| PREFIX.len() + offset)
             .ok_or(DocumentError::IdentityMismatch)?;
-        if !page[theme_end..].starts_with(HEAD) {
-            return Err(DocumentError::IdentityMismatch);
-        }
-        let insert_at = theme_end + HEAD.len();
+        // `theme_end` is the theme value's closing quote.
+        let after_theme = &page[theme_end + 1..];
+        let attribute = PAGE_ATTRIBUTES
+            .iter()
+            .find(|attribute| {
+                after_theme
+                    .strip_prefix(**attribute)
+                    .is_some_and(|rest| rest.starts_with(HEAD))
+            })
+            .ok_or(DocumentError::IdentityMismatch)?;
+        let insert_at = theme_end + 1 + attribute.len() + HEAD.len();
         // The first `</style></head><body>` ends the template head: the
         // bundled stylesheet precedes it and contains no such text.
         let head_end = page.find(HEAD_END).ok_or(DocumentError::IdentityMismatch)?;

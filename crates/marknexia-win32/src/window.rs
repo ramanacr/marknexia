@@ -10,7 +10,7 @@ use std::{
 };
 
 use marknexia_core::contracts::AppTheme;
-use marknexia_rendering::PageIdentity;
+use marknexia_rendering::{PageIdentity, PageKind};
 use marknexia_webview::{
     environment::StaApartment, host::HostColor, policy::HostDocument, protocol::PageToHost,
     session::WebViewSession,
@@ -742,15 +742,15 @@ fn start_session(hwnd: HWND, state: &Rc<RefCell<AppState>>, apartment: Rc<StaApa
             .handbook
             .filter(|(tab, _)| *tab == tab_id.get())
             .map(|(_, page)| page);
-        let markdown = if state.borrow().welcome_tab == Some(tab_id.get()) {
-            chrome::home_page()
+        let (kind, markdown) = if state.borrow().welcome_tab == Some(tab_id.get()) {
+            (PageKind::Home, chrome::home_page())
         } else if let Some(page) = handbook {
-            page.markdown()
+            (PageKind::Handbook, page.markdown())
         } else {
-            documents::markdown_text(&title)
+            (PageKind::Document, documents::markdown_text(&title))
         };
         let theme = app_theme(state);
-        let document = text_document(tab_id.get(), &title, &markdown, theme);
+        let document = text_document(kind, tab_id.get(), &title, &markdown, theme);
         let added = document.and_then(|document| {
             session
                 .add_document(document)
@@ -809,12 +809,13 @@ fn start_session(hwnd: HWND, state: &Rc<RefCell<AppState>>, apartment: Rc<StaApa
 /// renders unstyled. Text from elsewhere must be escaped with
 /// `documents::markdown_text` first.
 fn text_document(
+    kind: PageKind,
     tab_id: u64,
     title: &str,
     markdown: &str,
     theme: AppTheme,
 ) -> Result<HostDocument, String> {
-    documents::build_shell_page(tab_id, title, markdown, theme, page_identity)
+    documents::build_shell_page_as(kind, tab_id, title, markdown, theme, page_identity)
         .map_err(|error| format!("{error}"))
 }
 
@@ -907,15 +908,15 @@ fn queue_render(
     let theme = app_theme(state);
     let mut guard = state.borrow_mut();
     let state_ref = &mut *guard;
-    let title = if builtin.is_some() {
+    let (title, page) = if builtin.is_some() {
         // handbook: the handbook tab has its own title.
         if state_ref.handbook.is_some_and(|(tab, _)| tab == tab_id) {
-            crate::help::HANDBOOK_TITLE.to_owned()
+            (crate::help::HANDBOOK_TITLE.to_owned(), PageKind::Handbook)
         } else {
-            documents::WELCOME_TITLE.to_owned()
+            (documents::WELCOME_TITLE.to_owned(), PageKind::Home)
         }
     } else {
-        documents::tab_title(&path)
+        (documents::tab_title(&path), PageKind::Document)
     };
     let (ticket, cancelled) = state_ref.renders.begin(tab_id);
     state_ref.tab_errors.remove(&tab_id);
@@ -964,6 +965,7 @@ fn queue_render(
         render_text_diagrams,
         reading,
         builtin,
+        page,
         asset_root_hint,
         cancelled,
     });
@@ -1056,7 +1058,13 @@ fn apply_render_outcome(state: &Rc<RefCell<AppState>>, outcome: RenderOutcome) {
             .borrow_mut()
             .tab_errors
             .insert(tab_id, message.clone());
-        text_document(tab_id, &title, &documents::markdown_text(&message), theme)
+        text_document(
+            PageKind::Document,
+            tab_id,
+            &title,
+            &documents::markdown_text(&message),
+            theme,
+        )
     });
     let mut displayed = true;
     input::document_replaced(state, tab_id);

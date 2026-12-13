@@ -1,7 +1,7 @@
 //! A rendered Markdown page hosted without reopening raw HTML.
 
 use marknexia_core::contracts::AppTheme;
-use marknexia_rendering::{DocumentRenderer, PageIdentity, RenderContext, Renderer};
+use marknexia_rendering::{DocumentRenderer, PageIdentity, PageKind, RenderContext, Renderer};
 use marknexia_webview::{
     broker::{BrokerRequest, ResourceKind},
     policy::{DEFAULT_RESPONSE_CSP, DocumentError, HostDocument},
@@ -118,6 +118,33 @@ fn title_is_plain_text() {
     .unwrap();
     let page = html(&document);
     assert!(page.contains("<title>&lt;/title&gt;&lt;script&gt;x&lt;/script&gt;</title>"));
+}
+
+/// Shell pages (UI revamp P5) carry one fixed `data-page` attribute after
+/// the theme; the host accepts exactly the renderer's attributes and puts
+/// the title after the template's charset line as for a document.
+#[test]
+fn shell_pages_with_a_page_attribute_are_hosted() {
+    for (kind, attribute) in [
+        (PageKind::Home, " data-page=\"home\""),
+        (PageKind::Handbook, " data-page=\"handbook\""),
+    ] {
+        let identity = identity(0x5A);
+        let mut context = RenderContext::new(AppTheme::Dark, identity);
+        context.page = kind;
+        let rendered = Renderer::new().render("# Marknexia", &context).unwrap();
+        let expected_page = rendered.page_html();
+        let document =
+            HostDocument::from_rendered(7, 1, "Welcome", rendered, &identity, false).unwrap();
+        let page = html(&document);
+        assert!(page.starts_with(&format!(
+            "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"dark\"{attribute}>\n<head>\n  <meta charset=\"utf-8\" />\n  <title>Welcome</title>\n"
+        )));
+        assert_eq!(
+            page.replacen("  <title>Welcome</title>\n", "", 1),
+            expected_page
+        );
+    }
 }
 
 #[test]

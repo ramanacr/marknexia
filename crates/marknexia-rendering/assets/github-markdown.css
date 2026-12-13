@@ -609,3 +609,802 @@ html.marknexia-diagram-expanded body {
   font-family: var(--font-mono);
   white-space: pre-wrap;
 }
+
+/* UI revamp "Thread" (Rust edition only, UI-27 to UI-30): the document
+   layer. The colour tokens of the shell's palette per theme, then the
+   element styles. The reading style element still follows this sheet and
+   wins for font, size, width and spacing. Windows high contrast replaces
+   the colours through forced colors; the motifs are removed there. */
+:root {
+  --mx-deck: #edf1f6;
+  --mx-deck-hover: #e1e7ef;
+  --mx-sheet: #ffffff;
+  --mx-sheet-subtle: #f5f7fa;
+  --mx-hairline: #d5dce5;
+  --mx-stroke: #7a8799;
+  --mx-text: #0f172a;
+  --mx-text-secondary: #4b5768;
+  --mx-text-tertiary: #8a95a5;
+  --mx-primary: #2563eb;
+  --mx-primary-fill: #2563eb;
+  --mx-primary-pressed: #1e40af;
+  --mx-on-primary: #ffffff;
+  --mx-selection: #dce7fb;
+  --mx-thread: #0891b2;
+  --mx-success: #187a35;
+  --mx-warning: #8f6000;
+  --mx-danger: #c42b1c;
+  --mx-important: #7c3aed;
+  --mx-code-keyword: #7c3aed;
+  --mx-code-string: #1a7f37;
+  --mx-code-number: #b45309;
+  --mx-code-type: #0e7490;
+  --mx-code-comment: #64748b;
+  --mx-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] {
+    --mx-deck: #0c1320;
+    --mx-deck-hover: #18212f;
+    --mx-sheet: #111a29;
+    --mx-sheet-subtle: #172234;
+    --mx-hairline: #233047;
+    --mx-stroke: #62728d;
+    --mx-text: #e6ecf4;
+    --mx-text-secondary: #9daabd;
+    --mx-text-tertiary: #66748a;
+    --mx-primary: #7aaeff;
+    --mx-primary-fill: #2563eb;
+    --mx-primary-pressed: #5c95f5;
+    --mx-on-primary: #ffffff;
+    --mx-selection: #1d3357;
+    --mx-thread: #22d3ee;
+    --mx-success: #5bd98a;
+    --mx-warning: #f2c14e;
+    --mx-danger: #ff7a85;
+    --mx-important: #b79cff;
+    --mx-code-keyword: #b79cff;
+    --mx-code-string: #5bd98a;
+    --mx-code-number: #f2a25e;
+    --mx-code-type: #4fd1e8;
+    --mx-code-comment: #8391a7;
+  }
+}
+
+[data-theme="dark"] {
+  --mx-deck: #0c1320;
+  --mx-deck-hover: #18212f;
+  --mx-sheet: #111a29;
+  --mx-sheet-subtle: #172234;
+  --mx-hairline: #233047;
+  --mx-stroke: #62728d;
+  --mx-text: #e6ecf4;
+  --mx-text-secondary: #9daabd;
+  --mx-text-tertiary: #66748a;
+  --mx-primary: #7aaeff;
+  --mx-primary-fill: #2563eb;
+  --mx-primary-pressed: #5c95f5;
+  --mx-on-primary: #ffffff;
+  --mx-selection: #1d3357;
+  --mx-thread: #22d3ee;
+  --mx-success: #5bd98a;
+  --mx-warning: #f2c14e;
+  --mx-danger: #ff7a85;
+  --mx-important: #b79cff;
+  --mx-code-keyword: #b79cff;
+  --mx-code-string: #5bd98a;
+  --mx-code-number: #f2a25e;
+  --mx-code-type: #4fd1e8;
+  --mx-code-comment: #8391a7;
+}
+
+[data-theme="sepia"] {
+  --mx-deck: #efe6d4;
+  --mx-deck-hover: #e6d9c0;
+  --mx-sheet: #fbf6ec;
+  --mx-sheet-subtle: #f4ecdd;
+  --mx-hairline: #dccdb0;
+  --mx-stroke: #8c7b60;
+  --mx-text: #3b2f22;
+  --mx-text-secondary: #6b5c48;
+  --mx-text-tertiary: #9c8c74;
+  --mx-primary: #925418;
+  --mx-primary-fill: #925418;
+  --mx-primary-pressed: #6b3a12;
+  --mx-on-primary: #ffffff;
+  --mx-selection: #eadbc0;
+  --mx-thread: #2f7a80;
+  --mx-success: #3d6b21;
+  --mx-warning: #855600;
+  --mx-danger: #a8261e;
+  --mx-important: #7a3e8f;
+  --mx-code-keyword: #7a3e8f;
+  --mx-code-string: #3d6b21;
+  --mx-code-number: #855600;
+  --mx-code-type: #2f7a80;
+  --mx-code-comment: #6b5c48;
+}
+
+[data-theme="dusk"] {
+  --mx-deck: #1a1e26;
+  --mx-deck-hover: #262b34;
+  --mx-sheet: #222730;
+  --mx-sheet-subtle: #2a2f38;
+  --mx-hairline: #363b46;
+  --mx-stroke: #7a8394;
+  --mx-text: #c9cdd4;
+  --mx-text-secondary: #979ca6;
+  --mx-text-tertiary: #6c717b;
+  --mx-primary: #8fb8de;
+  --mx-primary-fill: #8fb8de;
+  --mx-primary-pressed: #6f9cc6;
+  --mx-on-primary: #1c2027;
+  --mx-selection: #283447;
+  --mx-thread: #7fc8d6;
+  --mx-success: #8fc79a;
+  --mx-warning: #d9b46a;
+  --mx-danger: #e08a8a;
+  --mx-important: #b9a3e3;
+  --mx-code-keyword: #b9a3e3;
+  --mx-code-string: #8fc79a;
+  --mx-code-number: #d9b46a;
+  --mx-code-type: #7fc8d6;
+  --mx-code-comment: #979ca6;
+  --mx-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%231c2027' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+/* The page's own variables follow the tokens in every theme. */
+:root {
+  --color-canvas-default: var(--mx-sheet);
+  --color-canvas-subtle: var(--mx-sheet-subtle);
+  --color-border-default: var(--mx-hairline);
+  --color-border-muted: var(--mx-hairline);
+  --color-fg-default: var(--mx-text);
+  --color-fg-muted: var(--mx-text-secondary);
+  --color-fg-subtle: var(--mx-text-tertiary);
+  --color-accent-fg: var(--mx-primary);
+  --color-accent-emphasis: var(--mx-primary-pressed);
+  --color-danger-fg: var(--mx-danger);
+  --color-success-fg: var(--mx-success);
+  --color-attention-fg: var(--mx-warning);
+  --color-severe-fg: var(--mx-warning);
+  --color-scale-gray-1: var(--mx-deck-hover);
+  --marknexia-control-hover: var(--mx-deck-hover);
+  --marknexia-focus: var(--mx-primary);
+  --marknexia-on-primary: var(--mx-on-primary);
+  --marknexia-important: var(--mx-important);
+  --marknexia-search-current-background: var(--mx-thread);
+  --marknexia-search-current-foreground: var(--mx-deck);
+  --font-body: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  --mx-font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", sans-serif;
+  --mx-font-icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+}
+
+body {
+  background-color: var(--mx-sheet);
+  line-height: var(--marknexia-reading-line-height, 1.65);
+  padding: 40px 48px 96px;
+}
+
+::selection {
+  color: var(--mx-text);
+  background: var(--mx-selection);
+}
+
+.markdown-body {
+  max-width: var(--marknexia-reading-width, 760px);
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  font-weight: 600;
+  padding-bottom: 0;
+  border-bottom: 0;
+  margin: 1.5em 0 0.5em;
+}
+
+.markdown-body h1 {
+  font-family: var(--marknexia-reading-font, var(--mx-font-display));
+  font-size: 2.125em;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin: 0 0 16px;
+}
+
+.markdown-body h2 {
+  font-family: var(--marknexia-reading-font, var(--mx-font-display));
+  font-size: 1.5em;
+  line-height: 1.3;
+  margin: 1.6em 0 0.55em;
+}
+
+/* The section node: a thread ring in the left gutter. */
+.markdown-body h2::before {
+  content: "";
+  position: absolute;
+  left: -28px;
+  top: calc(0.65em - 4px);
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: 2px solid var(--mx-thread);
+  border-radius: 50%;
+}
+
+.markdown-body h3 { font-size: 1.25em; line-height: 1.35; }
+.markdown-body h4 { font-size: 1em; line-height: 1.4; }
+.markdown-body h5 { font-size: 0.875em; color: var(--mx-text); }
+.markdown-body h6 { font-size: 0.875em; color: var(--mx-text-secondary); }
+
+/* The lead paragraph under the document title. */
+.markdown-body > h1:first-child + p {
+  color: var(--mx-text-secondary);
+  font-size: 1.125em;
+}
+
+.markdown-body p {
+  margin: 0 0 1em;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 1.5em;
+  margin: 0 0 1em;
+}
+
+.markdown-body li + li {
+  margin-top: 0.25em;
+}
+
+.markdown-body li > ul,
+.markdown-body li > ol {
+  margin: 0.25em 0 0;
+}
+
+.markdown-body a {
+  color: var(--mx-primary);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, var(--mx-primary) 40%, transparent);
+  text-underline-offset: 3px;
+}
+
+.markdown-body a:hover {
+  text-decoration-color: var(--mx-primary);
+}
+
+.markdown-body a:focus-visible,
+.markdown-body button:focus-visible,
+.markdown-body summary:focus-visible {
+  outline: 2px solid var(--mx-primary);
+  outline-offset: 2px;
+}
+
+.markdown-body code,
+.markdown-body tt {
+  font-size: 0.875em;
+  padding: 0.1em 0.35em;
+  background-color: var(--mx-sheet-subtle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: 4px;
+}
+
+.markdown-body pre {
+  font-size: 0.84em;
+  line-height: 1.6;
+  padding: 16px;
+  background-color: var(--mx-sheet-subtle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: 8px;
+}
+
+.markdown-body pre code {
+  font-size: inherit;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+/* Code blocks with the copy control: a 32-px header row with the
+   language (the highlighter's class name) and the copy button. */
+.markdown-body .code-container {
+  margin: 0 0 1em;
+  padding-top: 32px;
+  overflow: hidden;
+  background-color: var(--mx-sheet-subtle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: 8px;
+}
+
+.markdown-body .code-container::before {
+  content: "";
+  position: absolute;
+  top: 32px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--mx-hairline);
+}
+
+.markdown-body .code-container > div[class]::before {
+  content: attr(class);
+  position: absolute;
+  top: 0;
+  left: 14px;
+  font: 12px/32px var(--font-body);
+  color: var(--mx-text-secondary);
+}
+
+.markdown-body .code-container pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.markdown-body .copy-btn {
+  top: 2px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  opacity: 1;
+  font-size: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mx-text-secondary);
+}
+
+.markdown-body .copy-btn::before {
+  content: "\E8C8" / "";
+  font: 14px/28px var(--mx-font-icons);
+}
+
+.markdown-body .copy-btn:hover {
+  background: var(--mx-deck-hover);
+  color: var(--mx-text);
+}
+
+.markdown-body pre .kwrd, .markdown-body pre .keyword, .markdown-body pre .preproc { color: var(--mx-code-keyword); }
+.markdown-body pre .str, .markdown-body pre .string, .markdown-body pre .char { color: var(--mx-code-string); }
+.markdown-body pre .num, .markdown-body pre .number, .markdown-body pre .lit { color: var(--mx-code-number); }
+.markdown-body pre .type, .markdown-body pre .attr { color: var(--mx-code-type); }
+.markdown-body pre .rem, .markdown-body pre .comment { color: var(--mx-code-comment); font-style: italic; }
+
+.markdown-body blockquote {
+  padding: 0 16px;
+  color: var(--mx-text-secondary);
+  border-left: 2px solid var(--mx-stroke);
+}
+
+/* Callouts: a tinted card in the tone colour with a Fluent glyph. */
+.markdown-body .markdown-alert {
+  --mx-tone: var(--mx-primary);
+  padding: 12px 16px;
+  margin: 0 0 1em;
+  background-color: color-mix(in srgb, var(--mx-tone) 8%, var(--mx-sheet));
+  border: 1px solid color-mix(in srgb, var(--mx-tone) 30%, var(--mx-sheet));
+  border-radius: 8px;
+}
+
+.markdown-body .markdown-alert-tip { --mx-tone: var(--mx-success); }
+.markdown-body .markdown-alert-important { --mx-tone: var(--mx-important); }
+.markdown-body .markdown-alert-warning { --mx-tone: var(--mx-warning); }
+.markdown-body .markdown-alert-caution { --mx-tone: var(--mx-danger); }
+
+.markdown-body .markdown-alert .markdown-alert-title {
+  gap: 8px;
+  color: var(--mx-tone);
+  font-size: 0.875em;
+  font-weight: 600;
+  line-height: 20px;
+  margin-bottom: 4px;
+}
+
+.markdown-body .markdown-alert .markdown-alert-title svg {
+  display: none;
+}
+
+.markdown-body .markdown-alert .markdown-alert-title::before {
+  content: "\E946" / "";
+  font: 16px/1 var(--mx-font-icons);
+}
+
+.markdown-body .markdown-alert-tip .markdown-alert-title::before { content: "\E82F" / ""; }
+.markdown-body .markdown-alert-important .markdown-alert-title::before { content: "\E8C9" / ""; }
+.markdown-body .markdown-alert-warning .markdown-alert-title::before { content: "\E7BA" / ""; }
+.markdown-body .markdown-alert-caution .markdown-alert-title::before { content: "\EA39" / ""; }
+
+.markdown-body .markdown-alert-title span {
+  display: inline-block;
+  text-transform: lowercase;
+}
+
+.markdown-body .markdown-alert-title span::first-letter {
+  text-transform: uppercase;
+}
+
+.markdown-body .markdown-alert > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body table {
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown-body table th,
+.markdown-body table td {
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--mx-hairline);
+}
+
+.markdown-body table th {
+  font-size: 0.84em;
+  background-color: var(--mx-sheet-subtle);
+}
+
+.markdown-body table tr:nth-child(2n) {
+  background-color: transparent;
+}
+
+.markdown-body table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+.markdown-body .task-list-item {
+  list-style: none;
+}
+
+.markdown-body .task-list-item input[type="checkbox"] {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0 0.5em 0.2em -1.4em;
+  vertical-align: middle;
+  background: var(--mx-sheet);
+  border: 1.5px solid var(--mx-stroke);
+  border-radius: 4px;
+}
+
+.markdown-body .task-list-item input[type="checkbox"]:checked {
+  background: var(--mx-primary-fill) var(--mx-check) center / 12px no-repeat;
+  border-color: var(--mx-primary-fill);
+}
+
+.markdown-body .task-list-item:has(> input:checked, > p > input:checked) {
+  color: var(--mx-text-secondary);
+}
+
+/* The thread motif as the section break. */
+.markdown-body hr {
+  position: relative;
+  overflow: visible;
+  height: 2px;
+  margin: 1.6em 0;
+  background-color: var(--mx-hairline);
+}
+
+.markdown-body hr::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+  background: var(--mx-sheet);
+  border: 2px solid var(--mx-thread);
+  border-radius: 50%;
+}
+
+.markdown-body img {
+  border-radius: 6px;
+}
+
+.markdown-body .marknexia-image-fallback {
+  gap: 8px;
+  font-size: 0.75em;
+  color: var(--mx-text-secondary);
+  background: transparent;
+  border: 1px dashed var(--mx-stroke);
+}
+
+.markdown-body .marknexia-image-fallback::before {
+  content: "\EB9F" / "";
+  font: 16px/1 var(--mx-font-icons);
+}
+
+kbd {
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  padding: 0 5px;
+  color: var(--mx-text-secondary);
+  background: var(--mx-sheet);
+  border: 1px solid var(--mx-stroke);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+
+mark {
+  color: inherit;
+  background-color: color-mix(in srgb, var(--mx-primary) 25%, transparent);
+  border-radius: 2px;
+}
+
+.markdown-body .marknexia-diagram,
+.markdown-body .marknexia-diagram-fallback {
+  border-radius: 8px;
+}
+
+/* The home page (spec section 7): built-in Markdown under data-page. */
+[data-page="home"] .markdown-body {
+  max-width: 760px;
+}
+
+[data-page="home"] .mx-home-hero {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  column-gap: 18px;
+  align-items: center;
+  margin-bottom: 28px;
+}
+
+[data-page="home"] .mx-home-hero::before {
+  content: "";
+  grid-row: 1 / span 2;
+  width: 56px;
+  height: 56px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='b' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2360A5FA'/%3E%3Cstop offset='52%25' stop-color='%232563EB'/%3E%3Cstop offset='100%25' stop-color='%231E40AF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='16' y='16' width='480' height='480' rx='112' fill='url(%23b)'/%3E%3Cpath d='M112 142h64v132l80-91 80 91V142h64v228h-64V281l-80 88-80-88v89h-64V142z' fill='%23FFFFFF'/%3E%3Cpath d='M192 173l64 72 64-72v79l-64 74-64-74z' fill='%23DBEAFE' opacity='.95'/%3E%3Ccircle cx='118' cy='398' r='14' fill='%2306B6D4'/%3E%3Ccircle cx='394' cy='398' r='14' fill='%2306B6D4'/%3E%3Cpath d='M132 398h248' stroke='%2306B6D4' stroke-width='10' stroke-linecap='round' opacity='.9'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+[data-page="home"] .mx-home-hero h1 {
+  grid-column: 2;
+  font-size: 2.5em;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+
+[data-page="home"] .mx-home-hero p {
+  grid-column: 2;
+  margin: 2px 0 0;
+  color: var(--mx-text-secondary);
+}
+
+[data-page="home"] .markdown-body h2 {
+  font-family: var(--marknexia-reading-font, var(--font-body));
+  font-size: 0.9375em;
+  line-height: 1.4;
+  margin: 0 0 10px;
+}
+
+[data-page="home"] .markdown-body h2::before {
+  display: none;
+}
+
+/* Start: the four actions as a 2 x 2 grid of tiles. */
+[data-page="home"] .markdown-body > ul {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 0;
+  margin: 0 0 28px;
+  list-style: none;
+}
+
+[data-page="home"] .markdown-body > ul > li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  margin: 0;
+  background-color: var(--mx-sheet-subtle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: 8px;
+}
+
+[data-page="home"] .markdown-body > ul > li:hover {
+  border-color: var(--mx-primary);
+}
+
+[data-page="home"] .markdown-body > ul > li > a {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  color: var(--mx-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+[data-page="home"] .markdown-body > ul > li > a::before {
+  content: "\E8E5" / "";
+  font: 20px/1 var(--mx-font-icons);
+  color: var(--mx-primary);
+  font-weight: 400;
+}
+
+[data-page="home"] a[href$="#mx-home-open-folder"]::before { content: "\ED25" / ""; }
+[data-page="home"] a[href$="#mx-home-collections"]::before { content: "\E8F1" / ""; }
+[data-page="home"] a[href$="#mx-home-handbook"]::before { content: "\E897" / ""; }
+
+/* A whole tile or row is its link's target. */
+[data-page="home"] .markdown-body li > a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+[data-page="home"] .markdown-body li > a:focus-visible {
+  outline: none;
+}
+
+[data-page="home"] .markdown-body li:has(> a:focus-visible) {
+  outline: 2px solid var(--mx-primary);
+  outline-offset: 2px;
+}
+
+[data-page="home"] .markdown-body > ul > li > kbd {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* Recent documents and favorites: two columns on a wide page. */
+[data-page="home"] .mx-home-lists {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 28px;
+}
+
+[data-page="home"] .mx-home-lists ul {
+  padding: 0;
+  margin: 0 0 8px;
+  list-style: none;
+}
+
+[data-page="home"] .mx-home-lists li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  column-gap: 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 8px;
+  margin: 0 -8px;
+  border-radius: 6px;
+}
+
+[data-page="home"] .mx-home-lists li::before {
+  content: "\E8A5" / "";
+  font: 16px/1 var(--mx-font-icons);
+  color: var(--mx-text-secondary);
+}
+
+[data-page="home"] .mx-home-lists li:hover {
+  background-color: var(--mx-deck-hover);
+}
+
+[data-page="home"] .mx-home-lists li > a {
+  color: var(--mx-text);
+  font-weight: 600;
+  line-height: 18px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+[data-page="home"] .mx-home-folder {
+  display: block;
+  font-size: 0.75em;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--mx-text-secondary);
+}
+
+[data-page="home"] .mx-home-read {
+  font-size: 0.75em;
+  color: var(--mx-text-secondary);
+  white-space: nowrap;
+}
+
+[data-page="home"] .mx-home-lists ul + p {
+  font-size: 0.875em;
+}
+
+/* The empty states. */
+[data-page="home"] .mx-home-lists h2 + p {
+  font-size: 0.875em;
+  color: var(--mx-text-secondary);
+  padding: 14px 16px;
+  border: 1px dashed var(--mx-stroke);
+  border-radius: 8px;
+}
+
+/* The drop hint, under the thread. */
+[data-page="home"] .markdown-body > p:last-child {
+  position: relative;
+  margin: 28px 0 0;
+  padding-top: 14px;
+  font-size: 0.75em;
+  color: var(--mx-text-secondary);
+}
+
+[data-page="home"] .markdown-body > p:last-child::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 120px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--mx-thread);
+}
+
+[data-page="home"] .markdown-body > p:last-child::after {
+  content: "";
+  position: absolute;
+  left: 118px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mx-thread);
+}
+
+@media (min-width: 900px) {
+  [data-page="home"] .mx-home-lists {
+    grid-template-columns: 1.3fr 1fr;
+  }
+}
+
+@media (max-width: 559px) {
+  [data-page="home"] .markdown-body > ul {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (forced-colors: active) {
+  .markdown-body h2::before,
+  .markdown-body hr::after,
+  [data-page="home"] .mx-home-hero::before,
+  [data-page="home"] .markdown-body > p:last-child::before,
+  [data-page="home"] .markdown-body > p:last-child::after {
+    display: none;
+  }
+
+  [data-page="home"] .mx-home-hero {
+    grid-template-columns: 1fr;
+  }
+
+  [data-page="home"] .mx-home-hero h1,
+  [data-page="home"] .mx-home-hero p {
+    grid-column: 1;
+  }
+
+  .markdown-body hr {
+    height: 0;
+    border-top: 1px solid CanvasText;
+  }
+
+  .markdown-body .task-list-item input[type="checkbox"] {
+    appearance: auto;
+    background: none;
+    border: 0;
+  }
+}
