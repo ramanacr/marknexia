@@ -2757,6 +2757,9 @@ fn update_theme(hwnd: HWND) {
         frame_changed = caption::sync(hwnd, false);
     }
     if frame_changed {
+        // The caption colours follow the frame now in use (the integrated
+        // frame resets them to the system defaults).
+        apply_window_theme(hwnd, theme);
         chrome::reorder_controls(hwnd);
         reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
     }

@@ -458,6 +458,7 @@ fn hit_code(hwnd: HWND, point: POINT) -> u32 {
         point.y,
         width,
         frame.band,
+        frame.dpi,
         window_dpi(hwnd),
         maximized(hwnd),
     ) {

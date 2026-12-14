@@ -122,16 +122,28 @@ pub enum Hit {
 
 /// The hit test of the client point (`x`, `y`) of a window `width` pixels
 /// wide whose title band is `band` (zero height: classic frame, always
-/// `Client`). `maximized` windows have no top resize border. Child windows
+/// `Client`). `band_dpi` is the DPI the band was laid out and painted at
+/// (the window DPI scaled by the interface zoom): the caption buttons are
+/// sized with it, so the hit test matches what is drawn. `window_dpi` sizes
+/// the top resize border, as the system's borders follow the monitor and
+/// not the zoom. `maximized` windows have no top resize border. Child windows
 /// (the tab strip, the wordmark) answer first; this decides only for the
 /// points that reach the shell window itself.
-pub fn hit_test(x: i32, y: i32, width: u32, band: PixelRect, dpi: u32, maximized: bool) -> Hit {
+pub fn hit_test(
+    x: i32,
+    y: i32,
+    width: u32,
+    band: PixelRect,
+    band_dpi: u32,
+    window_dpi: u32,
+    maximized: bool,
+) -> Hit {
     if band.height == 0 || x < 0 || y < 0 {
         return Hit::Client;
     }
     let (x, y) = (x as u32, y as u32);
-    if !maximized && y < TOP_RESIZE.to_pixels(dpi) {
-        let corner = TOP_CORNER.to_pixels(dpi);
+    if !maximized && y < TOP_RESIZE.to_pixels(window_dpi) {
+        let corner = TOP_CORNER.to_pixels(window_dpi);
         return if x < corner {
             Hit::TopLeft
         } else if x >= width.saturating_sub(corner) {
@@ -143,7 +155,7 @@ pub fn hit_test(x: i32, y: i32, width: u32, band: PixelRect, dpi: u32, maximized
     if y < band.y || y >= band.bottom() || x < band.x || x >= band.right() {
         return Hit::Client;
     }
-    caption_buttons(band, dpi)
+    caption_buttons(band, band_dpi)
         .into_iter()
         .find(|(_, rect)| x >= rect.x && x < rect.right())
         .map_or(Hit::Caption, |(button, _)| Hit::Button(button))
@@ -251,37 +263,88 @@ mod tests {
             let mid = px(22);
             // Caption buttons, right to left.
             assert_eq!(
-                hit_test(1200 - px(23), mid, 1200, band, dpi, false),
+                hit_test(1200 - px(23), mid, 1200, band, dpi, dpi, false),
                 Hit::Button(CaptionButton::Close)
             );
             assert_eq!(
-                hit_test(1200 - px(69), mid, 1200, band, dpi, false),
+                hit_test(1200 - px(69), mid, 1200, band, dpi, dpi, false),
                 Hit::Button(CaptionButton::Maximize)
             );
             assert_eq!(
-                hit_test(1200 - px(115), mid, 1200, band, dpi, false),
+                hit_test(1200 - px(115), mid, 1200, band, dpi, dpi, false),
                 Hit::Button(CaptionButton::Minimize)
             );
             // The rest of the band drags.
-            assert_eq!(hit_test(600, mid, 1200, band, dpi, false), Hit::Caption);
-            assert_eq!(hit_test(0, mid, 1200, band, dpi, false), Hit::Caption);
+            assert_eq!(
+                hit_test(600, mid, 1200, band, dpi, dpi, false),
+                Hit::Caption
+            );
+            assert_eq!(hit_test(0, mid, 1200, band, dpi, dpi, false), Hit::Caption);
             // Below the band: the client (command bar, document).
-            assert_eq!(hit_test(600, px(44), 1200, band, dpi, false), Hit::Client);
+            assert_eq!(
+                hit_test(600, px(44), 1200, band, dpi, dpi, false),
+                Hit::Client
+            );
             // The top edge resizes a restored window, corners diagonally,
             // also above the caption buttons.
-            assert_eq!(hit_test(600, 0, 1200, band, dpi, false), Hit::Top);
-            assert_eq!(hit_test(600, px(4) - 1, 1200, band, dpi, false), Hit::Top);
-            assert_eq!(hit_test(2, 1, 1200, band, dpi, false), Hit::TopLeft);
-            assert_eq!(hit_test(1199, 1, 1200, band, dpi, false), Hit::TopRight);
-            assert_eq!(hit_test(600, px(4), 1200, band, dpi, false), Hit::Caption);
+            assert_eq!(hit_test(600, 0, 1200, band, dpi, dpi, false), Hit::Top);
+            assert_eq!(
+                hit_test(600, px(4) - 1, 1200, band, dpi, dpi, false),
+                Hit::Top
+            );
+            assert_eq!(hit_test(2, 1, 1200, band, dpi, dpi, false), Hit::TopLeft);
+            assert_eq!(
+                hit_test(1199, 1, 1200, band, dpi, dpi, false),
+                Hit::TopRight
+            );
+            assert_eq!(
+                hit_test(600, px(4), 1200, band, dpi, dpi, false),
+                Hit::Caption
+            );
             // Maximized: no resize border; the very top pixel is a button
             // (Fitts: the screen edge closes, maximizes, minimizes).
-            assert_eq!(hit_test(600, 0, 1200, band, dpi, true), Hit::Caption);
+            assert_eq!(hit_test(600, 0, 1200, band, dpi, dpi, true), Hit::Caption);
             assert_eq!(
-                hit_test(1199, 0, 1200, band, dpi, true),
+                hit_test(1199, 0, 1200, band, dpi, dpi, true),
                 Hit::Button(CaptionButton::Close)
             );
         }
+    }
+
+    #[test]
+    fn the_buttons_follow_the_band_dpi_and_the_border_the_window_dpi() {
+        // 96-DPI monitor, 125 % interface zoom: the band is laid out and
+        // painted at 120 DPI, so each button is 58 px wide.
+        let zoomed = band(1200, 120);
+        let button = Dip(46).to_pixels(120) as i32;
+        assert_eq!(button, 58);
+        let mid = 27;
+        assert_eq!(
+            hit_test(1200 - button + 1, mid, 1200, zoomed, 120, 96, false),
+            Hit::Button(CaptionButton::Close)
+        );
+        assert_eq!(
+            hit_test(1200 - button - 1, mid, 1200, zoomed, 120, 96, false),
+            Hit::Button(CaptionButton::Maximize)
+        );
+        assert_eq!(
+            hit_test(1200 - 3 * button, mid, 1200, zoomed, 120, 96, false),
+            Hit::Button(CaptionButton::Minimize)
+        );
+        assert_eq!(
+            hit_test(1200 - 3 * button - 1, mid, 1200, zoomed, 120, 96, false),
+            Hit::Caption
+        );
+        // The top border is 4 px at the 96-DPI window, not 5 at 120.
+        assert_eq!(hit_test(600, 3, 1200, zoomed, 120, 96, false), Hit::Top);
+        assert_eq!(hit_test(600, 4, 1200, zoomed, 120, 96, false), Hit::Caption);
+        // Below 100 % zoom (80 %: 77 DPI on a 96-DPI window).
+        let small = band(1200, 77);
+        let button = Dip(46).to_pixels(77) as i32;
+        assert_eq!(
+            hit_test(1200 - button - 1, 20, 1200, small, 77, 96, false),
+            Hit::Button(CaptionButton::Maximize)
+        );
     }
 
     #[test]
@@ -290,9 +353,9 @@ mod tests {
             width: 1200,
             ..PixelRect::default()
         };
-        assert_eq!(hit_test(5, 0, 1200, none, 96, false), Hit::Client);
+        assert_eq!(hit_test(5, 0, 1200, none, 96, 96, false), Hit::Client);
         assert_eq!(
-            hit_test(-1, 5, 1200, band(1200, 96), 96, false),
+            hit_test(-1, 5, 1200, band(1200, 96), 96, 96, false),
             Hit::Client
         );
     }
