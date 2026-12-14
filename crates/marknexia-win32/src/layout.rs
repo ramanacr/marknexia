@@ -60,6 +60,15 @@ impl Dip {
     /// so every tab stays reachable without scrolling.
     pub const TAB_MIN_WIDTH: Self = Self(120);
     pub const TAB_MAX_WIDTH: Self = Self(240);
+    /// The title band of the integrated frame (spec 4.1, 5.1, UI-39).
+    pub const TITLE_BAND_HEIGHT: Self = Self(44);
+    /// The brand in the title band: 12 padding, the 20-DIP symbol, 8 gap,
+    /// the 80-DIP wordmark and 16 before the tabs (spec 5.1).
+    pub const TITLE_BRAND_WIDTH: Self = Self(136);
+    /// The compact layout hides the wordmark: 12, the symbol, 16.
+    pub const TITLE_BRAND_COMPACT_WIDTH: Self = Self(48);
+    /// The drag area kept between the tabs and the caption buttons.
+    pub const TITLE_DRAG_MIN: Self = Self(48);
 
     pub fn to_pixels(self, dpi: u32) -> u32 {
         self.0.saturating_mul(dpi).saturating_add(BASE_DPI - 1) / BASE_DPI
@@ -123,6 +132,9 @@ pub struct ShellLayoutRequest {
     pub diagnostics_visible: bool,
     /// The breadcrumb path row is shown above the document.
     pub breadcrumb_visible: bool,
+    /// The integrated frame: a title band at the top holds the brand, the
+    /// tabs and the caption buttons; there is no tab row (spec 4.1).
+    pub title_band: bool,
 }
 
 impl ShellLayoutRequest {
@@ -136,6 +148,7 @@ impl ShellLayoutRequest {
             sidebar_width: Dip::SIDEBAR_WIDTH,
             diagnostics_visible: false,
             breadcrumb_visible: false,
+            title_band: false,
         }
     }
 
@@ -163,6 +176,11 @@ impl ShellLayoutRequest {
         self.breadcrumb_visible = visible;
         self
     }
+
+    pub const fn with_title_band(mut self, integrated: bool) -> Self {
+        self.title_band = integrated;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,17 +203,76 @@ pub struct ShellLayout {
     /// sidebar is hidden). The find bar, the breadcrumb row, the
     /// diagnostics row and the WebView tile it from the top down.
     pub sheet: PixelRect,
+    /// The title band of the integrated frame (the full width, 44 DIPs);
+    /// zero height in the classic frame.
+    pub title_band: PixelRect,
+    /// The brand (symbol and wordmark) at the band's left end; zero width
+    /// in the classic frame.
+    pub title_brand: PixelRect,
 }
 
 impl ShellLayout {
     pub fn compute(request: ShellLayoutRequest) -> Self {
         let target = Dip::INTERACTION_TARGET.to_pixels(request.dpi);
-        let command_height = request.client_height.min(target);
-        let tab_height = request
+        // The integrated frame: the title band on top, the command bar
+        // under it, no tab row (the tabs are in the band).
+        let band_height = if request.title_band {
+            request
+                .client_height
+                .min(Dip::TITLE_BAND_HEIGHT.to_pixels(request.dpi))
+        } else {
+            0
+        };
+        let command_height = request
             .client_height
-            .saturating_sub(command_height)
+            .saturating_sub(band_height)
             .min(target);
-        let content_top = command_height.saturating_add(tab_height);
+        let tab_height = if request.title_band {
+            0
+        } else {
+            request
+                .client_height
+                .saturating_sub(command_height)
+                .min(target)
+        };
+        let content_top = band_height
+            .saturating_add(command_height)
+            .saturating_add(tab_height);
+        let compact = is_compact(request.client_width, request.dpi);
+        let brand_width = if request.title_band {
+            request.client_width.min(
+                if compact {
+                    Dip::TITLE_BRAND_COMPACT_WIDTH
+                } else {
+                    Dip::TITLE_BRAND_WIDTH
+                }
+                .to_pixels(request.dpi),
+            )
+        } else {
+            0
+        };
+        let tab_strip = if request.title_band {
+            let reserved = crate::frame::CAPTION_BUTTON_WIDTH
+                .to_pixels(request.dpi)
+                .saturating_mul(3)
+                .saturating_add(Dip::TITLE_DRAG_MIN.to_pixels(request.dpi));
+            PixelRect {
+                x: brand_width,
+                y: 0,
+                width: request
+                    .client_width
+                    .saturating_sub(brand_width)
+                    .saturating_sub(reserved),
+                height: band_height,
+            }
+        } else {
+            PixelRect {
+                y: command_height,
+                width: request.client_width,
+                height: tab_height,
+                ..PixelRect::default()
+            }
+        };
 
         let available_below_top = request.client_height.saturating_sub(content_top);
         let status_height = available_below_top.min(Dip::STATUS_HEIGHT.to_pixels(request.dpi));
@@ -255,16 +332,12 @@ impl ShellLayout {
 
         Self {
             command_bar: PixelRect {
+                y: band_height,
                 width: request.client_width,
                 height: command_height,
                 ..PixelRect::default()
             },
-            tab_strip: PixelRect {
-                y: command_height,
-                width: request.client_width,
-                height: tab_height,
-                ..PixelRect::default()
-            },
+            tab_strip,
             sidebar: PixelRect {
                 y: content_top,
                 width: sidebar_width,
@@ -312,6 +385,20 @@ impl ShellLayout {
                 y: content_top,
                 width: content_width,
                 height: content_height,
+            },
+            title_band: PixelRect {
+                width: if request.title_band {
+                    request.client_width
+                } else {
+                    0
+                },
+                height: band_height,
+                ..PixelRect::default()
+            },
+            title_brand: PixelRect {
+                width: brand_width,
+                height: band_height,
+                ..PixelRect::default()
             },
         }
     }

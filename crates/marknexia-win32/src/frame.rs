@@ -1,0 +1,315 @@
+//! Pure rules of the window frame (spec 4.1, 4.2 and 5.1; UI revamp phase
+//! 6b, UI-39 to UI-42): which frame the shell uses, where the caption
+//! buttons are and what each point of the title band does for the
+//! non-client hit test. The Win32 side is `window/caption.rs`.
+
+use crate::layout::{Dip, PixelRect};
+
+/// The first Windows 11 build: the integrated frame needs its rounded
+/// corners, its snap-layouts flyout and `DWMWA_WINDOW_CORNER_PREFERENCE`.
+pub const WINDOWS_11_BUILD: u32 = 22000;
+/// The first build with `DWMWA_SYSTEMBACKDROP_TYPE` (Windows 11 22H2).
+pub const BACKDROP_BUILD: u32 = 22621;
+
+/// The two frames of spec section 4.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrameMode {
+    /// The title band: brand, tabs and caption buttons in one 44-DIP band,
+    /// the menu strip in the command bar, no system caption (spec 4.1).
+    Integrated,
+    /// The system caption and the native menu bar (spec 4.2).
+    Classic,
+}
+
+/// The frame for the Windows `build`, the high-contrast state and the
+/// saved `UseIntegratedFrame` setting. High contrast and Windows 10 always
+/// keep the classic frame (spec 4.2), whatever the setting says.
+pub fn frame_mode(build: u32, high_contrast: bool, setting: bool) -> FrameMode {
+    if setting && !high_contrast && build >= WINDOWS_11_BUILD {
+        FrameMode::Integrated
+    } else {
+        FrameMode::Classic
+    }
+}
+
+/// Whether the integrated frame can ever be used on `build` with the
+/// setting: the menu strip then replaces the native menu bar whenever high
+/// contrast is off (the integrated frame implies the strip).
+pub fn integrated_possible(build: u32, setting: bool) -> bool {
+    frame_mode(build, false, setting) == FrameMode::Integrated
+}
+
+/// Whether the integrated frame asks DWM for the Mica Alt backdrop
+/// (`DWMSBT_TABBEDWINDOW`, spec 5.1 technique 1): not below build 22621,
+/// not with transparency effects off, never in high contrast.
+pub fn backdrop_allowed(build: u32, high_contrast: bool, transparency: bool) -> bool {
+    build >= BACKDROP_BUILD && !high_contrast && transparency
+}
+
+/// One caption button of the title band.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptionButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+impl CaptionButton {
+    pub const ALL: [Self; 3] = [Self::Minimize, Self::Maximize, Self::Close];
+
+    /// The Segoe Fluent Icons glyph (spec 3.10); Maximize shows Restore
+    /// while the window is maximized.
+    pub fn glyph(self, maximized: bool) -> char {
+        match self {
+            Self::Minimize => '\u{E921}',
+            Self::Maximize if maximized => '\u{E923}',
+            Self::Maximize => '\u{E922}',
+            Self::Close => '\u{E8BB}',
+        }
+    }
+}
+
+/// The caption button width (spec 5.1: 46 × 44 each).
+pub const CAPTION_BUTTON_WIDTH: Dip = Dip(46);
+/// The resize border at the top of a restored window, inside the band
+/// (spec 5.1 technique 6: the top edge still resizes).
+pub const TOP_RESIZE: Dip = Dip(4);
+/// The width of each top corner that resizes diagonally.
+pub const TOP_CORNER: Dip = Dip(16);
+
+/// The three caption buttons at the right end of `band`, Minimize first,
+/// each 46 DIPs wide and the band's height. A band narrower than the
+/// buttons gives them what is left from the right end.
+pub fn caption_buttons(band: PixelRect, dpi: u32) -> [(CaptionButton, PixelRect); 3] {
+    let width = CAPTION_BUTTON_WIDTH.to_pixels(dpi);
+    let mut right = band.right();
+    let mut out = [(CaptionButton::Close, PixelRect::default()); 3];
+    for (slot, button) in out
+        .iter_mut()
+        .rev()
+        .zip(CaptionButton::ALL.into_iter().rev())
+    {
+        let left = right.saturating_sub(width).max(band.x);
+        *slot = (
+            button,
+            PixelRect {
+                x: left,
+                y: band.y,
+                width: right - left,
+                height: band.height,
+            },
+        );
+        right = left;
+    }
+    out
+}
+
+/// What a client point of the shell window is for the non-client hit test
+/// in the integrated frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hit {
+    /// A control or the document: `HTCLIENT`.
+    Client,
+    /// The drag area of the band: `HTCAPTION` (drag, double-click
+    /// maximize, right-click system menu, Aero Snap).
+    Caption,
+    Top,
+    TopLeft,
+    TopRight,
+    /// `HTMINBUTTON`, `HTMAXBUTTON` (the snap-layouts flyout) or `HTCLOSE`.
+    Button(CaptionButton),
+}
+
+/// The hit test of the client point (`x`, `y`) of a window `width` pixels
+/// wide whose title band is `band` (zero height: classic frame, always
+/// `Client`). `maximized` windows have no top resize border. Child windows
+/// (the tab strip, the wordmark) answer first; this decides only for the
+/// points that reach the shell window itself.
+pub fn hit_test(x: i32, y: i32, width: u32, band: PixelRect, dpi: u32, maximized: bool) -> Hit {
+    if band.height == 0 || x < 0 || y < 0 {
+        return Hit::Client;
+    }
+    let (x, y) = (x as u32, y as u32);
+    if !maximized && y < TOP_RESIZE.to_pixels(dpi) {
+        let corner = TOP_CORNER.to_pixels(dpi);
+        return if x < corner {
+            Hit::TopLeft
+        } else if x >= width.saturating_sub(corner) {
+            Hit::TopRight
+        } else {
+            Hit::Top
+        };
+    }
+    if y < band.y || y >= band.bottom() || x < band.x || x >= band.right() {
+        return Hit::Client;
+    }
+    caption_buttons(band, dpi)
+        .into_iter()
+        .find(|(_, rect)| x >= rect.x && x < rect.right())
+        .map_or(Hit::Caption, |(button, _)| Hit::Button(button))
+}
+
+/// Whether a point of the tab strip window lets the hit test through to
+/// the band (`HTTRANSPARENT`): right of the last tab (the drag area) and,
+/// in a restored window, in the top resize border. `tabs_extent` is the
+/// tabs' total width, `y` the point's row in the strip, which starts at
+/// the band's top.
+pub fn tab_strip_passes_through(
+    x: i32,
+    y: i32,
+    tabs_extent: i32,
+    dpi: u32,
+    maximized: bool,
+) -> bool {
+    x >= tabs_extent
+        || x < 0
+        || (!maximized && y < i32::try_from(TOP_RESIZE.to_pixels(dpi)).unwrap_or(i32::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_mode_needs_the_setting_windows_11_and_no_high_contrast() {
+        assert_eq!(frame_mode(22631, false, true), FrameMode::Integrated);
+        assert_eq!(frame_mode(22000, false, true), FrameMode::Integrated);
+        assert_eq!(frame_mode(26100, false, true), FrameMode::Integrated);
+        // The setting is off by default: the classic frame, as before.
+        assert_eq!(frame_mode(26100, false, false), FrameMode::Classic);
+        // High contrast always gives the classic frame (spec 4.2).
+        assert_eq!(frame_mode(26100, true, true), FrameMode::Classic);
+        assert_eq!(frame_mode(26100, true, false), FrameMode::Classic);
+        // Windows 10 and an unknown build (0) keep the classic frame.
+        assert_eq!(frame_mode(19045, false, true), FrameMode::Classic);
+        assert_eq!(frame_mode(21999, false, true), FrameMode::Classic);
+        assert_eq!(frame_mode(0, false, true), FrameMode::Classic);
+    }
+
+    #[test]
+    fn integrated_possible_ignores_high_contrast() {
+        assert!(integrated_possible(22621, true));
+        assert!(!integrated_possible(22621, false));
+        assert!(!integrated_possible(19045, true));
+    }
+
+    #[test]
+    fn backdrop_needs_22621_transparency_and_no_high_contrast() {
+        assert!(backdrop_allowed(22621, false, true));
+        assert!(!backdrop_allowed(22000, false, true));
+        assert!(!backdrop_allowed(22621, true, true));
+        assert!(!backdrop_allowed(22621, false, false));
+    }
+
+    #[test]
+    fn maximize_shows_restore_while_maximized() {
+        assert_eq!(CaptionButton::Maximize.glyph(false), '\u{E922}');
+        assert_eq!(CaptionButton::Maximize.glyph(true), '\u{E923}');
+        assert_eq!(CaptionButton::Minimize.glyph(true), '\u{E921}');
+        assert_eq!(CaptionButton::Close.glyph(false), '\u{E8BB}');
+    }
+
+    fn band(width: u32, dpi: u32) -> PixelRect {
+        PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height: Dip(44).to_pixels(dpi),
+        }
+    }
+
+    #[test]
+    fn caption_buttons_are_46_dips_at_the_right_end() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let band = band(1600, dpi);
+            let buttons = caption_buttons(band, dpi);
+            let width = Dip(46).to_pixels(dpi);
+            assert_eq!(
+                buttons.map(|(button, _)| button),
+                CaptionButton::ALL,
+                "{dpi}"
+            );
+            assert_eq!(buttons[2].1.right(), 1600, "{dpi}");
+            for (index, (_, rect)) in buttons.iter().enumerate() {
+                assert_eq!(rect.width, width, "{dpi}");
+                assert_eq!(rect.height, band.height, "{dpi}");
+                assert_eq!(rect.x, 1600 - (3 - index as u32) * width, "{dpi}");
+            }
+        }
+        // A tiny band: the buttons shrink from the left, never overflow.
+        let buttons = caption_buttons(band(100, 96), 96);
+        assert_eq!(buttons[0].1.x, 0);
+        assert_eq!(buttons[0].1.width, 8);
+        assert_eq!(buttons[2].1.right(), 100);
+    }
+
+    #[test]
+    fn hit_test_maps_the_band() {
+        for dpi in [96, 144, 192] {
+            let band = band(1200, dpi);
+            let px = |dips: u32| Dip(dips).to_pixels(dpi) as i32;
+            let mid = px(22);
+            // Caption buttons, right to left.
+            assert_eq!(
+                hit_test(1200 - px(23), mid, 1200, band, dpi, false),
+                Hit::Button(CaptionButton::Close)
+            );
+            assert_eq!(
+                hit_test(1200 - px(69), mid, 1200, band, dpi, false),
+                Hit::Button(CaptionButton::Maximize)
+            );
+            assert_eq!(
+                hit_test(1200 - px(115), mid, 1200, band, dpi, false),
+                Hit::Button(CaptionButton::Minimize)
+            );
+            // The rest of the band drags.
+            assert_eq!(hit_test(600, mid, 1200, band, dpi, false), Hit::Caption);
+            assert_eq!(hit_test(0, mid, 1200, band, dpi, false), Hit::Caption);
+            // Below the band: the client (command bar, document).
+            assert_eq!(hit_test(600, px(44), 1200, band, dpi, false), Hit::Client);
+            // The top edge resizes a restored window, corners diagonally,
+            // also above the caption buttons.
+            assert_eq!(hit_test(600, 0, 1200, band, dpi, false), Hit::Top);
+            assert_eq!(hit_test(600, px(4) - 1, 1200, band, dpi, false), Hit::Top);
+            assert_eq!(hit_test(2, 1, 1200, band, dpi, false), Hit::TopLeft);
+            assert_eq!(hit_test(1199, 1, 1200, band, dpi, false), Hit::TopRight);
+            assert_eq!(hit_test(600, px(4), 1200, band, dpi, false), Hit::Caption);
+            // Maximized: no resize border; the very top pixel is a button
+            // (Fitts: the screen edge closes, maximizes, minimizes).
+            assert_eq!(hit_test(600, 0, 1200, band, dpi, true), Hit::Caption);
+            assert_eq!(
+                hit_test(1199, 0, 1200, band, dpi, true),
+                Hit::Button(CaptionButton::Close)
+            );
+        }
+    }
+
+    #[test]
+    fn classic_frame_is_always_client() {
+        let none = PixelRect {
+            width: 1200,
+            ..PixelRect::default()
+        };
+        assert_eq!(hit_test(5, 0, 1200, none, 96, false), Hit::Client);
+        assert_eq!(
+            hit_test(-1, 5, 1200, band(1200, 96), 96, false),
+            Hit::Client
+        );
+    }
+
+    #[test]
+    fn the_tab_strip_passes_drag_and_resize_points_to_the_band() {
+        // Two tabs 480 px wide in total.
+        assert!(!tab_strip_passes_through(10, 20, 480, 96, false));
+        assert!(!tab_strip_passes_through(479, 20, 480, 96, false));
+        assert!(tab_strip_passes_through(480, 20, 480, 96, false));
+        assert!(tab_strip_passes_through(900, 20, 480, 96, false));
+        // The top resize border of a restored window.
+        assert!(tab_strip_passes_through(10, 3, 480, 96, false));
+        assert!(!tab_strip_passes_through(10, 4, 480, 96, false));
+        assert!(tab_strip_passes_through(10, 5, 480, 144, false));
+        assert!(!tab_strip_passes_through(10, 3, 480, 96, true));
+        // No tabs: everything drags.
+        assert!(tab_strip_passes_through(0, 20, 0, 96, false));
+    }
+}

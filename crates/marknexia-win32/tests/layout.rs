@@ -537,3 +537,58 @@ fn the_meter_fill_follows_the_percentage() {
     assert_eq!(meter_fill(96, 255), 96);
     assert_eq!(meter_fill(0, 50), 0);
 }
+
+/// The integrated frame (spec 4.1, UI-39): a 44-DIP title band on top holds
+/// the brand, the tabs and the caption buttons; the command bar is under
+/// it; there is no tab row; nothing overlaps.
+#[test]
+fn the_integrated_frame_puts_the_tabs_in_a_44_dip_title_band() {
+    for dpi in DPIS {
+        let px = |dips: u32| Dip(dips).to_pixels(dpi);
+        let width = 1600;
+        let request = ShellLayoutRequest::new(width, 1200, dpi)
+            .with_sidebar_visible(true)
+            .with_breadcrumb_visible(true)
+            .with_title_band(true);
+        let layout = ShellLayout::compute(request);
+        let classic = ShellLayout::compute(request.with_title_band(false));
+        assert_eq!(layout.title_band.y, 0, "{dpi}");
+        assert_eq!(layout.title_band.width, width, "{dpi}");
+        assert_eq!(layout.title_band.height, px(44), "{dpi}");
+        // The command bar keeps its 44-DIP row under the band.
+        assert_eq!(layout.command_bar.y, px(44), "{dpi}");
+        assert_eq!(layout.command_bar.height, px(44), "{dpi}");
+        // The tabs fill the band between the brand and the drag area.
+        assert_eq!(layout.tab_strip.y, 0, "{dpi}");
+        assert_eq!(layout.tab_strip.height, px(44), "{dpi}");
+        assert_eq!(layout.title_brand.width, px(136), "{dpi}");
+        assert_eq!(layout.tab_strip.x, layout.title_brand.right(), "{dpi}");
+        assert_eq!(
+            layout.tab_strip.right(),
+            width - 3 * px(46) - px(48),
+            "{dpi}"
+        );
+        // The content starts where the classic frame's tab row ended: the
+        // band replaces the system caption and the menu bar.
+        assert_eq!(layout.sheet.y, classic.sheet.y, "{dpi}");
+        assert_eq!(layout.sidebar, classic.sidebar, "{dpi}");
+        assert_eq!(layout.webview, classic.webview, "{dpi}");
+        assert_eq!(classic.title_band.height, 0, "{dpi}");
+        assert_eq!(classic.title_brand.width, 0, "{dpi}");
+        assert_rectangles_stay_in_client_and_do_not_overlap(layout, width, 1200);
+        assert!(layout.title_band.bottom() <= layout.command_bar.y);
+    }
+}
+
+/// The compact layout (< 720 DIPs) hides the wordmark: the brand keeps the
+/// symbol only, and a narrow window never gives the tabs a negative width.
+#[test]
+fn the_compact_title_band_keeps_the_symbol_only() {
+    let layout = ShellLayout::compute(ShellLayoutRequest::new(600, 700, 96).with_title_band(true));
+    assert_eq!(layout.title_brand.width, 48);
+    assert_eq!(layout.tab_strip.x, 48);
+    assert_eq!(layout.tab_strip.width, 600 - 48 - 3 * 46 - 48);
+    let tiny = ShellLayout::compute(ShellLayoutRequest::new(150, 300, 96).with_title_band(true));
+    assert_eq!(tiny.tab_strip.width, 0);
+    assert!(tiny.command_bar.y >= tiny.title_band.bottom());
+}

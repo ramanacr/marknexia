@@ -2323,3 +2323,183 @@ fn menu_strip_opens_every_menu_with_mouse_and_keyboard() {
             .map(|_| ())
     });
 }
+
+// UI revamp P6b (spec 4.1 and 5.1, UI-39 to UI-42): with `UseIntegratedFrame`
+// on (Windows 11, no high contrast) the system caption and the native menu
+// bar are gone; a 44-DIP title band at the top of the client area holds the
+// document tabs and the caption buttons. The non-client hit test answers
+// HTMINBUTTON, HTMAXBUTTON (snap layouts) and HTCLOSE on the buttons,
+// HTCAPTION on the drag area and HTTOP on the top edge; UI Automation sees
+// the caption buttons through the system title bar; a maximized window
+// does not overhang its monitor.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn integrated_frame_has_a_title_band_with_tabs_and_caption_buttons() {
+    use windows::Win32::{
+        Foundation::{LPARAM, RECT, WPARAM},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        UI::WindowsAndMessaging::{
+            GetMenu, GetWindowRect, IsZoomed, SC_MAXIMIZE, SC_RESTORE, SendMessageW, WM_NCHITTEST,
+            WM_SYSCOMMAND,
+        },
+    };
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let shell = launch(&[], Some(shell_support::INTEGRATED_FRAME_SETTINGS));
+    let toggle = shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    shell.until("the native menu bar to be removed", || {
+        unsafe { GetMenu(shell.hwnd) }.is_invalid().then_some(())
+    });
+    shell.wait_id("2070", UIA_MenuBarControlTypeId, "Application");
+    // No system caption: the client area starts at the window's top edge.
+    let window_top = || {
+        let mut window = RECT::default();
+        unsafe { GetWindowRect(shell.hwnd, &mut window) }.expect("window rectangle");
+        window.top
+    };
+    shell.until("the caption to leave the non-client area", || {
+        (shell.client_screen().top - window_top() <= 1).then_some(())
+    });
+    let client = shell.client_screen();
+    let band = shell.dip_px(44.0) as i32;
+    let px = |dip: i32| shell.dip_px(f64::from(dip)) as i32;
+    // The tabs are in the band, right of the brand; the command bar is
+    // under the band.
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let strip = bounds(&tabs);
+    assert!(
+        strip.top >= client.top && strip.bottom <= client.top + band + 1,
+        "the tab strip {strip:?} must be inside the {band}-px band of {client:?}"
+    );
+    assert!(
+        strip.left >= client.left + px(40),
+        "the brand comes first: {strip:?}"
+    );
+    let toggle_rect = bounds(&toggle);
+    assert!(
+        toggle_rect.top >= client.top + band - 1,
+        "Toggle sidebar {toggle_rect:?} must be under the band"
+    );
+    // The non-client hit test of the band.
+    let hit = |x: i32, y: i32| {
+        let packed = ((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff);
+        unsafe {
+            SendMessageW(
+                shell.hwnd,
+                WM_NCHITTEST,
+                Some(WPARAM(0)),
+                Some(LPARAM(packed as i32 as isize)),
+            )
+        }
+        .0
+    };
+    let middle = client.top + band / 2;
+    let checks = [
+        ("Close", client.right - px(23), middle, 20),
+        ("Maximize", client.right - px(69), middle, 9),
+        ("Minimize", client.right - px(115), middle, 8),
+        ("drag area", client.right - px(138) - px(24), middle, 2),
+        (
+            "top edge",
+            (client.left + client.right) / 2,
+            client.top + 1,
+            12,
+        ),
+        (
+            "command bar",
+            (toggle_rect.left + toggle_rect.right) / 2,
+            (toggle_rect.top + toggle_rect.bottom) / 2,
+            1,
+        ),
+    ];
+    for (what, x, y, expected) in checks {
+        assert_eq!(
+            hit(x, y),
+            expected,
+            "WM_NCHITTEST on the {what} at ({x}, {y})"
+        );
+    }
+    // UI Automation: the system title bar exposes the caption buttons with
+    // the band's bounds (WM_GETTITLEBARINFOEX).
+    let title_bar = shell.until("the system title bar in UIA", || {
+        shell
+            .find_all(
+                &shell.root,
+                windows::Win32::UI::Accessibility::UIA_TitleBarControlTypeId,
+                true,
+            )
+            .into_iter()
+            .next()
+    });
+    for wanted in ["Minimize", "Maximize", "Close"] {
+        let button = shell.until(&format!("the {wanted} caption button in UIA"), || {
+            shell
+                .find_all(&title_bar, UIA_ButtonControlTypeId, false)
+                .into_iter()
+                .find(|element| name(element) == wanted)
+        });
+        let rect = bounds(&button);
+        assert!(
+            rect.top >= client.top - 1
+                && rect.bottom <= client.top + band + 1
+                && rect.right <= client.right + 1
+                && rect.left >= client.right - px(138) - 1,
+            "the {wanted} button {rect:?} must be the painted one in the band of {client:?}"
+        );
+    }
+    // Maximized: the band starts at the monitor's top edge (no overhang,
+    // no gap) and the client stays on the monitor.
+    unsafe {
+        SendMessageW(
+            shell.hwnd,
+            WM_SYSCOMMAND,
+            Some(WPARAM(SC_MAXIMIZE as usize)),
+            Some(LPARAM(0)),
+        )
+    };
+    shell.until("the window to maximize", || {
+        unsafe { IsZoomed(shell.hwnd) }.as_bool().then_some(())
+    });
+    let mut monitor = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    assert!(
+        unsafe {
+            GetMonitorInfoW(
+                MonitorFromWindow(shell.hwnd, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            )
+        }
+        .as_bool()
+    );
+    let work = monitor.rcWork;
+    let maximized = shell.until("the maximized layout", || {
+        let client = shell.client_screen();
+        (client.top >= work.top && client.top <= work.top + 1).then_some(client)
+    });
+    assert!(
+        maximized.left >= work.left
+            && maximized.right <= work.right
+            && maximized.bottom <= work.bottom,
+        "the maximized client {maximized:?} must stay in the work area {work:?}"
+    );
+    // The very top pixel above Close is Close (no resize border).
+    assert_eq!(hit(maximized.right - 2, maximized.top), 20);
+    unsafe {
+        SendMessageW(
+            shell.hwnd,
+            WM_SYSCOMMAND,
+            Some(WPARAM(SC_RESTORE as usize)),
+            Some(LPARAM(0)),
+        )
+    };
+    shell.until("the window to restore", || {
+        (!unsafe { IsZoomed(shell.hwnd) }.as_bool()).then_some(())
+    });
+}

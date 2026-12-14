@@ -172,6 +172,11 @@ pub struct AppSettings {
     /// (Rust edition only, UI revamp phase 6a, temporary). Default off;
     /// high contrast keeps the native menu bar either way.
     pub use_menu_strip: bool,
+    /// Draw the integrated frame: the title band with the brand, the tabs
+    /// and the caption buttons, and the menu strip in place of the native
+    /// menu bar (Rust edition only, UI revamp phase 6b, temporary). Default
+    /// off; high contrast keeps the classic frame either way.
+    pub use_integrated_frame: bool,
 }
 
 impl Default for AppSettings {
@@ -190,6 +195,7 @@ impl Default for AppSettings {
             render_text_diagrams: true,
             reading: ReadingPreferences::default(),
             use_menu_strip: false,
+            use_integrated_frame: false,
         }
     }
 }
@@ -371,6 +377,7 @@ pub fn serialize_settings(settings: &AppSettings) -> Vec<u8> {
         line_spacing: settings.reading.line_spacing,
         reduce_motion: settings.reading.reduce_motion,
         use_menu_strip: settings.use_menu_strip,
+        use_integrated_frame: settings.use_integrated_frame,
     };
     serde_json::to_vec_pretty(&document).expect("a settings document always serializes")
 }
@@ -402,6 +409,9 @@ struct SettingsDocument<'a> {
     /// stays as before.
     #[serde(skip_serializing_if = "is_false")]
     use_menu_strip: bool,
+    /// Written only when on, as `UseMenuStrip`.
+    #[serde(skip_serializing_if = "is_false")]
+    use_integrated_frame: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -433,9 +443,11 @@ enum Field {
     ReduceMotion,
     /// Rust edition only (UI revamp phase 6a, temporary).
     UseMenuStrip,
+    /// Rust edition only (UI revamp phase 6b, temporary).
+    UseIntegratedFrame,
 }
 
-const FIELD_NAMES: [&str; 19] = [
+const FIELD_NAMES: [&str; 20] = [
     "SchemaVersion",
     "Theme",
     "EnforceRepositorySandbox",
@@ -455,6 +467,7 @@ const FIELD_NAMES: [&str; 19] = [
     "LineSpacing",
     "ReduceMotion",
     "UseMenuStrip",
+    "UseIntegratedFrame",
 ];
 
 /// The top-level object, with the raw text of each known property.
@@ -591,6 +604,13 @@ fn read_fields(
         match raw {
             "true" => settings.use_menu_strip = true,
             "false" => settings.use_menu_strip = false,
+            _ => {}
+        }
+    }
+    for raw in document.occurrences(Field::UseIntegratedFrame) {
+        match raw {
+            "true" => settings.use_integrated_frame = true,
+            "false" => settings.use_integrated_frame = false,
             _ => {}
         }
     }
