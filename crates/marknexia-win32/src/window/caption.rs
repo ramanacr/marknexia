@@ -160,6 +160,12 @@ pub(super) fn sync(hwnd: HWND, high_contrast: bool) -> bool {
             frame.pressed = None;
         }
     });
+    // With the setting off (or below Windows 11) the frame is never
+    // integrated: no DWM call and no frame change, so the default shell
+    // behaves exactly as before this phase.
+    if !integrated_possible(previous.build, previous.setting) {
+        return false;
+    }
     apply_dwm(hwnd, mode, high_contrast, previous.build);
     if mode == previous.mode {
         return false;
