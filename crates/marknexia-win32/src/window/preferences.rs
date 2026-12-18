@@ -9,6 +9,10 @@
 //! texts, system colors (high contrast included) and the system focus
 //! rectangle, which the dialog shows from the start. The caller holds no
 //! `AppState` borrow: the dialog runs a nested modal loop.
+//!
+//! UI revamp P7 (UI-52): the shared dialog look (`dialog_look`) with the
+//! layout of POC 04. The ids, texts, labels, tab order and keys are
+//! unchanged.
 
 use marknexia_core::reading::{
     LINE_SPACING_CHOICES, ReadingFont, ReadingPreferences, ReadingWidth, TEXT_SIZE_CHOICES,
@@ -22,6 +26,7 @@ use windows::Win32::{
     },
 };
 
+use super::dialog_look::TextRole;
 use super::dialogs::{
     BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, ID_HELP, Template, WS_CHILD,
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, request_help,
@@ -41,6 +46,8 @@ pub(super) const ID_WIDTH: u16 = 304;
 pub(super) const ID_SPACING: u16 = 305;
 pub(super) const ID_MOTION: u16 = 306;
 pub(super) const ID_DEFAULTS: u16 = 307;
+/// The note under the toggle (a static text; its AutomationId).
+const ID_NOTE: u16 = 308;
 
 const CBS_DROPDOWNLIST: u32 = 0x3;
 const BS_AUTOCHECKBOX: u32 = 0x3;
@@ -152,46 +159,70 @@ const LISTS: [u16; 5] = [ID_THEME, ID_FONT, ID_SIZE, ID_WIDTH, ID_SPACING];
 /// Shows the dialog. `Some` with the new choices after OK; `None` after
 /// Cancel, Esc, or when the dialog could not be shown.
 pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
-    // Dialog units. Each list row is 20 units apart; the lists are 140
-    // units tall so they drop down without a scroll bar for most choices.
-    let mut template = Template::new(PREFERENCES_TITLE, 280, 196);
-    let rows: [(u16, &str); 5] = [
-        (ID_THEME, "Color &theme"),
-        (ID_FONT, "Body &font"),
-        (ID_SIZE, "Text &size"),
-        (ID_WIDTH, "Reading &width"),
-        (ID_SPACING, "&Line spacing"),
-    ];
-    for (row, (id, label)) in rows.iter().enumerate() {
-        let y = 9 + 20 * row as i16;
-        template.item(LABEL, 7, y + 2, 82, 10, 0xFFFF, CLASS_STATIC, label);
-        template.item(LIST, 92, y, 181, 140, *id, CLASS_COMBOBOX, "");
+    let mut data = current;
+    let parameter = std::ptr::from_mut(&mut data) as isize;
+    // SAFETY: `data` outlives the modal call; the procedure reads and
+    // writes it only during the call.
+    let result = unsafe { template().run_with(owner, Some(preferences_proc), parameter) };
+    (result == Some(ID_OK as isize)).then_some(data)
+}
+
+/// The rows of the lists: id, label (with its access key) and the top of
+/// the row in dialog units. The order is the tab order.
+const ROWS: [(u16, &str, i16); 5] = [
+    (ID_THEME, "Color &theme", 44),
+    (ID_FONT, "Body &font", 78),
+    (ID_SIZE, "Text &size", 98),
+    (ID_WIDTH, "Reading &width", 118),
+    (ID_SPACING, "&Line spacing", 138),
+];
+
+/// The dialog (UI-52, POC 04): the painted heading, the groups
+/// "Appearance", "Text" and "Motion" with `section` headings, a 132-DIP
+/// label column and 32-DIP fields, the note on a card, and the footer band
+/// with Restore defaults at the left and Help, OK and Cancel at the right.
+/// Dialog units.
+fn template() -> Template {
+    let mut template = Template::new(PREFERENCES_TITLE, 310, 266);
+    template.heading(12, 8, 286, 18);
+    template.tall_fields();
+    for (id, label, y) in ROWS {
+        match id {
+            ID_THEME => template.section(12, 32, 286, "Appearance"),
+            ID_FONT => template.section(12, 66, 286, "Text"),
+            _ => {}
+        }
+        template.item(LABEL, 12, y + 4, 74, 10, 0xFFFF, CLASS_STATIC, label);
+        template.item(LIST, 90, y, 208, 140, id, CLASS_COMBOBOX, "");
     }
+    template.section(12, 162, 286, "Motion");
     template.item(
         CHECK_BOX,
-        7,
-        110,
-        266,
-        14,
+        12,
+        174,
+        286,
+        20,
         ID_MOTION,
         CLASS_BUTTON,
         "&Reduce motion (no smooth scrolling or animations)",
     );
+    template.card(12, 200, 286, 30);
     template.item(
         LABEL,
-        7,
-        130,
-        266,
-        26,
-        0xFFFF,
+        18,
+        203,
+        274,
+        24,
+        ID_NOTE,
         CLASS_STATIC,
         "Changes apply to open documents at once. Windows high contrast replaces the color theme, and Windows \"Animation effects\" off also reduces motion.",
     );
+    template.role(ID_NOTE, TextRole::Secondary);
     template.item(
         BUTTON,
-        7,
-        164,
-        90,
+        12,
+        240,
+        80,
         BUTTON_HEIGHT,
         ID_DEFAULTS,
         CLASS_BUTTON,
@@ -199,9 +230,9 @@ pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
     );
     template.item(
         BUTTON,
-        101,
-        164,
-        44,
+        98,
+        240,
+        64,
         BUTTON_HEIGHT,
         ID_HELP,
         CLASS_BUTTON,
@@ -209,9 +240,9 @@ pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
     );
     template.item(
         DEFAULT_BUTTON,
-        151,
-        164,
-        58,
+        166,
+        240,
+        64,
         BUTTON_HEIGHT,
         ID_OK,
         CLASS_BUTTON,
@@ -219,20 +250,15 @@ pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
     );
     template.item(
         BUTTON,
-        215,
-        164,
-        58,
+        234,
+        240,
+        64,
         BUTTON_HEIGHT,
         ID_CANCEL,
         CLASS_BUTTON,
         "Cancel",
     );
-    let mut data = current;
-    let parameter = std::ptr::from_mut(&mut data) as isize;
-    // SAFETY: `data` outlives the modal call; the procedure reads and
-    // writes it only during the call.
-    let result = unsafe { template.run_with(owner, Some(preferences_proc), parameter) };
-    (result == Some(ID_OK as isize)).then_some(data)
+    template
 }
 
 fn control(dialog: HWND, id: u16) -> Option<HWND> {
@@ -442,5 +468,19 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), keys.len(), "{keys:?}");
+    }
+
+    #[test]
+    fn the_layout_keeps_the_tab_order_and_fits_the_dialog() {
+        let ids: Vec<u16> = ROWS.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids, LISTS.to_vec(), "rows in the tab order of the lists");
+        // Rows go down the dialog, 20 units or more apart.
+        for pair in ROWS.windows(2) {
+            assert!(pair[1].2 - pair[0].2 >= 20, "{pair:?}");
+        }
+        let template = template();
+        // 3 sections, 5 labels, 5 lists, the toggle, the note and 4
+        // buttons.
+        assert_eq!(template.item_count(), 19);
     }
 }
