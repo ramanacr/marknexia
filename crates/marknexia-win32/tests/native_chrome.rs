@@ -2042,6 +2042,14 @@ fn reading_preferences_dialog_is_named_keyboard_reachable_and_saves() {
             "{wanted:?} is keyboard focusable"
         );
     }
+    // D-6 (UI-59): the preview card is a named, decorative text: not a Tab
+    // stop.
+    let preview = shell.until("the preview card", || shell.find_id_in(&dialog, "309"));
+    assert_eq!(name(&preview), "Preview");
+    assert!(
+        !unsafe { preview.CurrentIsKeyboardFocusable() }.is_ok_and(|focusable| focusable.as_bool()),
+        "the preview is not a Tab stop"
+    );
     let focused_id = || {
         unsafe { shell.automation.GetFocusedElement() }
             .ok()

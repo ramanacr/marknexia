@@ -572,7 +572,7 @@ fn dialog_rect(dialog: HWND, rect: [i16; 4]) -> RECT {
     rect
 }
 
-fn effective_theme() -> EffectiveTheme {
+pub(super) fn effective_theme() -> EffectiveTheme {
     if super::high_contrast() {
         EffectiveTheme::HighContrast
     } else {

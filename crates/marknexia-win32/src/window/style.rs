@@ -90,7 +90,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn raw_font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
+pub(super) fn raw_font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
     let face = wide(face);
     // SAFETY: plain GDI object creation; the caller owns and deletes it.
     unsafe {
@@ -114,7 +114,7 @@ fn raw_font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
 }
 
 /// Whether GDI maps `face` to itself (the font is installed).
-fn face_installed(face: &str) -> bool {
+pub(super) fn face_installed(face: &str) -> bool {
     let font = raw_font(face, -12, FONT_WEIGHT(400));
     if font.is_invalid() {
         return false;
