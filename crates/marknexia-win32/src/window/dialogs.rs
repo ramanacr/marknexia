@@ -7,7 +7,8 @@
 //! The troubleshooting and software components dialogs are system dialog
 //! boxes built from an in-memory template: native keyboard handling (Tab,
 //! Enter, Esc), UI Automation names from the control texts, system colors
-//! (high contrast included), and buttons at least 44 DIPs high.
+//! (high contrast included), and 36-DIP buttons (owner decision D-3). Every
+//! template dialog gets the shared look of `dialog_look` (UI revamp P7).
 
 use std::{cell::Cell, ffi::c_void, path::PathBuf};
 
@@ -31,6 +32,7 @@ use windows::{
     core::{Error, HSTRING},
 };
 
+use super::dialog_look::{Host, LookSpec, TextRole, host_proc};
 use crate::chrome_model::{
     ABOUT_TITLE, COPY_DIAGNOSTICS_BUTTON, HELP_TITLE, OPEN_DATA_FOLDER_BUTTON, SBOM_COPY_BUTTON,
     SBOM_INTRO, SBOM_LIST_NAME, SBOM_TITLE, TROUBLESHOOTING_DATA_TEXT, TROUBLESHOOTING_HEADING,
@@ -68,98 +70,94 @@ pub(super) fn show_help(owner: HWND) {
     message(owner, HELP_TITLE, &help_text());
 }
 
-/// About Marknexia (UI-11): the brand logo, the product name and, under
-/// it, the tagline "Read. Explore. Understand." (D-8: it left the command
-/// bar). A task dialog shows the logo; without one (comctl32 6 missing)
-/// the system message box shows the same text.
+/// About Marknexia (UI-11, UI-53): the brand symbol (64 DIPs, painted as
+/// vectors so it is crisp at every DPI), the wordmark "Marknexia", under it
+/// the tagline "Read. Explore. Understand." (D-8: it left the command bar),
+/// the description, the version and the feature line, and a Close button.
+/// A template dialog with the shared look; if it cannot be shown, the
+/// system message box shows the same text.
 pub(super) fn show_about(owner: HWND) {
     let text = about_text(env!("CARGO_PKG_VERSION"));
-    if !about_with_logo(owner, &text) {
+    let shown = about_template(&text)
+        .and_then(|template| {
+            // SAFETY: `about_proc` takes no parameter.
+            unsafe { template.run_with(owner, Some(about_proc), 0) }
+        })
+        .is_some();
+    if !shown {
         message(owner, ABOUT_TITLE, &text);
     }
 }
 
-/// The About text in a task dialog: the first line (the product name) is
-/// the main instruction beside the logo, the rest (the tagline first) is
-/// the content. `false` when the dialog could not be shown.
-fn about_with_logo(owner: HWND, text: &str) -> bool {
-    use windows::{
-        Win32::{
-            Foundation::HMODULE,
-            System::LibraryLoader::{GetProcAddress, LoadLibraryW},
-            UI::{
-                Controls::{
-                    TASKDIALOG_FLAGS, TASKDIALOGCONFIG, TDCBF_OK_BUTTON,
-                    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW,
-                    TDF_USE_HICON_MAIN,
-                },
-                WindowsAndMessaging::DestroyIcon,
-            },
-        },
-        core::{BOOL, HRESULT, PCWSTR, s, w},
-    };
-    type TaskDialogIndirect = unsafe extern "system" fn(
-        *const TASKDIALOGCONFIG,
-        *mut i32,
-        *mut i32,
-        *mut BOOL,
-    ) -> HRESULT;
-    let Some((name, rest)) = text.split_once('\n') else {
-        return false;
-    };
-    // TaskDialogIndirect exists in comctl32 6 only (the shell's manifest
-    // selects it); it is looked up so the library tests, which run
-    // without the manifest, still load.
-    // SAFETY: loads a system library by name and reads one export; the
-    // module stays loaded for the process (comctl32 is loaded already).
-    let function = unsafe {
-        LoadLibraryW(w!("comctl32.dll"))
-            .ok()
-            .and_then(|module: HMODULE| GetProcAddress(module, s!("TaskDialogIndirect")))
-    };
-    let Some(function) = function else {
-        return false;
-    };
-    // SAFETY: the export has the documented TaskDialogIndirect signature.
-    let function: TaskDialogIndirect = unsafe { std::mem::transmute(function) };
-    // SAFETY: plain DPI query for the live owner window.
-    let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
-    let icon = super::toolbar::brand_icon(32 * dpi / 96);
-    let title = HSTRING::from(ABOUT_TITLE);
-    let instruction = HSTRING::from(name);
-    let content = HSTRING::from(rest);
-    let mut config = TASKDIALOGCONFIG {
-        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-        hwndParent: owner,
-        dwFlags: TASKDIALOG_FLAGS(
-            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
-        ),
-        dwCommonButtons: TDCBF_OK_BUTTON,
-        pszWindowTitle: PCWSTR(title.as_ptr()),
-        pszMainInstruction: PCWSTR(instruction.as_ptr()),
-        pszContent: PCWSTR(content.as_ptr()),
-        ..Default::default()
-    };
-    if let Some(icon) = icon {
-        config.dwFlags.0 |= TDF_USE_HICON_MAIN.0;
-        config.Anonymous1.hMainIcon = icon;
+/// Static text ids of the About dialog (their AutomationIds).
+const ID_ABOUT_NAME: u16 = 110;
+const ID_ABOUT_TAGLINE: u16 = 111;
+const ID_ABOUT_DESCRIPTION: u16 = 112;
+const ID_ABOUT_VERSION: u16 = 113;
+const ID_ABOUT_FEATURES: u16 = 114;
+
+/// The About lines of `about_text`: name, tagline, description, version
+/// and features (the blank line dropped). `None` when the text has another
+/// shape.
+fn about_lines(text: &str) -> Option<[&str; 5]> {
+    let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+    <[&str; 5]>::try_from(lines).ok()
+}
+
+/// The About dialog: the symbol at the left, the texts at its right, the
+/// Close button in the footer band.
+fn about_template(text: &str) -> Option<Template> {
+    let [name, tagline, description, version, features] = about_lines(text)?;
+    let mut template = Template::new(ABOUT_TITLE, 232, 112);
+    template.symbol(12, 12, 64);
+    let texts = [
+        (ID_ABOUT_NAME, 10, 16, name),
+        (ID_ABOUT_TAGLINE, 28, 10, tagline),
+        (ID_ABOUT_DESCRIPTION, 44, 10, description),
+        (ID_ABOUT_VERSION, 58, 10, version),
+        (ID_ABOUT_FEATURES, 70, 10, features),
+    ];
+    for (id, y, height, line) in texts {
+        template.item(STATIC, 60, y, 164, height, id, CLASS_STATIC, line);
     }
-    // SAFETY: the configuration and its strings outlive the modal call;
-    // the output pointers may be null.
-    let shown = unsafe {
-        function(
-            &config,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
+    template.role(ID_ABOUT_NAME, TextRole::Title);
+    template.role(ID_ABOUT_TAGLINE, TextRole::Secondary);
+    template.role(ID_ABOUT_FEATURES, TextRole::Secondary);
+    template.item(
+        DEFAULT_BUTTON,
+        160,
+        88,
+        64,
+        BUTTON_HEIGHT,
+        ID_CLOSE,
+        CLASS_BUTTON,
+        "Close",
+    );
+    Some(template)
+}
+
+/// Closes the About dialog on Close, Enter or Esc. F1 does nothing, as in
+/// the earlier task dialog.
+unsafe extern "system" fn about_proc(
+    dialog: HWND,
+    message: u32,
+    wparam: WPARAM,
+    _lparam: LPARAM,
+) -> isize {
+    match message {
+        WM_INITDIALOG => 1,
+        WM_HELP => 1,
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as u16;
+            if (wparam.0 >> 16) & 0xFFFF == 0 && matches!(id, ID_PRIMARY | ID_CLOSE) {
+                // SAFETY: ends this modal dialog.
+                let _ = unsafe { EndDialog(dialog, ID_CLOSE as isize) };
+                return 1;
+            }
+            0
+        }
+        _ => 0,
     }
-    .is_ok();
-    if let Some(icon) = icon {
-        // SAFETY: the dialog has closed; the icon was made above.
-        let _ = unsafe { DestroyIcon(icon) };
-    }
-    shown
 }
 
 /// .NET `CheckForUpdates_Click` "up to date" dialog.
@@ -286,11 +284,13 @@ pub(super) fn show_troubleshooting(owner: HWND) -> Option<Choice> {
         CLASS_STATIC,
         TROUBLESHOOTING_TEXT,
     );
+    // The note on what the diagnostics hold, on a card (UI-49).
+    template.card(7, 72, 286, 30);
     template.item(
         STATIC,
-        7,
+        12,
         74,
-        286,
+        276,
         26,
         0xFFFF,
         CLASS_STATIC,
@@ -463,15 +463,22 @@ pub(super) const CLASS_BUTTON: u16 = 0x0080;
 pub(super) const CLASS_STATIC: u16 = 0x0082;
 const CLASS_LISTBOX: u16 = 0x0083;
 const CLASS_EDIT: u16 = 0x0081;
-/// Dialog units: with Segoe UI 9 pt a vertical unit is at least 1.875
-/// pixels at 96 DPI, so 25 units are at least 46 pixels (the 44-DIP
-/// target), and they scale with the dialog font at other DPIs.
-pub(super) const BUTTON_HEIGHT: i16 = 25;
+/// The template slot of a push button, in dialog units: with Segoe UI 9 pt
+/// a vertical unit is at least 1.875 pixels at 96 DPI, so 20 units are at
+/// least 37 pixels. The shared look (`dialog_look`) then sets every push
+/// button to exactly 36 DIPs high at the dialog's DPI (owner decision
+/// D-3, UI-50), centred on this slot.
+pub(super) const BUTTON_HEIGHT: i16 = 20;
 
-/// An in-memory `DLGTEMPLATE` with its items (`DLGITEMTEMPLATE`).
+/// The first id of the section headings a template adds (`section`).
+const FIRST_SECTION_ID: u16 = 0x7F00;
+
+/// An in-memory `DLGTEMPLATE` with its items (`DLGITEMTEMPLATE`) and what
+/// it adds to the shared dialog look.
 pub(super) struct Template {
     words: Vec<u16>,
     count: u16,
+    look: LookSpec,
 }
 
 impl Template {
@@ -493,7 +500,52 @@ impl Template {
         // DS_SETFONT: point size and typeface.
         words.push(crate::zoom::dialog_point_size());
         push_text(&mut words, "Segoe UI");
-        Self { words, count: 0 }
+        Self {
+            words,
+            count: 0,
+            look: LookSpec::default(),
+        }
+    }
+
+    /// Paints the dialog's title as a `dialog_title` heading in `rect`
+    /// (dialog units). It is decorative: no control, so the window title
+    /// stays the one UIA name of the dialog.
+    pub(super) fn heading(&mut self, x: i16, y: i16, width: i16, height: i16) {
+        self.look.title = Some([x, y, width, height]);
+    }
+
+    /// The number of items (controls) in the template.
+    #[cfg(test)]
+    pub(super) fn item_count(&self) -> u16 {
+        self.count
+    }
+
+    /// A rounded `sheet_subtle` card behind the controls in `rect`.
+    pub(super) fn card(&mut self, x: i16, y: i16, width: i16, height: i16) {
+        self.look.cards.push([x, y, width, height]);
+    }
+
+    /// The brand symbol, `size` DIPs, with its top-left corner at `x`, `y`.
+    pub(super) fn symbol(&mut self, x: i16, y: i16, size: u32) {
+        self.look.symbol = Some((x, y, size));
+    }
+
+    /// Gives the static text `id` a role (font and colour).
+    pub(super) fn role(&mut self, id: u16, role: TextRole) {
+        self.look.roles.push((id, role));
+    }
+
+    /// 32-DIP selection fields for the drop-down lists.
+    pub(super) fn tall_fields(&mut self) {
+        self.look.tall_fields = true;
+    }
+
+    /// A group heading (`section` type, `text_secondary`): a static text
+    /// without an access key, before the group's first label.
+    pub(super) fn section(&mut self, x: i16, y: i16, width: i16, text: &str) {
+        let id = FIRST_SECTION_ID + self.count;
+        self.item(STATIC, x, y, width, 9, id, CLASS_STATIC, text);
+        self.role(id, TextRole::Section);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -592,15 +644,18 @@ impl Template {
                 self.words.len(),
             );
         }
-        // SAFETY: the template outlives the modal call; the caller keeps the
-        // parameter alive (see `# Safety`).
+        // Every template dialog gets the shared look: `host_proc` applies it
+        // and hands each message to `procedure` with its own parameter.
+        let host = Host::new(procedure, parameter, self.look);
+        // SAFETY: the template and the host outlive the modal call; the
+        // caller keeps the parameter alive (see `# Safety`).
         let result = unsafe {
             DialogBoxIndirectParamW(
                 None,
                 storage.as_ptr().cast::<DLGTEMPLATE>(),
                 Some(owner),
-                procedure,
-                LPARAM(parameter),
+                Some(host_proc),
+                LPARAM(std::ptr::from_ref(&host) as isize),
             )
         };
         (result > 0).then_some(result)
@@ -632,7 +687,7 @@ unsafe extern "system" fn dialog_proc(
             {
                 // SAFETY: plain query for this dialog.
                 let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(dialog) }.max(96));
-                let height = crate::layout::Dip::INTERACTION_TARGET.to_pixels(dpi);
+                let height = crate::layout::Dip(crate::theme::metrics::LIST_ROW).to_pixels(dpi);
                 for entry in list {
                     let text: Vec<u16> = entry.encode_utf16().chain(std::iter::once(0)).collect();
                     // SAFETY: the buffer outlives the synchronous call.
@@ -721,6 +776,43 @@ mod tests {
         assert_eq!(
             u32::from(template.words[24]) | (u32::from(template.words[25]) << 16),
             STATIC
+        );
+    }
+
+    #[test]
+    fn the_about_dialog_shows_the_brand_lines() {
+        let text = about_text("1.2.3");
+        let [name, tagline, description, version, features] =
+            about_lines(&text).expect("five About lines");
+        assert_eq!(name, "Marknexia");
+        assert_eq!(tagline, "Read. Explore. Understand.");
+        assert!(!description.is_empty());
+        assert_eq!(version, "Version 1.2.3");
+        assert!(!features.is_empty());
+        let template = about_template(&text).expect("the About template");
+        // Five texts and Close; the symbol is painted, not a control.
+        assert_eq!(template.count, 6);
+        assert_eq!(template.look.symbol, Some((12, 12, 64)));
+        assert!(
+            template
+                .look
+                .roles
+                .contains(&(ID_ABOUT_NAME, TextRole::Title))
+        );
+    }
+
+    #[test]
+    fn sections_get_their_own_ids_and_the_section_role() {
+        let mut template = Template::new("T", 100, 50);
+        template.section(1, 2, 50, "Appearance");
+        template.item(STATIC, 1, 12, 3, 4, 0xFFFF, CLASS_STATIC, "x");
+        template.section(1, 20, 50, "Text");
+        assert_eq!(
+            template.look.roles,
+            vec![
+                (FIRST_SECTION_ID, TextRole::Section),
+                (FIRST_SECTION_ID + 2, TextRole::Section)
+            ]
         );
     }
 }

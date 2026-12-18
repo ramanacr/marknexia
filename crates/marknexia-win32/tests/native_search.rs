@@ -73,7 +73,9 @@ const STATUS_ID: &str = "406";
 const RESULTS_ID: &str = "407";
 const OPEN_ID: &str = "408";
 const TITLE: &str = "Search documents";
-const TARGET_DIP: f64 = 44.0;
+/// Dialog buttons and list rows: 36 DIPs (owner decision D-3, UI-50; was
+/// 44 before the UI revamp P7).
+const TARGET_DIP: f64 = 36.0;
 /// A word only the second document holds.
 const QUERY: &str = "quokka";
 
@@ -333,6 +335,13 @@ fn search_documents_finds_and_opens_a_match() {
             height(&button) >= minimum,
             "{text} is {} px high; minimum {minimum}",
             height(&button)
+        );
+        // The shared dialog look sizes it to the 36-DIP hit height (UI-50).
+        assert!(
+            height(&button) <= minimum + 3,
+            "{text} is {} px high; the 36-DIP button is at most {}",
+            height(&button),
+            minimum + 3
         );
     }
     let open = shell.find_id_in(&dialog, OPEN_ID).expect("the Open button");

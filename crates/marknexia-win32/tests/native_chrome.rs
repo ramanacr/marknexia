@@ -287,6 +287,12 @@ impl Launched {
         TARGET_DIP * f64::from(unsafe { GetDpiForWindow(self.hwnd) }) / 96.0
     }
 
+    /// Dialog push buttons: 36 DIPs (owner decision D-3, UI-50; 44 before
+    /// the UI revamp P7), less a pixel of rounding.
+    fn dialog_minimum_pixels(&self) -> f64 {
+        ROW_DIP * f64::from(unsafe { GetDpiForWindow(self.hwnd) }) / 96.0 - 1.0
+    }
+
     fn activate(&self) -> bool {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut attempt = 0;
@@ -1590,7 +1596,7 @@ fn troubleshooting_copies_the_dotnet_diagnostics() {
         unsafe { dialog.CurrentControlType() }.unwrap(),
         UIA_WindowControlTypeId
     );
-    let minimum = shell.minimum_pixels();
+    let minimum = shell.dialog_minimum_pixels();
     let mut copy = None;
     for (id, wanted) in [
         ("1", "Copy diagnostics"),
@@ -1658,7 +1664,7 @@ fn the_sbom_item_warns_when_missing_and_copies_the_inventory() {
         .map(name)
         .collect();
     assert_eq!(entries, ["Alpha  1.0", "zeta  2"]);
-    let minimum = shell.minimum_pixels();
+    let minimum = shell.dialog_minimum_pixels();
     let copy = shell.until("Copy SBOM", || {
         shell
             .find_id_in(&dialog, "1")

@@ -98,6 +98,7 @@ mod details;
 mod diagnostics;
 // The handbook tab and the per-screen help (Rust edition only, HELP-1 to
 // HELP-8). Hooks into this file are marked "handbook:".
+mod dialog_look;
 mod dialogs;
 mod handbook;
 mod menu_strip;
@@ -2913,6 +2914,7 @@ fn update_theme(hwnd: HWND) {
     let previous = {
         let mut state = state.borrow_mut();
         state.theme = theme;
+        dialog_look::set_theme(theme);
         std::mem::replace(&mut state.brushes, brushes)
     };
     // Controls may still hold the old brush until they repaint below; it is

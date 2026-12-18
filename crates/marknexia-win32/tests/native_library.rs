@@ -74,7 +74,9 @@ const LIBRARY_STATUS_ID: &str = "404";
 const REMOVE_ID: &str = "405";
 const OPEN_ID: &str = "1";
 const CLOSE_ID: &str = "2";
-const TARGET_DIP: f64 = 44.0;
+/// Dialog buttons and list rows: 36 DIPs (owner decision D-3, UI-50; was
+/// 44 before the UI revamp P7).
+const TARGET_DIP: f64 = 36.0;
 
 const DOCUMENT: &str = "# Guide\n\nIntroduction.\n\n## Setup\n\nSteps.\n";
 

@@ -379,7 +379,8 @@ unsafe extern "system" fn library_proc(
             if let Some(list) = control(dialog, ID_ITEMS) {
                 // SAFETY: plain query for this dialog.
                 let dpi = unsafe { GetDpiForWindow(dialog) }.max(96);
-                let height = crate::layout::Dip::INTERACTION_TARGET.to_pixels(dpi);
+                // 36-DIP rows (owner decision D-3, UI-50).
+                let height = crate::layout::Dip(crate::theme::metrics::LIST_ROW).to_pixels(dpi);
                 send(list, LB_SETITEMHEIGHT, 0, height as isize);
             }
             // SAFETY: during the modal call of `show`.
