@@ -290,6 +290,7 @@ fn job(tab_id: u64, path: PathBuf) -> (RenderJob, Arc<AtomicBool>) {
             render_text_diagrams: true,
             reading: marknexia_core::reading::ReadingPreferences::default(),
             builtin: None,
+            edited: None,
             page: marknexia_rendering::PageKind::Document,
             asset_root_hint: None,
             cancelled: Arc::clone(&cancelled),

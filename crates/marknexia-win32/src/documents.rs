@@ -526,9 +526,17 @@ pub fn build_document_full(
 ) -> Result<BuiltDocument, OpenError> {
     let identity = identity().map_err(OpenError::Identity)?;
     let renderer = Renderer::new();
-    let (source, facts) = match &job.builtin {
-        Some(markdown) => (markdown.clone(), None),
-        None => {
+    let (source, facts) = match (&job.builtin, &job.edited) {
+        (Some(markdown), _) => (markdown.clone(), None),
+        // EDIT-7: the editor's text goes through the same renderer and
+        // sanitizer as the file; it has no file facts until it is saved.
+        (None, Some(text)) => {
+            renderer
+                .check_source_size(u64::try_from(text.len()).unwrap_or(u64::MAX))
+                .map_err(OpenError::Render)?;
+            (text.clone(), None)
+        }
+        (None, None) => {
             let (source, facts) = read_source_with_facts(
                 &job.path,
                 |size| renderer.check_source_size(size),
@@ -953,6 +961,7 @@ pub fn build_shell_page_as(
         render_text_diagrams: false,
         reading: ReadingPreferences::default(),
         builtin: Some(markdown.to_owned()),
+        edited: None,
         page,
         asset_root_hint: None,
         cancelled: Arc::new(AtomicBool::new(false)),
@@ -1120,6 +1129,10 @@ pub struct RenderJob {
     /// Shell-generated Markdown (the start page) rendered instead of the
     /// file at `path`, through the same renderer, template and theme.
     pub builtin: Option<String>,
+    /// Optional editing (EDIT-7): the editor's text, rendered as the file
+    /// at `path` (same title, asset root, sanitizer and page policy) instead
+    /// of the bytes on disk. `None` renders the file.
+    pub edited: Option<String>,
     /// The page kind (UI revamp P5): [`PageKind::Document`] for a file and
     /// for error pages, `Home` for the start page, `Handbook` for help.
     pub page: PageKind,

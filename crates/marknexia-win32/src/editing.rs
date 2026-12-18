@@ -1,9 +1,11 @@
 //! Optional editing (Rust edition only, EDIT-1 to EDIT-12 in
 //! `compat/decisions/optional-editing.md`): the parts of the editor that do
-//! not need a window. `window::chrome::editing` owns the edit control, the
-//! dialogs and the Recycle Bin.
+//! not need a window. `window::editing` owns the edit control, the menu
+//! items and the dialogs.
 
 use std::path::Path;
+
+use marknexia_core::reading::{ReadingFont, ReadingPreferences};
 
 use crate::layout::{Dip, PixelRect};
 
@@ -12,6 +14,13 @@ use crate::layout::{Dip, PixelRect};
 pub const SIDE_BY_SIDE_MIN_WIDTH: Dip = Dip(560);
 /// The gap between the source pane and the preview.
 pub const PANE_GAP: Dip = Dip(4);
+/// The quiet time after the last change before the preview renders again
+/// (EDIT-7). F5 renders at once.
+pub const PREVIEW_DELAY_MS: u32 = 700;
+/// The accessible name of the source pane (EDIT-2).
+pub const SOURCE_PANE_NAME: &str = "Markdown source";
+/// The body text size of a document at 100 % (the template's 16 px).
+const BODY_TEXT_PX: u32 = 16;
 
 /// Where the source pane and the preview go in the document area.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,72 +66,55 @@ pub fn split_document_area(area: PixelRect, dpi: u32) -> EditorLayout {
     }
 }
 
-/// What the File menu can offer now.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct EditingMenu {
-    pub edit: bool,
-    pub save: bool,
-    pub new: bool,
-    pub rename: bool,
-    pub delete: bool,
-}
-
-/// The File menu items: all grayed while editing is off (EDIT-1). With it
-/// on, Edit, Rename and Delete need an active document inside a library
-/// folder; New needs a library folder; Save needs an open source pane.
+/// The Windows font family of the source pane: the reading font (EDIT-2).
 #[must_use]
-pub fn editing_menu(
-    enabled: bool,
-    active_in_library: bool,
-    has_library: bool,
-    editor_open: bool,
-) -> EditingMenu {
-    if !enabled {
-        return EditingMenu::default();
-    }
-    EditingMenu {
-        edit: active_in_library || editor_open,
-        save: editor_open,
-        new: has_library,
-        rename: active_in_library,
-        delete: active_in_library,
+pub fn source_font_face(font: ReadingFont) -> &'static str {
+    match font {
+        ReadingFont::System => "Segoe UI",
+        ReadingFont::Serif => "Georgia",
+        ReadingFont::Spaced => "Verdana",
     }
 }
 
-/// The text of the Edit item: it closes the source pane when it is open.
+/// The source pane's text height in DIPs: the document body size scaled by
+/// the reading text size.
 #[must_use]
-pub fn edit_item_text(editor_open: bool) -> &'static str {
-    if editor_open {
-        "Close &editor\tCtrl+E"
-    } else {
-        "&Edit document\tCtrl+E"
-    }
+pub fn source_font_dips(reading: &ReadingPreferences) -> u32 {
+    (BODY_TEXT_PX * u32::from(reading.text_size_percent)).div_ceil(100)
 }
 
-/// The accessible name of the source pane.
+/// The tab header of a document with unsaved changes (EDIT-5): the name,
+/// then a bullet, so the mark reads after the name.
 #[must_use]
-pub fn source_pane_name(path: &Path) -> String {
-    format!(
-        "Markdown source of {}",
-        path.file_name()
-            .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+pub fn dirty_tab_title(title: &str) -> String {
+    format!("{title} \u{2022}")
+}
+
+/// The name of `path` for messages.
+#[must_use]
+pub fn display_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
     )
 }
 
-pub const EDITING_OFF_NOTICE: &str =
-    "Editing is off. To change documents, turn on Settings > Allow editing.";
-pub const EDITING_ON_NOTICE: &str =
-    "Editing is on. The File menu can now edit, create, rename and delete documents in your library folders.";
-pub const EDITING_TURNED_OFF_NOTICE: &str = "Editing is off. Marknexia is read-only again.";
-pub const NO_DOCUMENT_NOTICE: &str = "Open a document first.";
-pub const NO_LIBRARY_NOTICE: &str =
-    "Add a library folder or open a repository first (File > Library folders > Add folder).";
-pub const NOTHING_TO_SAVE_NOTICE: &str = "No document is open in the editor.";
+pub const EDITING_OFF_NOTICE: &str = "Editing is off. To edit documents, set EnableEditing to true in settings.json and start Marknexia again.";
+pub const NO_DOCUMENT_NOTICE: &str = "Open a Markdown file first.";
+pub const NAVIGATION_BLOCKED_NOTICE: &str =
+    "Save or close the editor before this tab shows another document.";
 
 /// The reason a command was refused, for the diagnostics bar.
 #[must_use]
 pub fn refused_notice(action: &str, reason: &dyn std::fmt::Display) -> String {
     format!("The document was not {action}: {reason}.")
+}
+
+/// The diagnostics bar text for a file that the editor cannot open
+/// (EDIT-11): the file stays read-only.
+#[must_use]
+pub fn read_only_notice(name: &str, reason: &dyn std::fmt::Display) -> String {
+    format!("{name} stays read-only: {reason}.")
 }
 
 #[must_use]
@@ -140,27 +132,10 @@ pub fn renamed_notice(old: &str, new: &str) -> String {
     format!("{old} was renamed to {new}.")
 }
 
-#[must_use]
-pub fn recycled_notice(name: &str) -> String {
-    format!("{name} was moved to the Recycle Bin.")
-}
-
-/// The question before a delete (EDIT-5).
-#[must_use]
-pub fn delete_question(name: &str, unsaved: bool) -> String {
-    let mut text = format!(
-        "Move {name} to the Recycle Bin?\n\nYou can restore it from the Recycle Bin. Marknexia never deletes a file permanently."
-    );
-    if unsaved {
-        text.push_str("\n\nThe changes in the editor that are not saved will be lost.");
-    }
-    text
-}
-
 /// The question before unsaved changes are closed (EDIT-3).
 #[must_use]
 pub fn unsaved_question(name: &str) -> String {
-    format!("{name} has changes that are not saved. Save them now?")
+    format!("{name} has changes that are not saved.\n\nSave the changes before you close it?")
 }
 
 /// The question when the file changed on disk after the editor read it
@@ -218,53 +193,30 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_offered_while_editing_is_off() {
-        for active in [false, true] {
-            for library in [false, true] {
-                for open in [false, true] {
-                    assert_eq!(
-                        editing_menu(false, active, library, open),
-                        EditingMenu::default()
-                    );
-                }
-            }
-        }
-        assert_eq!(
-            editing_menu(true, true, true, false),
-            EditingMenu {
-                edit: true,
-                save: false,
-                new: true,
-                rename: true,
-                delete: true,
-            }
-        );
-        assert_eq!(
-            editing_menu(true, false, false, true),
-            EditingMenu {
-                edit: true,
-                save: true,
-                new: false,
-                rename: false,
-                delete: false,
-            }
-        );
-        assert_eq!(edit_item_text(true), "Close &editor\tCtrl+E");
+    fn the_source_pane_uses_the_reading_font() {
+        assert_eq!(source_font_face(ReadingFont::System), "Segoe UI");
+        assert_eq!(source_font_face(ReadingFont::Serif), "Georgia");
+        assert_eq!(source_font_face(ReadingFont::Spaced), "Verdana");
+        let mut reading = ReadingPreferences {
+            text_size_percent: 100,
+            ..ReadingPreferences::default()
+        };
+        assert_eq!(source_font_dips(&reading), 16);
+        reading.text_size_percent = 125;
+        assert_eq!(source_font_dips(&reading), 20);
+        assert_eq!(SOURCE_PANE_NAME, "Markdown source");
     }
 
     #[test]
     fn the_messages_name_the_document() {
-        assert_eq!(
-            source_pane_name(Path::new(r"C:\docs\Guide.md")),
-            "Markdown source of Guide.md"
-        );
-        assert!(delete_question("a.md", true).contains("not saved"));
-        assert!(!delete_question("a.md", false).contains("not saved"));
-        assert!(delete_question("a.md", false).contains("Recycle Bin"));
+        assert_eq!(dirty_tab_title("Guide.md"), "Guide.md \u{2022}");
+        assert_eq!(display_name(Path::new(r"C:\docs\Guide.md")), "Guide.md");
+        assert!(unsaved_question("a.md").starts_with("a.md has changes"));
         assert!(conflict_question("a.md").starts_with("a.md"));
         assert_eq!(
             refused_notice("saved", &"the file is read-only"),
             "The document was not saved: the file is read-only."
         );
+        assert!(read_only_notice("big.md", &"too large").contains("read-only"));
     }
 }

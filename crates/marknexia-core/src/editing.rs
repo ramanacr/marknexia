@@ -149,13 +149,11 @@ fn utf8(bytes: &[u8]) -> Result<String, DecodeError> {
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Result<String, DecodeError> {
-    if bytes.len() % 2 != 0 {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
         return Err(DecodeError::NotUnicode);
     }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| unit([pair[0], pair[1]]))
-        .collect();
+    let units: Vec<u16> = pairs.iter().map(|pair| unit(*pair)).collect();
     String::from_utf16(&units).map_err(|_| DecodeError::NotUnicode)
 }
 
@@ -331,7 +329,11 @@ pub fn check_file_name(name: &str) -> Result<(), NameError> {
         return Err(NameError::TooLong);
     }
     if let Some(bad) = name.chars().find(|character| {
-        character.is_control() || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        character.is_control()
+            || matches!(
+                character,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+            )
     }) {
         return Err(NameError::BadCharacter(bad));
     }
@@ -366,8 +368,7 @@ pub fn new_document_name(typed: &str) -> Result<String, NameError> {
     if typed.is_empty() {
         return Err(NameError::Empty);
     }
-    let name = if ends_with_ignore_case(typed, ".md") || ends_with_ignore_case(typed, ".markdown")
-    {
+    let name = if ends_with_ignore_case(typed, ".md") || ends_with_ignore_case(typed, ".markdown") {
         typed.to_owned()
     } else {
         format!("{typed}{NEW_DOCUMENT_EXTENSION}")
@@ -416,9 +417,187 @@ pub fn renamed_file_name(current: &str, typed: &str) -> Result<String, NameError
     Ok(name)
 }
 
+/// What a save does with the text in the editor (EDIT-3, EDIT-4).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SavePlan {
+    /// The text and the file on disk are what the editor read or last
+    /// saved: nothing is written.
+    Unchanged,
+    /// Write these bytes.
+    Write(Vec<u8>),
+    /// The file changed on disk after the editor read it: ask the user,
+    /// then write these bytes only when they agree.
+    AskOverwrite(Vec<u8>),
+    /// The encoded text is larger than [`MAX_EDIT_BYTES`]: nothing is
+    /// written.
+    TooLarge,
+}
+
+/// What closing the editor (its tab, the window, or the Edit toggle) needs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloseCheck {
+    /// No unsaved change: close at once.
+    Close,
+    /// Unsaved changes: ask Save, Don't save or Cancel.
+    AskUnsaved,
+}
+
+/// The save state machine of one open editor: the encoding and line ending
+/// of the file, the text as last read or saved (in edit control form), and
+/// whether the text in the control differs from it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EditSession {
+    encoding: TextEncoding,
+    line_ending: LineEnding,
+    saved_text: String,
+    dirty: bool,
+}
+
+impl EditSession {
+    /// A session for a decoded file. The text for the control is
+    /// [`EditSession::editor_text`].
+    #[must_use]
+    pub fn new(decoded: &DecodedDocument) -> Self {
+        Self {
+            encoding: decoded.encoding,
+            line_ending: decoded.line_ending,
+            saved_text: editor_text(&decoded.text),
+            dirty: false,
+        }
+    }
+
+    /// The text to put in the edit control.
+    #[must_use]
+    pub fn editor_text(&self) -> &str {
+        &self.saved_text
+    }
+
+    #[must_use]
+    pub fn encoding(&self) -> TextEncoding {
+        self.encoding
+    }
+
+    #[must_use]
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The control's text changed. Returns whether the dirty state changed.
+    pub fn edited(&mut self, current: &str) -> bool {
+        let dirty = current != self.saved_text;
+        let changed = dirty != self.dirty;
+        self.dirty = dirty;
+        changed
+    }
+
+    /// The bytes for `current`, with the file's encoding and line ending.
+    #[must_use]
+    pub fn encode(&self, current: &str) -> Vec<u8> {
+        encode_document(current, self.encoding, self.line_ending)
+    }
+
+    /// What Save does for `current`, given whether the file on disk changed
+    /// since the editor read or last saved it.
+    #[must_use]
+    pub fn plan_save(&self, current: &str, changed_on_disk: bool) -> SavePlan {
+        if current == self.saved_text && !changed_on_disk {
+            return SavePlan::Unchanged;
+        }
+        let bytes = self.encode(current);
+        if bytes.len() > MAX_EDIT_BYTES {
+            SavePlan::TooLarge
+        } else if changed_on_disk {
+            SavePlan::AskOverwrite(bytes)
+        } else {
+            SavePlan::Write(bytes)
+        }
+    }
+
+    /// `current` was written: it is the new saved text.
+    pub fn saved(&mut self, current: &str) {
+        current.clone_into(&mut self.saved_text);
+        self.dirty = false;
+    }
+
+    /// What closing needs now.
+    #[must_use]
+    pub fn close_check(&self) -> CloseCheck {
+        if self.dirty {
+            CloseCheck::AskUnsaved
+        } else {
+            CloseCheck::Close
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_save_state_machine_tracks_dirty_text_and_conflicts() {
+        let decoded = decode_document(b"# A\nb\n").unwrap();
+        let mut session = EditSession::new(&decoded);
+        assert_eq!(session.editor_text(), "# A\r\nb\r\n");
+        assert!(!session.is_dirty());
+        assert_eq!(session.close_check(), CloseCheck::Close);
+        let original = session.editor_text().to_owned();
+        assert_eq!(session.plan_save(&original, false), SavePlan::Unchanged);
+        // A change makes the session dirty; typing it back makes it clean.
+        assert!(session.edited("# A\r\nbc\r\n"));
+        assert!(session.is_dirty());
+        assert_eq!(session.close_check(), CloseCheck::AskUnsaved);
+        assert!(!session.edited("# A\r\nbc\r\n"));
+        assert!(session.edited(&original));
+        assert!(!session.is_dirty());
+        // A save writes the file's own line ending and encoding.
+        assert_eq!(
+            session.plan_save("# A\r\nbc\r\n", false),
+            SavePlan::Write(b"# A\nbc\n".to_vec())
+        );
+        // An external change asks first, even when the text is unchanged.
+        assert_eq!(
+            session.plan_save("# A\r\nbc\r\n", true),
+            SavePlan::AskOverwrite(b"# A\nbc\n".to_vec())
+        );
+        assert_eq!(
+            session.plan_save(&original, true),
+            SavePlan::AskOverwrite(b"# A\nb\n".to_vec())
+        );
+        session.edited("x");
+        session.saved("x");
+        assert!(!session.is_dirty());
+        assert_eq!(session.plan_save("x", false), SavePlan::Unchanged);
+        // Too large: nothing is written.
+        let big = "a".repeat(MAX_EDIT_BYTES + 1);
+        assert_eq!(session.plan_save(&big, false), SavePlan::TooLarge);
+        // UTF-16 doubles the bytes: the limit counts the encoded bytes.
+        let wide = decode_document(b"\xFF\xFEa\x00").unwrap();
+        let wide = EditSession::new(&wide);
+        assert_eq!(wide.encoding(), TextEncoding::Utf16LeBom);
+        let half = "a".repeat(MAX_EDIT_BYTES / 2);
+        assert_eq!(wide.plan_save(&half, false), SavePlan::TooLarge);
+    }
+
+    #[test]
+    fn mixed_and_lone_line_endings_round_trip_through_the_editor() {
+        for (bytes, ending) in [
+            (&b"a\r\nb\r\n"[..], LineEnding::CrLf),
+            (&b"a\nb\n"[..], LineEnding::Lf),
+            (&b"a\rb\r"[..], LineEnding::Cr),
+            (&b"\xEF\xBB\xBFa\rb"[..], LineEnding::Cr),
+        ] {
+            let decoded = decode_document(bytes).unwrap();
+            assert_eq!(decoded.line_ending, ending);
+            let session = EditSession::new(&decoded);
+            assert_eq!(session.encode(session.editor_text()), bytes);
+        }
+    }
 
     #[test]
     fn encodings_are_detected_and_round_trip() {
@@ -532,10 +711,20 @@ mod tests {
         assert_eq!(check_file_name("a.md "), Err(NameError::BadEnd));
         assert_eq!(check_file_name("a.md."), Err(NameError::BadEnd));
         for reserved in [
-            "CON", "con.md", "Nul", "aux.txt.md", "COM1.md", "lpt9", "COM\u{B9}.md", "PRN ",
+            "CON",
+            "con.md",
+            "Nul",
+            "aux.txt.md",
+            "COM1.md",
+            "lpt9",
+            "COM\u{B9}.md",
+            "PRN ",
         ] {
             assert!(
-                matches!(check_file_name(reserved), Err(NameError::Reserved(_) | NameError::BadEnd)),
+                matches!(
+                    check_file_name(reserved),
+                    Err(NameError::Reserved(_) | NameError::BadEnd)
+                ),
                 "{reserved}"
             );
         }
@@ -558,7 +747,10 @@ mod tests {
         assert_eq!(new_document_name("Plan.markdown").unwrap(), "Plan.markdown");
         assert_eq!(new_document_name("Plan.txt").unwrap(), "Plan.txt.md");
         assert_eq!(new_document_name("   "), Err(NameError::Empty));
-        assert_eq!(new_document_name("con"), Err(NameError::Reserved("con".into())));
+        assert_eq!(
+            new_document_name("con"),
+            Err(NameError::Reserved("con".into()))
+        );
         assert!(new_document_name("sub\\Plan").is_err());
         assert_eq!(new_document_text("Plan.md"), "# Plan\n");
         assert_eq!(new_document_text(".md"), "# Untitled\n");

@@ -1,5 +1,4 @@
-//! The Rust-only shell file: the library folders, the interface zoom and the
-//! Editing setting (EDIT-1, `compat/decisions/optional-editing.md`).
+//! The Rust-only shell file: the library folders and the interface zoom.
 //!
 //! The file sits next to `settings.json` and is called `rust-shell.json`. The
 //! .NET settings schema is not touched; the .NET edition never reads this
@@ -20,9 +19,6 @@
 //! Single entries are lenient: a library folder that is not a string, fails
 //! the path gate or repeats an earlier one is dropped, and the list is cut at
 //! [`MAX_LIBRARY_ROOTS`]. An unknown zoom value snaps to the nearest step.
-//! `editingEnabled` is on only when it is the JSON value `true`; any other
-//! value, or no value, keeps editing off (fail closed). A build that does not
-//! know the property drops it when it saves, which turns editing off.
 
 use std::fmt;
 use std::fs::File;
@@ -156,9 +152,6 @@ pub struct ShellPrefs {
     pub library_roots: Vec<String>,
     /// The interface zoom in percent; always one of [`ZOOM_STEPS`].
     pub interface_zoom: u32,
-    /// Settings > Allow editing (EDIT-1). Off by default: the app is then
-    /// read-only.
-    pub editing_enabled: bool,
 }
 
 impl Default for ShellPrefs {
@@ -166,7 +159,6 @@ impl Default for ShellPrefs {
         Self {
             library_roots: Vec::new(),
             interface_zoom: DEFAULT_ZOOM,
-            editing_enabled: false,
         }
     }
 }
@@ -309,7 +301,6 @@ pub fn parse_shell(bytes: &[u8]) -> Result<ParsedShell, ShellParseError> {
         }
         Some(_) => return Err(ShellParseError::WrongType("interfaceZoom")),
     }
-    prefs.editing_enabled = matches!(object.get("editingEnabled"), Some(Value::Bool(true)));
     let schema_version = object
         .get("version")
         .and_then(Value::as_u64)
@@ -328,7 +319,6 @@ pub fn serialize_shell(prefs: &ShellPrefs) -> Vec<u8> {
     object.insert("version".to_owned(), json!(SCHEMA_VERSION));
     object.insert("interfaceZoom".to_owned(), json!(prefs.interface_zoom));
     object.insert("libraryRoots".to_owned(), json!(prefs.library_roots));
-    object.insert("editingEnabled".to_owned(), json!(prefs.editing_enabled));
     let mut text = serde_json::to_vec_pretty(&Value::Object(object)).unwrap_or_default();
     text.push(b'\n');
     text
@@ -651,24 +641,9 @@ mod tests {
         prefs.add_root(r"C:\a").unwrap();
         prefs.add_root(r"\\server\share\b").unwrap();
         prefs.interface_zoom = 125;
-        prefs.editing_enabled = true;
         let parsed = parse_shell(&serialize_shell(&prefs)).unwrap();
         assert_eq!(parsed.prefs, prefs);
         assert_eq!(parsed.schema_version, SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn editing_is_off_unless_the_file_says_true() {
-        assert!(!ShellPrefs::default().editing_enabled);
-        assert!(!parse_shell(b"{}").unwrap().prefs.editing_enabled);
-        assert!(parse_shell(br#"{"editingEnabled":true}"#).unwrap().prefs.editing_enabled);
-        for value in ["false", "1", "\"true\"", "null", "{}"] {
-            let text = format!(r#"{{"editingEnabled":{value},"libraryRoots":["C:\\a"]}}"#);
-            let parsed = parse_shell(text.as_bytes()).unwrap();
-            assert!(!parsed.prefs.editing_enabled, "{value}");
-            // A bad value does not cost the library folders.
-            assert_eq!(parsed.prefs.library_roots, [r"C:\a"]);
-        }
     }
 
     #[test]
