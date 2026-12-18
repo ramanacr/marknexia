@@ -368,6 +368,70 @@ impl Library {
         before != self.searches.len()
     }
 
+    /// A document was renamed or moved from `from` to `to` (EDIT-9): its
+    /// favorite and its bookmarks follow it. An entry of `to` that already
+    /// exists wins over the moved one. Returns whether anything changed.
+    pub fn move_document(&mut self, from: &str, to: &str) -> bool {
+        let (Some(old), Some(new)) = (document_key(from), document_key(to)) else {
+            return false;
+        };
+        if old == new {
+            // Only the spelling changed (letter case): keep the entries and
+            // show the new spelling.
+            let mut changed = false;
+            for item in self.favorites.iter_mut().filter(|item| item.key == old) {
+                changed |= item.path != to;
+                to.clone_into(&mut item.path);
+            }
+            for item in self.bookmarks.iter_mut().filter(|item| item.key == old) {
+                changed |= item.path != to;
+                to.clone_into(&mut item.path);
+            }
+            return changed;
+        }
+        let mut changed = false;
+        let target_favorite = self.favorites.iter().any(|item| item.key == new);
+        if target_favorite {
+            let before = self.favorites.len();
+            self.favorites.retain(|item| item.key != old);
+            changed |= before != self.favorites.len();
+        } else {
+            for item in self.favorites.iter_mut().filter(|item| item.key == old) {
+                to.clone_into(&mut item.path);
+                item.key.clone_from(&new);
+                changed = true;
+            }
+        }
+        let existing: Vec<String> = self
+            .bookmarks
+            .iter()
+            .filter(|item| item.key == new)
+            .map(|item| item.anchor.clone())
+            .collect();
+        let before = self.bookmarks.len();
+        self.bookmarks
+            .retain(|item| !(item.key == old && existing.contains(&item.anchor)));
+        changed |= before != self.bookmarks.len();
+        for item in self.bookmarks.iter_mut().filter(|item| item.key == old) {
+            to.clone_into(&mut item.path);
+            item.key.clone_from(&new);
+            changed = true;
+        }
+        changed
+    }
+
+    /// A document was deleted (EDIT-9): its favorite and its bookmarks go.
+    /// Returns whether anything changed.
+    pub fn forget_document(&mut self, path: &str) -> bool {
+        let Some(key) = document_key(path) else {
+            return false;
+        };
+        let before = (self.favorites.len(), self.bookmarks.len());
+        self.favorites.retain(|item| item.key != key);
+        self.bookmarks.retain(|item| item.key != key);
+        before != (self.favorites.len(), self.bookmarks.len())
+    }
+
     /// Empties the search history. Returns whether it had entries.
     pub fn clear_searches(&mut self) -> bool {
         let had = !self.searches.is_empty();
@@ -555,6 +619,50 @@ struct StoredSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_document_keeps_its_favorite_and_bookmarks() {
+        let mut library = Library::new();
+        library.add_favorite("C:\\Docs\\a.md", 1);
+        library.add_bookmark("C:\\Docs\\a.md", "intro", Some("Intro"), 2);
+        library.add_bookmark("C:\\Docs\\a.md", "end", None, 3);
+        library.add_bookmark("C:\\Docs\\b.md", "end", None, 4);
+        assert!(library.move_document("c:/docs/A.md", "C:\\Docs\\c.md"));
+        assert!(library.is_favorite("C:\\Docs\\c.md"));
+        assert!(!library.is_favorite("C:\\Docs\\a.md"));
+        assert!(library.has_bookmark("C:\\Docs\\c.md", "intro"));
+        assert!(library.has_bookmark("C:\\Docs\\c.md", "end"));
+        assert_eq!(library.bookmarks().len(), 3);
+        assert_eq!(library.favorites()[0].path(), "C:\\Docs\\c.md");
+        // Onto a document that has its own entries: those win.
+        assert!(library.move_document("C:\\Docs\\c.md", "C:\\Docs\\b.md"));
+        assert_eq!(
+            library
+                .bookmarks()
+                .iter()
+                .filter(|item| item.path().ends_with("b.md"))
+                .count(),
+            2
+        );
+        assert_eq!(library.bookmarks().len(), 2);
+        // A case-only rename keeps the entry and shows the new spelling.
+        assert!(library.move_document("C:\\Docs\\b.md", "C:\\Docs\\B.md"));
+        assert_eq!(library.favorites()[0].path(), "C:\\Docs\\B.md");
+        assert!(!library.move_document("relative.md", "C:\\x.md"));
+        assert!(!library.move_document("C:\\none.md", "C:\\x.md"));
+    }
+
+    #[test]
+    fn a_deleted_document_leaves_the_library() {
+        let mut library = Library::new();
+        library.add_favorite("C:\\Docs\\a.md", 1);
+        library.add_bookmark("C:\\Docs\\a.md", "intro", None, 2);
+        library.add_bookmark("C:\\Docs\\b.md", "intro", None, 3);
+        assert!(library.forget_document("c:/docs/a.md"));
+        assert!(library.favorites().is_empty());
+        assert_eq!(library.bookmarks().len(), 1);
+        assert!(!library.forget_document("c:/docs/a.md"));
+    }
 
     #[test]
     fn favorites_are_unique_per_document_and_toggle() {

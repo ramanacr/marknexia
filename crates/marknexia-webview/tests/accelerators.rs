@@ -71,6 +71,26 @@ fn dotnet_command_accelerators_leave_the_document() {
 }
 
 #[test]
+fn editing_chords_leave_the_document() {
+    const VK_E: u16 = 0x45;
+    const VK_N: u16 = 0x4E;
+    const VK_S: u16 = 0x53;
+    const VK_F2: u16 = 0x71;
+    for (key, ctrl) in [(VK_E, true), (VK_S, true), (VK_N, true), (VK_F2, false)] {
+        let chord = ShellAccelerator::from_key(key, ctrl, false, false).expect("editing chord");
+        assert_eq!((chord.ctrl, chord.shift, chord.alt), (ctrl, false, false));
+        // With Shift or Alt the keys stay with the document.
+        assert!(ShellAccelerator::from_key(key, ctrl, true, false).is_none());
+        assert!(ShellAccelerator::from_key(key, ctrl, false, true).is_none());
+    }
+    // Without Ctrl the letters are typing in a page form field.
+    for key in [VK_E, VK_S, VK_N] {
+        assert!(ShellAccelerator::from_key(key, false, false, false).is_none());
+    }
+    assert!(ShellAccelerator::from_key(VK_F2, true, false, false).is_none());
+}
+
+#[test]
 fn interface_zoom_chords_leave_the_document() {
     const VK_0: u16 = 0x30;
     const VK_NUMPAD0: u16 = 0x60;
