@@ -13,9 +13,9 @@ Scope: `crates/marknexia-win32` chrome colours and design tokens; from phase P5 
 | D-1 | Replace the approved "metallic radium" dark palette and the cyan light accent with the spec's palette (section 3) | Yes |
 | D-2 | Integrated title band with tabs and a menu strip outside high contrast (phase P6) | Yes, after phases P1 to P5 (spec recommendation) |
 | D-3 | List rows and dialog buttons 36 DIPs; toolbar (chrome) buttons keep the 44-DIP hit area | Yes (applies from phases P4 and P7) |
-| D-4 | "Open file in new tab" button after the tabs | Optional, not planned (spec recommendation) |
+| D-4 | "Open file in new tab" button after the tabs | Optional, not planned (spec recommendation); built in P8 at the owner's request (UI-56) |
 | D-5 | Favorite and Side by side toggles in the document header | Yes (spec recommendation) |
-| D-6 | Preview card in Reading preferences | Optional, not planned (spec recommendation) |
+| D-6 | Preview card in Reading preferences | Optional, not planned (spec recommendation); built in P8 at the owner's request (UI-59) |
 | D-7 | Dark popup menus through the undocumented `SetPreferredAppMode` | No: documented APIs only; popup menus stay system menus |
 | D-8 | Tagline 2042 leaves the command bar (home page and About keep it) | Yes (spec recommendation) |
 
@@ -31,7 +31,7 @@ Each phase is one pull request with all native gates green.
 6. **P5 Document CSS layer and home page**: one appended CSS layer, recorded as a `parity-asset-patch` block in this file (UI-27 to UI-30).
 7. **P6a Menu strip, P6b Integrated frame, P6c Mica band** (D-2): behind a frame-mode check; high contrast keeps the classic frame; P6c makes the band transparent (Mica) with a DirectComposition tab strip where allowed, else the P6b opaque band.
 8. **P7 Dialogs**: shared dialog look, 36-DIP buttons (D-3), toggles, Reading preferences and About (UI-49 to UI-55).
-9. **P8 Motion and finishing**: transitions gated by Windows animation settings and Reduce motion.
+9. **P8 Motion and finishing**: transitions gated by Windows animation settings and Reduce motion, the new-tab button (D-4), the header toggles (D-5) and the preview card (D-6) (UI-56 to UI-59).
 
 ## Observable differences
 
@@ -93,15 +93,29 @@ Each phase is one pull request with all native gates green.
 | UI-54 | Dialog controls in the dark themes (P7) — proposed — requires Task 8 approval | System light visual styles inside dialogs in every theme. | Dark and Dusk: drop-down lists use `DarkMode_CFD`, edits, list boxes and list views `DarkMode_Explorer` (the theme classes the shell already uses for its own fields and lists); list views take `sheet` and `text` (`LVM_SETBKCOLOR`, `LVM_SETTEXTBKCOLOR`, `LVM_SETTEXTCOLOR`). Light and Sepia keep the default visual styles. |
 | UI-55 | Dialogs follow DPI and colour changes (P7) — proposed — requires Task 8 approval | Not applicable (system colours only). | `WM_DPICHANGED`, `WM_SETTINGCHANGE`, `WM_SYSCOLORCHANGE` and `WM_THEMECHANGED` let the dialog manager act first, then re-apply the look (fonts, 36-DIP buttons, footer, colours) and repaint. High contrast turned on or off while a dialog is open switches between the system colours and the tokens; a Windows light/dark change applies to dialogs opened after the shell has applied it. |
 
+| UI-56 | "Open file in new tab" button (P8, D-4, spec 5.2) — proposed — requires Task 8 approval | No button: Ctrl+T and File > Open only. | A button right after the last tab pill: the Fluent `E710` glyph in `text` on a 32-DIP face, centred in a 44-DIP slot that the tab row reserves at its end (`accessibility::tab_row_extent`, `new_tab_slot`). Hover `deck_hover` (faded in `fast`), pressed `deck_pressed`, the 2-DIP `primary` focus ring; on the Mica band the face is the band's alpha fill; high contrast: a Highlight frame on hover, the plus in WindowText. It is painted by the tab strip in all three paint paths (Direct2D, the DirectComposition strip, GDI), so it works in the classic frame, the opaque integrated band and the Mica band. Pointer: press and release inside the slot. Keyboard: a Tab stop inside the strip after the tabs (Shift+Tab back to the tabs); Enter or Space opens the picker. UI Automation: a Button child of "Document tabs" named "Open file in new tab", AutomationId 2079, accelerator "Ctrl+T", Invoke pattern. Tooltip "Open file in new tab (Ctrl+T)". It runs the Ctrl+T command (the file picker). |
+| UI-57 | Document header toggles (P8, D-5, spec 5.6) — proposed — requires Task 8 approval | Not built (P3 known limit). | Two owner-drawn buttons at the right end of the header row, after the path: "Favorite document" (id 2068; `E734` off, `E735` on in `primary`) and "Side by side" (id 2069; `E89A`, a `selection` face when on). 28-DIP faces in 36-DIP targets, 4-DIP corners, hover `sheet_subtle` (faded in `fast`), pressed `deck_hover`, the 2-DIP `primary` focus ring; high contrast: a Highlight face with HighlightText when on, a Highlight frame on hover. The path plans its segments in the room left of them (`breadcrumb::header_toggle_slots`). Tab stops after the crumbs; Enter or Space toggles. UI Automation: Buttons with the Toggle pattern; Toggle runs the menu command. Tooltips "Favorite document (Ctrl+D)" and "Side by side (Ctrl+\\)". The toggle state follows the menu checks, so Ctrl+D, Ctrl+\\, the menus and the toggles always agree. |
+| UI-58 | Chrome motion (P8, spec 3.9) — proposed — requires Task 8 approval | P2: only the tab strip's thread slide and tab hover fades moved; everything else changed at once. | One animation clock per window (`window/anim.rs`, 15-ms timer only while a transition runs). Added: hover fades (`fast` in, 0.6 times out) on the owner-drawn chrome buttons (toolbar, sidebar row actions, find bar buttons, diagnostics close, crumbs, the header toggles) and the new-tab button; the sidebar view selector's selected face slides between segments (`normal`, decelerate); the find bar reveal from 0 to 44 DIPs (`slow`, decelerate; it hides at once) and the sidebar show (`slow`) and hide (0.6 times, accelerate), where the layout takes a share of the bar's height or the pane's width and the shell lays out again on each tick. Motion runs only with Windows client-area animations on and Reading preferences "Reduce motion" off (`anim::motion_allowed`); otherwise, and in high contrast with either one off, the final state is drawn at once and no timer runs; turning motion off ends running transitions in their final state. No custom motion colours: the fades blend the same role colours as before. A window whose clock runs has the `MarknexiaMotion` property (used by the native gate). |
+| UI-59 | Reading preferences preview card (P8, D-6, spec 5.11) — proposed — requires Task 8 approval | Not built (P7 known limit). | An owner-drawn static (id 309, UIA name "Preview", not a Tab stop) under the Text group, 64 dialog units (about 120 DIPs) high; the dialog grows by 70 units. It shows two sample lines in the body font (Segoe UI Variable Text or Segoe UI, Georgia, Verdana), text size and line spacing chosen now (16 px scaled by the text size and the DPI) on a `sheet` card with a `hairline` edge and 8-DIP corners; it repaints when the font, size or spacing list changes and on Restore defaults. High contrast: Window, WindowText and a WindowText frame. The reading width and the theme do not change the preview. |
+
+## Known limits of P8
+
+* The outline's current-heading node (UI-23) still moves at once; the node is drawn per list row, so a move between rows is not animated.
+* Hover fades are not added to the menu strip items, the caption buttons of the integrated frame, or the dialog buttons and toggles (they change state at once, as in P6 and P7).
+* The find bar hides at once (only the reveal is animated).
+* During the sidebar slide the pane's controls are laid out at each width; at the narrowest widths they are clipped for a few frames.
+* Ctrl+D and Ctrl+\\ keep the toggles in sync through the same commands as the menu items; the native gate posts the menu commands instead of sending the keys.
+* All motion, the new-tab button in the three band modes, the toggles in the four themes and high contrast, the preview card at 100/150/200 %, and Narrator are manual checks for the owner.
+
 ## Known limits of P7
 
 * Drop-down lists stay system combo boxes with the visual styles of UI-54: no owner-drawn field, no `E70D` chevron and no theme swatch (spec 5.11 item 6).
-* The Reading preferences preview card (D-6, optional) is not built; the spec lists it under P8.
+* The Reading preferences preview card (D-6, optional) is not built; the spec lists it under P8. P8 builds it (UI-59).
 * Search documents keeps its list view rows, query field and status line; the 52-DIP two-line result rows and the indeterminate thread bar (spec 5.11) are not built. Collections rows are one line of 36 DIPs, not the spec's 52-DIP two-line rows.
 * "Keyboard shortcuts" (Help), "up to date" and the error notices stay system message boxes, and the folder picker is the system common dialog: they cannot take the look.
 * The list view column header in Search documents keeps the light visual style in Dark and Dusk.
 * Dialogs keep Segoe UI 9 pt (not Segoe UI Variable Text) so that dialog units do not change.
-* Button and toggle hover states change at once (P8 adds fades).
+* Button and toggle hover states change at once (P8 adds fades to the chrome buttons, not to the dialog buttons; see the P8 known limits).
 * Every dialog in the four themes and high contrast, DPI 100/150/200 %, keyboard and Narrator are manual checks for the owner; the native gates check IDs, names, tab order and the 36-DIP heights.
 
 ## Known limits of P6c
@@ -136,7 +150,7 @@ Each phase is one pull request with all native gates green.
 
 ## Known limits of P4
 
-* The segment slide and the outline's current-node move run at once; their animations are left to phase P8.
+* The segment slide and the outline's current-node move run at once; their animations are left to phase P8. P8 adds the segment slide (UI-58); the node move stays instant (P8 known limits).
 * The outline's "current" row (from the reading position) and the list's selection (from a click or the keyboard) are kept apart: after a jump they are the same row, but a reader who selects a row with the keyboard and then scrolls sees two `selection` pills until the selection moves. Moving the list selection with the reading position would change what Copy heading anchor copies and what UI Automation reports as selected, so it is not done.
 * The current heading is the heading of the newest scroll report; before the first report of a document (and for pages without headings) no row is current.
 * The heading texts keep their .NET capitals ("Document Map"); spec section 3.6 asks for sentence case ("Document map"). The texts are shared with `chrome_model` tests and the parity notes, so the change is left to the owner (Task 8).
@@ -153,14 +167,14 @@ Each phase is one pull request with all native gates green.
 * One document header serves both panes in side-by-side reading; the spec's per-pane header (5.10) is not built. The focused pane shows the thread along its top edge instead.
 * The sheet's rounded corner shows only while a sheet row (find bar, header or diagnostics) is at the top of the sheet. Pages without a document (the start page, the handbook) have no header row, and the rectangular WebView2 window covers the corner there. Without Direct2D the corner is square.
 * The sheet's `hairline` edge is the corner arc only; below it the sheet and the deck (or the sidebar's splitter line) meet without a drawn line.
-* The optional D-5 header buttons (Favorite, Side by side) are not part of P3.
-* The find bar reveal animation and other P3 transitions run at once until phase P8.
+* The optional D-5 header buttons (Favorite, Side by side) are not part of P3. P8 builds them (UI-57).
+* The find bar reveal animation and other P3 transitions run at once until phase P8. P8 adds the reveal and the crumb hover fades (UI-58).
 * CHROME-16 in `shell-chrome-differences.md` (24-DIP status bar) and the "Target size" note in `sidebar-filter-breadcrumb.md` (32-DIP breadcrumb row, now 36 DIPs with 28-DIP crumbs) still describe the earlier sizes; UI-14 and UI-15 supersede them for the Rust edition once approved.
 
 ## Known limits of P2
 
 * The Theme drop-down rows keep the 44-DIP height (chrome target) instead of the spec's 32 DIPs, and the drop-down list keeps the system list window (no E3 rounded popup).
-* Hover fades run in the tab strip only. The command-bar buttons, the Theme field and the lists change state at once until phase P8 ("hover fades everywhere").
+* Hover fades run in the tab strip only. The command-bar buttons, the Theme field and the lists change state at once until phase P8 ("hover fades everywhere"). P8 adds fades to the owner-drawn buttons (UI-58); the Theme field and the list rows still change at once.
 * The Theme field paints over the combo box after the combo box's own repaints (focus, clicks, keys, selection). A system repaint that the field does not see can show the system field until the next paint.
 * CHROME-2 (4) and CHROME-19 in `shell-chrome-differences.md` still describe the "Theme: " prefix and the visible tagline; UI-8 and UI-11 supersede them for the Rust edition once approved.
 

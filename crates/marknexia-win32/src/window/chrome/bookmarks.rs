@@ -492,11 +492,17 @@ pub(super) fn run_home_link(hwnd: HWND, link: HomeLink) {
     }
 }
 
+/// Whether the document at `active` is a favorite (the menu check and the
+/// header toggle, D-5).
+pub(super) fn is_favorite(active: Option<&std::path::Path>) -> bool {
+    active.is_some_and(|path| {
+        with_store(|store| store.library.is_favorite(&path.to_string_lossy())).unwrap_or(false)
+    })
+}
+
 /// `sync_ui`: the menu items follow the active document.
 pub(super) fn sync_menu(menu: HMENU, active: Option<&std::path::Path>) {
-    let favorite = active.is_some_and(|path| {
-        with_store(|store| store.library.is_favorite(&path.to_string_lossy())).unwrap_or(false)
-    });
+    let favorite = is_favorite(active);
     let enabled = if active.is_some() {
         MF_ENABLED
     } else {

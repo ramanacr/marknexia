@@ -542,7 +542,7 @@ impl WorkerLink {
 pub(super) struct ChromeState {
     link: WorkerLink,
     worker_results: mpsc::Receiver<WorkerResult>,
-    controls: Option<ChromeControls>,
+    pub(super) controls: Option<ChromeControls>,
     store: Option<SettingsStore>,
     /// The Rust-only file next to the settings: library folders and zoom.
     shell: Option<ShellStore>,
@@ -1155,6 +1155,8 @@ pub(super) fn install(
             (sidebar_controls.splitter, "Drag to resize sidebar"),
             (sidebar_controls.copy_anchor, "Copy anchor"),
             (sidebar_controls.reveal, "Reveal in File Explorer"),
+            (breadcrumb_controls.favorite, crumbs::FAVORITE_TIP),
+            (breadcrumb_controls.side_by_side, crumbs::SIDE_BY_SIDE_TIP),
         ],
     );
     let (store, notice) = match settings_bridge::open() {
@@ -1166,6 +1168,16 @@ pub(super) fn install(
     // tab strip becomes a DirectComposition window (phase 6c, UI-46),
     // before anything else holds its handle.
     super::adopt_composited_tab_strip(hwnd, instance, state, settings.use_integrated_frame);
+    // D-4: the new-tab button's tooltip is a rectangle of the (final) tab
+    // strip.
+    if let Some(strip) = state
+        .try_borrow()
+        .ok()
+        .and_then(|state| state.controls)
+        .map(|controls| controls.tabs)
+    {
+        toolbar::add_new_tab_tool(strip);
+    }
     // The library and the interface zoom (Rust edition only): the zoom is
     // known before the first fonts and layout.
     let shell_notice = state
@@ -1222,7 +1234,10 @@ pub(super) fn install(
         ]
         .into_iter()
         .chain(controls.breadcrumb.crumbs)
-        {
+        .chain([
+            controls.breadcrumb.favorite,
+            controls.breadcrumb.side_by_side,
+        ]) {
             style::track_hover(button, style::HoverKind::Button);
         }
         for list in [controls.sidebar.outline, controls.sidebar.recent] {
@@ -1292,6 +1307,12 @@ pub(super) fn reorder_controls(hwnd: HWND) {
 /// repository (.NET `RestoreSavedRepositoryRootAsync`); then show state.
 pub(super) fn after_startup(hwnd: HWND, state: &Rc<RefCell<AppState>>, document_mode: bool) {
     annotate_controls(state);
+    if let Ok(state) = state.try_borrow() {
+        super::anim::set_allowed(super::anim::motion_allowed(
+            super::animations_enabled(),
+            state.chrome.reading().reduce_motion,
+        ));
+    }
     // The find bar exists now (`input::initialize` runs after `install`).
     let fonts = state
         .try_borrow()
@@ -1550,11 +1571,20 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
     if key == VK_TAB.0 {
         return move_focus(hwnd, shift);
     }
+    // D-4: Enter or Space on the focused new-tab button opens a file in a
+    // new tab, as Ctrl+T.
+    if (key == VK_RETURN.0 || key == VK_SPACE.0)
+        && crate::accessibility::native::new_tab_focused()
+        && super::input::tab_strip_window() == Some(msg.hwnd)
+    {
+        super::input::open_in_new_tab(hwnd);
+        return true;
+    }
     if key == VK_RETURN.0 {
         // Space presses a breadcrumb button natively; Enter does the same.
         // SAFETY: reads this thread's focus window and its control id.
         let focused = unsafe { GetFocus() };
-        let slot = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(focused) }
+        let id = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(focused) }
             .ok()
             .filter(|parent| *parent == hwnd)
             .and_then(|_| {
@@ -1562,8 +1592,15 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
                     windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(focused)
                 })
                 .ok()
-            })
-            .and_then(crumbs::crumb_slot);
+            });
+        // D-5: Enter presses a header toggle as Space does.
+        if id.is_some_and(crumbs::is_toggle) {
+            /// `BM_CLICK`.
+            const BM_CLICK: u32 = 0x00F5;
+            send(focused, BM_CLICK, 0, 0);
+            return true;
+        }
+        let slot = id.and_then(crumbs::crumb_slot);
         if let Some(slot) = slot {
             run_action(hwnd, ChromeAction::RevealCrumb(slot));
             return true;
@@ -2062,6 +2099,13 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         _ if clicked && crumbs::crumb_slot(id).is_some() => {
             ChromeAction::RevealCrumb(id - crumbs::ID_CRUMB_FIRST)
         }
+        // D-5: the header toggles run the menu items' commands.
+        crumbs::ID_FAVORITE_TOGGLE if clicked => {
+            ChromeAction::Command(ChromeCommand::ToggleFavorite)
+        }
+        crumbs::ID_SIDE_BY_SIDE_TOGGLE if clicked => {
+            ChromeAction::Command(ChromeCommand::ToggleSideBySide)
+        }
         ID_DIAGNOSTIC_CLOSE if clicked => ChromeAction::DismissDiagnostic,
         ID_THEME if code == CBN_SELCHANGE => {
             let selected = send(HWND(lparam.0 as *mut c_void), CB_GETCURSEL, 0, 0).0;
@@ -2275,7 +2319,8 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             | ID_COPY_ANCHOR
             | ID_REVEAL
             | ID_THEME
-    ) || crumbs::crumb_slot(id).is_some())
+    ) || crumbs::crumb_slot(id).is_some()
+        || crumbs::is_toggle(id))
         && toolbar::button_face(id, false).is_none()
     {
         return None;
@@ -2362,6 +2407,9 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
                 dpi,
                 crumb_label.as_deref().unwrap_or(""),
             );
+        }
+        (toggle, _) if crumbs::is_toggle(toggle) => {
+            crumbs::draw_toggle(item, theme, colors, fonts.0, dpi);
         }
         (ID_OUTLINE, _) => sidebar::draw_outline_item(item, theme, colors, row_fonts, dpi),
         (ID_RECENT, _) => sidebar::draw_recent_item(item, theme, colors, row_fonts, dpi),
@@ -3131,13 +3179,77 @@ fn move_focus(hwnd: HWND, backward: bool) -> bool {
             }
             Some(child)
         };
+        // D-4: inside the tab strip, Tab goes from the tabs to the "Open
+        // file in new tab" button, Shift+Tab back; Shift+Tab into the strip
+        // lands on the button.
+        let strip = super::input::tab_strip_window();
+        if let Some(strip) = strip.filter(|strip| current == Some(*strip)) {
+            if !backward
+                && !crate::accessibility::native::new_tab_focused()
+                && new_tab_shown(hwnd, strip)
+            {
+                crate::accessibility::native::set_new_tab_focused(true);
+                new_tab_focus_moved(hwnd, strip);
+                return true;
+            }
+            if backward && crate::accessibility::native::new_tab_focused() {
+                crate::accessibility::native::set_new_tab_focused(false);
+                new_tab_focus_moved(hwnd, strip);
+                return true;
+            }
+        }
         match GetNextDlgTabItem(hwnd, current, backward) {
             Ok(next) => {
+                if Some(next) == strip {
+                    crate::accessibility::native::set_new_tab_focused(
+                        backward && new_tab_shown(hwnd, next),
+                    );
+                }
                 let _ = SetFocus(Some(next));
                 true
             }
             Err(_) => false,
         }
+    }
+}
+
+/// The new-tab button fits in the strip `strip` now (D-4).
+fn new_tab_shown(hwnd: HWND, strip: HWND) -> bool {
+    let mut client = windows::Win32::Foundation::RECT::default();
+    // SAFETY: plain query of this thread's tab strip.
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(strip, &mut client) }
+        .is_err()
+    {
+        return false;
+    }
+    // SAFETY: plain DPI query.
+    let dpi = crate::zoom::chrome_dpi(
+        unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(strip) }.max(96),
+    );
+    let count = state_of(hwnd).map_or(0, |state| {
+        crate::reentry::read(&state, |state| Rc::clone(&state.portable))
+            .and_then(|portable| crate::reentry::read(&portable, |app| app.tabs().tabs().len()))
+            .unwrap_or(0)
+    });
+    crate::accessibility::new_tab_slot(
+        client.right - client.left,
+        count,
+        i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
+        i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44),
+    )
+    .is_some()
+}
+
+/// The strip's focus moved between its tabs and the new-tab button: repaint
+/// the focus ring and tell UI Automation clients (D-4).
+fn new_tab_focus_moved(hwnd: HWND, strip: HWND) {
+    // SAFETY: repaint request for this thread's tab strip.
+    let _ = unsafe { InvalidateRect(Some(strip), None, false) };
+    let provider = state_of(hwnd)
+        .and_then(|state| crate::reentry::read(&state, |state| state.accessibility.clone()))
+        .flatten();
+    if let Some(provider) = provider {
+        provider.notify_focused();
     }
 }
 
@@ -3584,6 +3696,17 @@ pub(super) fn refresh_reading(hwnd: HWND) {
             state.chrome.reading(),
         )
     };
+    // Spec 3.9: the chrome's motion follows "Reduce motion" and the
+    // Windows animation setting (UI-58).
+    let allowed = super::anim::motion_allowed(super::animations_enabled(), reading.reduce_motion);
+    let was_allowed = super::anim::allowed();
+    super::anim::set_allowed(allowed);
+    if was_allowed && !allowed {
+        // A layout transition that was cut short ends in the final layout.
+        // SAFETY: plain query of this thread's window.
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96);
+        super::reflow(hwnd, dpi);
+    }
     if let Some(session) = take_session(&state) {
         for tab in tabs {
             if let Some(host) = session.host(tab) {
@@ -4227,6 +4350,13 @@ fn sync_ui(hwnd: HWND) {
     if let Some(menu) = controls.menu {
         bookmarks::sync_menu(menu, snapshot.active_path.as_deref());
     }
+    // D-5: the Favorite toggle follows the menu check (Ctrl+D, the menu or
+    // the toggle itself).
+    crumbs::sync_toggles(
+        &controls.breadcrumb,
+        Some(bookmarks::is_favorite(snapshot.active_path.as_deref())),
+        None,
+    );
     send(controls.toolbar.theme, CB_SETCURSEL, theme_index(theme), 0);
     if let Some(selector) = snapshot.selector {
         sidebar::select_mode(selector, snapshot.mode);
@@ -4287,6 +4417,8 @@ mod tests {
             super::crumbs::ID_CRUMB_FIRST + 5,
             super::crumbs::ID_CRUMB_FIRST + 6,
             super::crumbs::ID_CRUMB_DOCUMENT,
+            super::crumbs::ID_FAVORITE_TOGGLE,
+            super::crumbs::ID_SIDE_BY_SIDE_TOGGLE,
             super::super::COMMAND_OPEN_ID,
             ID_SELECTOR,
             ID_TOGGLE_SIDEBAR,

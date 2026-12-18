@@ -73,7 +73,7 @@ use crate::{
     accessibility::{
         self, TabHit,
         native::{NativeAccessibility, SelectTab, is_uia_root_request},
-        tab_slot, tabs_extent,
+        tab_slot,
     },
     app::{AppState as PortableAppState, FocusSurface},
     documents::{
@@ -1444,6 +1444,13 @@ unsafe extern "system" fn window_proc(
             reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
             LRESULT(0)
         }
+        // The shell's layout transitions (find bar reveal, sidebar show
+        // and hide; UI-58): each tick lays the shell out again.
+        WM_TIMER if wparam.0 == anim::TIMER_ID => {
+            anim::on_timer(hwnd);
+            reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
+            LRESULT(0)
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
             update_theme(hwnd);
             reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
@@ -1507,6 +1514,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            anim::forget(hwnd);
             if let Some(state) = unsafe { app_state_handle(hwnd) } {
                 close_state(&state);
             }
@@ -1607,6 +1615,11 @@ unsafe extern "system" fn tab_proc(
         // The focus rectangle follows real keyboard focus, and UIA clients
         // hear focus land on the selected tab.
         WM_SETFOCUS | WM_KILLFOCUS => {
+            if message == WM_KILLFOCUS {
+                // Focus comes back to the tabs, not the new-tab button
+                // (D-4), unless Shift+Tab brings it back (`chrome`).
+                accessibility::native::set_new_tab_focused(false);
+            }
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             if message == WM_SETFOCUS
                 && let Ok(parent) =
@@ -1652,10 +1665,12 @@ fn tab_strip_passes_through(hwnd: HWND, lparam: LPARAM) -> bool {
     if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
         return false;
     }
-    let extent = tabs_extent(
-        client.right,
-        count,
-        i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
+    let max_tab = i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX);
+    let button = i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44);
+    // The tabs and the new-tab button after them (D-4) keep their points.
+    let extent = accessibility::new_tab_slot(client.right, count, max_tab, button).map_or_else(
+        || accessibility::tab_row_extent(client.right, count, max_tab, button),
+        |(_, right)| right,
     );
     crate::frame::tab_strip_passes_through(
         point.x,
@@ -1706,6 +1721,8 @@ fn paint_tabs(hwnd: HWND) {
             !state.chrome.reading().reduce_motion,
         )
     };
+    // The other animated chrome reads the setting from the clock.
+    anim::set_allowed(motion);
     if !motion {
         // Motion turned off: every running transition ends at once.
         anim::stop(hwnd);
@@ -1736,12 +1753,11 @@ fn paint_tabs(hwnd: HWND) {
             (colors.deck, colors.raised)
         };
         let width = client.right - client.left;
-        let extent = tabs_extent(
-            width,
-            count,
-            i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
-        );
         let minimum = i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44);
+        let max_tab = i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX);
+        // D-4: the tabs leave room for the "Open file in new tab" button.
+        let extent = accessibility::tab_row_extent(width, count, max_tab, minimum);
+        let new_tab_slot = accessibility::new_tab_slot(width, count, max_tab, minimum);
         let hot_hit =
             hot.and_then(|x| accessibility::hit_test_tab(extent, client.bottom, minimum, count, x));
         let hot_index = match hot_hit {
@@ -1832,6 +1848,10 @@ fn paint_tabs(hwnd: HWND) {
         if thread.is_none() {
             TAB_THREAD.with(|slide| slide.set(None));
         }
+        let new_tab = new_tab_face(hwnd, new_tab_slot, client.bottom, hot, dpi, motion);
+        if let Some(button) = &new_tab {
+            update_new_tab_tool(hwnd, &button.slot);
+        }
         let thread_color = native_color(style::indicator(theme, colors));
         let hairline = native_color(colors.hairline);
         // The E2 lower stroke: 8 % of the text colour over `raised`.
@@ -1856,7 +1876,9 @@ fn paint_tabs(hwnd: HWND) {
             close_hover: native_color(colors.deck_pressed),
             theme,
             colors,
-            focus: focus_visible && has_focus,
+            focus: focus_visible && has_focus && !accessibility::native::new_tab_focused(),
+            new_tab_focus: focus_visible && has_focus && accessibility::native::new_tab_focused(),
+            new_tab,
             dpi,
             mica: false,
         };
@@ -1927,6 +1949,9 @@ fn paint_tabs(hwnd: HWND) {
                 let size = node.right - node.left;
                 style::fill_round(dc, &node, thread_color, size);
             }
+        }
+        if let Some(button) = &tab_paint.new_tab {
+            draw_new_tab_gdi(dc, button, &tab_paint);
         }
         if let Some(previous) = previous_font {
             unsafe { SelectObject(dc, previous) };
@@ -2100,6 +2125,10 @@ struct TabPaint {
     colors: crate::theme::Palette,
     /// The selected pill shows the keyboard focus ring.
     focus: bool,
+    /// The new-tab button shows the keyboard focus ring (D-4).
+    new_tab_focus: bool,
+    /// The "Open file in new tab" button after the last tab (D-4).
+    new_tab: Option<NewTabFace>,
     dpi: u32,
     /// The surface is cleared transparent (the band shows Mica): no strip
     /// fill and no rule, hovered pills tinted with alpha.
@@ -2185,6 +2214,172 @@ fn draw_tabs_2d(canvas: &mut render2d::Canvas, faces: &[TabFace], p: &TabPaint) 
             canvas.fill_round(&node, p.thread_color, size / 2 + 1);
         }
     }
+    if let Some(button) = &p.new_tab {
+        draw_new_tab_2d(canvas, button, p);
+    }
+}
+
+/// The "Open file in new tab" button (D-4, UI-56) as `paint_tabs` draws
+/// it: the 44-DIP target after the last tab and its 32-DIP face.
+#[derive(Clone, Copy)]
+struct NewTabFace {
+    slot: RECT,
+    face: RECT,
+    /// The hover amount (0 to 1, the `fast` fade).
+    amount: f32,
+    hot: bool,
+    pressed: bool,
+}
+
+/// The animation clock key of the new-tab button's hover fade.
+const NEW_TAB_HOVER_KEY: u64 = 2;
+
+/// The new-tab button for this paint, with its hover fade (spec 3.9
+/// `fast`; out at 0.6 times, accelerate). `None` when it does not fit.
+fn new_tab_face(
+    hwnd: HWND,
+    slot: Option<(i32, i32)>,
+    height: i32,
+    hot_x: Option<i32>,
+    dpi: u32,
+    motion: bool,
+) -> Option<NewTabFace> {
+    let Some((left, right)) = slot else {
+        NEW_TAB_HOVER_SHOWN.with(|shown| shown.set(false));
+        return None;
+    };
+    let slot = RECT {
+        left,
+        top: 0,
+        right,
+        bottom: height,
+    };
+    let hot = hot_x.is_some_and(|x| x >= left && x < right);
+    if NEW_TAB_HOVER_SHOWN.with(|shown| shown.replace(hot)) != hot {
+        let (from, to, duration, curve) = if hot {
+            (0.0, 1.0, motion::FAST, motion::DECELERATE)
+        } else {
+            (1.0, 0.0, motion::exit(motion::FAST), motion::ACCELERATE)
+        };
+        anim::start(hwnd, NEW_TAB_HOVER_KEY, from, to, duration, curve, motion);
+    }
+    let amount = anim::value(hwnd, NEW_TAB_HOVER_KEY)
+        .filter(|_| motion)
+        .unwrap_or(if hot { 1.0 } else { 0.0 });
+    Some(NewTabFace {
+        slot,
+        face: tab_look::new_tab_face(&slot, dpi),
+        amount,
+        hot,
+        pressed: input::new_tab_pressed() && hot,
+    })
+}
+
+/// The new-tab button through Direct2D: a `deck_hover` face faded in on
+/// hover (`deck_pressed` pressed; alpha on Mica), the `E710` glyph in
+/// `text`, and the 2-DIP `primary` focus ring. High contrast: a Highlight
+/// frame on hover, the glyph in ButtonText.
+fn draw_new_tab_2d(canvas: &mut render2d::Canvas, button: &NewTabFace, p: &TabPaint) {
+    let high_contrast = p.theme == EffectiveTheme::HighContrast;
+    let radius = canvas.px(crate::theme::radius::BUTTON);
+    if high_contrast {
+        if button.hot || button.pressed {
+            canvas.stroke_round(
+                &button.face,
+                native_color(ColorSpec::System(SystemColorRole::Highlight)),
+                radius,
+                1,
+            );
+        }
+    } else if button.pressed {
+        canvas.fill_round(&button.face, p.close_hover, radius);
+    } else if p.mica {
+        canvas.fill_round_alpha(&button.face, p.hover, radius, button.amount);
+    } else if button.amount > 0.0 {
+        canvas.fill_round(
+            &button.face,
+            tab_look::mix(p.strip, p.hover, button.amount),
+            radius,
+        );
+    }
+    canvas.glyph(
+        '\u{E710}',
+        &button.face,
+        native_color(p.colors.text),
+        crate::theme::type_scale::ICON.size,
+    );
+    if p.new_tab_focus {
+        let outset = canvas.px(1);
+        canvas.focus_ring(
+            &style::inset(&button.face, -outset, -outset),
+            p.focus_color,
+            radius + outset,
+        );
+    }
+}
+
+/// The new-tab button without Direct2D: the face, a plus drawn with two
+/// bars, and a dotted focus rectangle.
+fn draw_new_tab_gdi(dc: HDC, button: &NewTabFace, p: &TabPaint) {
+    let high_contrast = p.theme == EffectiveTheme::HighContrast;
+    let px = |value: u32| i32::try_from(chrome::dip(value, p.dpi)).unwrap_or(0);
+    if high_contrast {
+        if button.hot || button.pressed {
+            style::frame_round(
+                dc,
+                &button.face,
+                native_color(ColorSpec::System(SystemColorRole::Highlight)),
+                px(6),
+            );
+        }
+    } else if button.pressed {
+        style::fill_round(dc, &button.face, p.close_hover, px(6));
+    } else if button.amount > 0.0 {
+        style::fill_round(
+            dc,
+            &button.face,
+            tab_look::mix(p.strip, p.hover, button.amount),
+            px(6),
+        );
+    }
+    let glyph = native_color(p.colors.text);
+    let cx = (button.face.left + button.face.right) / 2;
+    let cy = (button.face.top + button.face.bottom) / 2;
+    let arm = px(6);
+    let half = (px(1) / 2).max(0);
+    let bar = px(1).max(1);
+    fill(
+        dc,
+        &RECT {
+            left: cx - arm,
+            top: cy - half,
+            right: cx + arm,
+            bottom: cy - half + bar,
+        },
+        glyph,
+    );
+    fill(
+        dc,
+        &RECT {
+            left: cx - half,
+            top: cy - arm,
+            right: cx - half + bar,
+            bottom: cy + arm,
+        },
+        glyph,
+    );
+    if p.new_tab_focus {
+        let _ = unsafe { DrawFocusRect(dc, &style::inset(&button.face, -px(1), -px(1))) };
+    }
+}
+
+/// Keeps the new-tab button's tooltip on its slot (the strip's own tool,
+/// `toolbar::add_new_tab_tool`).
+fn update_new_tab_tool(strip: HWND, slot: &RECT) {
+    let previous = NEW_TAB_TOOL_RECT.with(|shown| shown.replace(Some(*slot)));
+    if previous != Some(*slot) {
+        toolbar::move_new_tab_tool(strip, slot);
+    }
 }
 
 /// The thread's slide state: the selected tab it marks, where the running
@@ -2211,6 +2406,10 @@ thread_local! {
     static TAB_HOVER_SHOWN: Cell<Option<TabId>> = const { Cell::new(None) };
     /// The thread's slide between selected tabs.
     static TAB_THREAD: Cell<Option<ThreadSlide>> = const { Cell::new(None) };
+    /// The new-tab button was painted as hovered last time (D-4).
+    static NEW_TAB_HOVER_SHOWN: Cell<bool> = const { Cell::new(false) };
+    /// The new-tab button's tooltip rectangle last set (D-4).
+    static NEW_TAB_TOOL_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
 }
 
 /// Tracks the pointer over the tab strip for the hover look. Reads no
@@ -2407,10 +2606,11 @@ fn select_tab_at(hwnd: HWND, x: i32) {
     if count == 0 {
         return;
     }
-    let width = tabs_extent(
+    let width = accessibility::tab_row_extent(
         i32::try_from(width).unwrap_or(i32::MAX),
         count,
         i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
+        i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44),
     );
     let index = (0..count)
         .find(|index| tab_slot(width, count, *index).is_some_and(|(_, right)| x < right))
@@ -2751,6 +2951,88 @@ fn signal_once(slot: &mut Option<HANDLE>, signaled: &mut bool) {
     }
 }
 
+/// The keys of the shell window's layout transitions (UI-58).
+const FIND_REVEAL_KEY: u64 = 1;
+const SIDEBAR_REVEAL_KEY: u64 = 2;
+
+thread_local! {
+    /// The find bar and sidebar visibility of the last layout.
+    static LAYOUT_SHOWN: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
+}
+
+/// The layout's share of the find bar and the sidebar while they move.
+struct LayoutMotion {
+    find_bar_reveal: u8,
+    sidebar_visible: bool,
+    sidebar_reveal: u8,
+}
+
+/// The find bar reveal (0 to 44 DIPs) and the sidebar show and hide
+/// (spec 3.9 `slow`, UI-58): a change of either starts a transition of the
+/// shell window's clock; each tick lays the shell out again. Without
+/// motion the final layout comes at once.
+fn layout_motion(hwnd: HWND, find_bar: bool, sidebar: bool) -> LayoutMotion {
+    let previous = LAYOUT_SHOWN.with(|shown| shown.replace(Some((find_bar, sidebar))));
+    let allowed = anim::allowed();
+    if let Some((was_find_bar, was_sidebar)) = previous {
+        if find_bar && !was_find_bar {
+            anim::start(
+                hwnd,
+                FIND_REVEAL_KEY,
+                0.0,
+                1.0,
+                motion::SLOW,
+                motion::DECELERATE,
+                allowed,
+            );
+        } else if !find_bar && was_find_bar {
+            // Hidden at once: no transition.
+            anim::start(
+                hwnd,
+                FIND_REVEAL_KEY,
+                1.0,
+                1.0,
+                motion::SLOW,
+                motion::DECELERATE,
+                false,
+            );
+        }
+        if sidebar != was_sidebar {
+            let target = if sidebar { 1.0 } else { 0.0 };
+            let from = anim::value(hwnd, SIDEBAR_REVEAL_KEY).unwrap_or(1.0 - target);
+            let (duration, curve) = if sidebar {
+                (motion::SLOW, motion::DECELERATE)
+            } else {
+                (motion::exit(motion::SLOW), motion::ACCELERATE)
+            };
+            anim::start(
+                hwnd,
+                SIDEBAR_REVEAL_KEY,
+                from,
+                target,
+                duration,
+                curve,
+                allowed,
+            );
+        }
+    }
+    let percent = |amount: f32| (amount.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let find_bar_reveal = anim::value(hwnd, FIND_REVEAL_KEY).map_or(100, percent);
+    match anim::value(hwnd, SIDEBAR_REVEAL_KEY) {
+        // Sliding in or out: the sidebar is laid out at its share.
+        Some(amount) => LayoutMotion {
+            find_bar_reveal,
+            sidebar_visible: true,
+            sidebar_reveal: percent(amount),
+        },
+        None => LayoutMotion {
+            find_bar_reveal,
+            sidebar_visible: sidebar,
+            sidebar_reveal: 100,
+        },
+    }
+}
+
 fn reflow(hwnd: HWND, dpi: u32) {
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
@@ -2783,14 +3065,17 @@ fn reflow(hwnd: HWND, dpi: u32) {
     let (sidebar_width, diagnostics_open) = state.borrow().chrome.layout_inputs();
     let breadcrumb_open = state.borrow().chrome.breadcrumb_visible();
     let app = portable.borrow();
+    let motion = layout_motion(hwnd, app.find_bar_visible(), app.sidebar_visible());
     let layout = ShellLayout::compute(
         ShellLayoutRequest::new(
             client.right.max(0) as u32,
             client.bottom.max(0) as u32,
             actual_dpi,
         )
-        .with_sidebar_visible(app.sidebar_visible())
+        .with_sidebar_visible(motion.sidebar_visible)
+        .with_sidebar_reveal(motion.sidebar_reveal)
         .with_find_bar_visible(app.find_bar_visible())
+        .with_find_bar_reveal(motion.find_bar_reveal)
         .with_sidebar_width(sidebar_width)
         .with_diagnostics_visible(diagnostics_open)
         .with_breadcrumb_visible(breadcrumb_open)

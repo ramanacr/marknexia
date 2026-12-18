@@ -311,7 +311,66 @@ pub(super) fn create_tooltips(
         // The tooltip copies the text during the call.
         send(tooltip, TTM_ADDTOOLW, 0, std::ptr::from_ref(&info) as isize);
     }
+    TOOLTIP.with(|cell| cell.set(tooltip.0 as isize));
     Some(tooltip)
+}
+
+thread_local! {
+    /// The chrome's tooltip window (`create_tooltips`), for the tool of the
+    /// new-tab button, which is a rectangle of the tab strip.
+    static TOOLTIP: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// The id of the new-tab button's tool on the tab strip (D-4).
+const NEW_TAB_TOOL: usize = 1;
+/// `TTM_NEWTOOLRECTW`.
+const TTM_NEWTOOLRECTW: u32 = 0x0434;
+
+/// Adds the tooltip of the "Open file in new tab" button (D-4, UI-56): a
+/// rectangle tool of the tab strip `strip`, moved by [`move_new_tab_tool`]
+/// as the tabs change. Without the tooltip window nothing happens.
+pub(super) fn add_new_tab_tool(strip: HWND) {
+    let tooltip = TOOLTIP.with(std::cell::Cell::get);
+    if tooltip == 0 {
+        return;
+    }
+    let mut text = wide("Open file in new tab (Ctrl+T)");
+    let info = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_SUBCLASS,
+        hwnd: strip,
+        uId: NEW_TAB_TOOL,
+        lpszText: PWSTR(text.as_mut_ptr()),
+        ..Default::default()
+    };
+    // The tooltip copies the text during the call.
+    send(
+        HWND(tooltip as *mut std::ffi::c_void),
+        TTM_ADDTOOLW,
+        0,
+        std::ptr::from_ref(&info) as isize,
+    );
+}
+
+/// Moves the new-tab button's tool to `slot` (strip client pixels).
+pub(super) fn move_new_tab_tool(strip: HWND, slot: &RECT) {
+    let tooltip = TOOLTIP.with(std::cell::Cell::get);
+    if tooltip == 0 {
+        return;
+    }
+    let info = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        hwnd: strip,
+        uId: NEW_TAB_TOOL,
+        rect: *slot,
+        ..Default::default()
+    };
+    send(
+        HWND(tooltip as *mut std::ffi::c_void),
+        TTM_NEWTOOLRECTW,
+        0,
+        std::ptr::from_ref(&info) as isize,
+    );
 }
 
 /// The .NET menu bar: File, View, Settings and Help. "Check for updates"
@@ -1183,6 +1242,21 @@ pub(super) fn draw_button(
     } else {
         background
     };
+    // The hover fade (UI-58): while it runs, the face is between its rest
+    // and hover colours. No fade in high contrast, pressed or disabled.
+    let face: Option<windows::Win32::Foundation::COLORREF> = match style::hover_fade(item.hwndItem)
+    {
+        Some(amount) if !high_contrast && !pressed && !disabled => {
+            let rest = native_color(label.map_or(background, |_| colors.sheet));
+            let hover = native_color(if label.is_some() {
+                colors.sheet_subtle
+            } else {
+                colors.deck_hover
+            });
+            Some(super::tab_look::mix(rest, hover, amount))
+        }
+        _ => face.map(native_color),
+    };
     let (glyph_area, text_area) = button_areas(&rect, &face_rect, label.is_some(), dpi);
     // Direct2D (UI-7): antialiased faces with the theme radius, DirectWrite
     // text, and a `primary` focus ring. Falls back to GDI below.
@@ -1191,7 +1265,7 @@ pub(super) fn draw_button(
             let radius = canvas.px(crate::theme::radius::BUTTON);
             canvas.fill(&rect, native_color(backdrop));
             if let Some(face) = face {
-                canvas.fill_round(&face_rect, native_color(face), radius);
+                canvas.fill_round(&face_rect, face, radius);
             }
             if let Some(border) = border {
                 canvas.stroke_round(&face_rect, native_color(border), radius, 1);
@@ -1215,7 +1289,7 @@ pub(super) fn draw_button(
     }
     fill(dc, &rect, native_color(backdrop));
     if let Some(face) = face {
-        style::fill_round(dc, &face_rect, native_color(face), radius);
+        style::fill_round(dc, &face_rect, face, radius);
     }
     if let Some(border) = border {
         style::frame_round(dc, &face_rect, native_color(border), radius);

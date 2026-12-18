@@ -89,6 +89,21 @@ fn children(
         .collect()
 }
 
+/// The TabItem children of the tab strip: the strip also holds the "Open
+/// file in new tab" button (UI revamp D-4, UI-56).
+fn tab_items(
+    automation: &IUIAutomation,
+    tab_control: &IUIAutomationElement,
+) -> Vec<IUIAutomationElement> {
+    children(automation, tab_control)
+        .into_iter()
+        .filter(|element| {
+            unsafe { element.CurrentControlType() }
+                .is_ok_and(|kind| kind == UIA_TabItemControlTypeId)
+        })
+        .collect()
+}
+
 fn name(element: &IUIAutomationElement) -> String {
     unsafe { element.CurrentName() }
         .map(|name| name.to_string())
@@ -198,7 +213,7 @@ fn command_line_markdown_file_opens_as_a_named_rendered_document() {
         })
     });
     // A document path replaces the start-page tab.
-    let tabs = children(&automation, &tab_control);
+    let tabs = tab_items(&automation, &tab_control);
     let names: Vec<String> = tabs.iter().map(name).collect();
     assert_eq!(names, ["features.md"], "one tab named after the file");
 
@@ -240,7 +255,7 @@ fn two_named_tab_items_expose_selection_and_change_active_tab() {
             unsafe { element.CurrentControlType() }.is_ok_and(|kind| kind == UIA_TabControlTypeId)
         })
     });
-    let tabs = children(&automation, &tab_control);
+    let tabs = tab_items(&automation, &tab_control);
     assert_eq!(
         tabs.len(),
         2,

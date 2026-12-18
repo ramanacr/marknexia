@@ -135,6 +135,12 @@ pub struct ShellLayoutRequest {
     /// The integrated frame: a title band at the top holds the brand, the
     /// tabs and the caption buttons; there is no tab row (spec 4.1).
     pub title_band: bool,
+    /// How far the find bar has come in, in percent (100 at rest): the
+    /// find bar reveal (spec 3.9 `slow`, UI-58).
+    pub find_bar_reveal: u8,
+    /// How far the sidebar has come in, in percent (100 at rest): the
+    /// sidebar show and hide (spec 3.9 `slow`, UI-58).
+    pub sidebar_reveal: u8,
 }
 
 impl ShellLayoutRequest {
@@ -149,7 +155,21 @@ impl ShellLayoutRequest {
             diagnostics_visible: false,
             breadcrumb_visible: false,
             title_band: false,
+            find_bar_reveal: 100,
+            sidebar_reveal: 100,
         }
+    }
+
+    /// The find bar at `percent` of its height while it is revealed.
+    pub const fn with_find_bar_reveal(mut self, percent: u8) -> Self {
+        self.find_bar_reveal = if percent > 100 { 100 } else { percent };
+        self
+    }
+
+    /// The sidebar at `percent` of its width while it shows or hides.
+    pub const fn with_sidebar_reveal(mut self, percent: u8) -> Self {
+        self.sidebar_reveal = if percent > 100 { 100 } else { percent };
+        self
     }
 
     pub const fn with_sidebar_visible(mut self, visible: bool) -> Self {
@@ -209,6 +229,12 @@ pub struct ShellLayout {
     /// The brand (symbol and wordmark) at the band's left end; zero width
     /// in the classic frame.
     pub title_brand: PixelRect,
+}
+
+/// `length` at `percent` (at most 100), rounded to the nearest pixel.
+const fn reveal(length: u32, percent: u8) -> u32 {
+    let percent = if percent > 100 { 100 } else { percent as u32 };
+    ((length as u64 * percent as u64 + 50) / 100) as u32
 }
 
 impl ShellLayout {
@@ -280,16 +306,25 @@ impl ShellLayout {
         let content_bottom = request.client_height.saturating_sub(status_height);
 
         let sidebar_width = if request.sidebar_visible {
-            request
-                .client_width
-                .min(request.sidebar_width.to_pixels(request.dpi))
+            reveal(
+                request
+                    .client_width
+                    .min(request.sidebar_width.to_pixels(request.dpi)),
+                request.sidebar_reveal,
+            )
         } else {
             0
         };
         // The sheet starts at the sidebar's right edge; without the sidebar
         // an 8-DIP deck margin keeps its rounded corner visible.
         let sheet_x = if request.sidebar_visible {
-            sidebar_width
+            // While the sidebar slides in or out, the sheet keeps at least
+            // the deck margin.
+            sidebar_width.max(
+                request
+                    .client_width
+                    .min(Dip::SHEET_MARGIN.to_pixels(request.dpi)),
+            )
         } else {
             request
                 .client_width
@@ -303,7 +338,7 @@ impl ShellLayout {
         // path row, then the diagnostics bar (.NET `DiagnosticInfoBar`),
         // then the document.
         let find_height = if request.find_bar_visible {
-            remaining_above_status.min(target)
+            reveal(remaining_above_status.min(target), request.find_bar_reveal)
         } else {
             0
         };

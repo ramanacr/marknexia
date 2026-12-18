@@ -33,7 +33,8 @@ use windows::Win32::UI::{
 use super::*;
 use crate::{
     accessibility::{
-        TabHit, close_button_slot, hit_test_tab, native::CloseTab, tab_index_at, tabs_extent,
+        TabHit, close_button_slot, hit_test_tab, native::CloseTab, new_tab_slot, tab_index_at,
+        tab_row_extent,
     },
     chrome_model::SidebarResize,
     dragdrop::{self, DropAction, DropQueue},
@@ -470,13 +471,43 @@ fn tab_at(strip: HWND, x: i32) -> Option<TabId> {
     .or_else(|| TAB_ORDER.with(|order| order.try_borrow().ok().map(|order| order.clone())))?;
     // SAFETY: plain query on this thread's window.
     let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(strip) }.max(96));
-    let extent = tabs_extent(client.right - client.left, tabs.len(), max_tab(dpi));
+    let extent = tab_row_extent(
+        client.right - client.left,
+        tabs.len(),
+        max_tab(dpi),
+        new_tab_width(dpi),
+    );
     tab_index_at(extent, tabs.len(), x).map(|index| tabs[index])
 }
 
 /// The widest document tab in pixels (`Dip::TAB_MAX_WIDTH`).
 fn max_tab(dpi: u32) -> i32 {
     i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX)
+}
+
+/// The "Open file in new tab" button's target width in pixels (D-4, the
+/// 44-DIP target).
+fn new_tab_width(dpi: u32) -> i32 {
+    i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44)
+}
+
+thread_local! {
+    /// The left button went down on the new-tab button (D-4) and has not
+    /// come up yet.
+    static NEW_TAB_PRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The new-tab button is pressed (its pressed face).
+pub(super) fn new_tab_pressed() -> bool {
+    NEW_TAB_PRESS.with(std::cell::Cell::get)
+}
+
+/// Opens the file picker for a new tab: what Ctrl+T does (D-4).
+pub(super) fn open_in_new_tab(hwnd: HWND) {
+    // The Open dialog path of Ctrl+T and the Open button (`ChromeCommand::
+    // OpenFile`), posted so the modal picker starts from the message loop.
+    // SAFETY: posts to this thread's own live window; no pointers.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_OPEN_DIALOG, WPARAM(0), LPARAM(0)) };
 }
 
 /// Records a button event that arrived while busy.
@@ -1423,9 +1454,15 @@ struct Strip {
 }
 
 impl Strip {
-    /// The width the tabs occupy (`tabs_extent`), for the geometry helpers.
+    /// The width the tabs occupy (`tab_row_extent`: the new-tab button
+    /// keeps its room), for the geometry helpers.
     fn extent(&self, count: usize) -> i32 {
-        tabs_extent(self.width, count, self.max_tab)
+        tab_row_extent(self.width, count, self.max_tab, self.minimum)
+    }
+
+    /// The new-tab button's slot (D-4).
+    fn new_tab(&self, count: usize) -> Option<(i32, i32)> {
+        new_tab_slot(self.width, count, self.max_tab, self.minimum)
     }
 }
 
@@ -1490,6 +1527,27 @@ fn press_tab(strip_window: HWND, x: i32, capture: bool) {
     let strip = strip_window;
     let tabs = tab_ids(&geometry.state);
     let width = geometry.extent(tabs.len());
+    // D-4: the "Open file in new tab" button acts on release, like a
+    // button; the press shows its pressed face.
+    if geometry
+        .new_tab(tabs.len())
+        .is_some_and(|(left, right)| x >= left && x < right)
+    {
+        geometry
+            .state
+            .borrow()
+            .portable
+            .borrow_mut()
+            .note_pointer_input();
+        NEW_TAB_PRESS.with(|press| press.set(true));
+        if capture {
+            // SAFETY: this thread's window; capture ends in WM_LBUTTONUP.
+            let _ = unsafe { SetCapture(strip) };
+        }
+        // SAFETY: repaint request for this thread's tab strip.
+        let _ = unsafe { InvalidateRect(Some(strip), None, false) };
+        return;
+    }
     let Strip {
         parent,
         state,
@@ -1535,7 +1593,7 @@ pub(super) fn on_tab_mouse_move(strip: HWND, x: i32, buttons: usize) {
     const MK_LBUTTON: usize = 0x0001;
     // Ignored while earlier button input is queued: the press it would
     // move is not recorded yet.
-    if buttons & MK_LBUTTON == 0 || has_pending() {
+    if buttons & MK_LBUTTON == 0 || has_pending() || new_tab_pressed() {
         return;
     }
     let Some((_, state, width, _)) = strip_context(strip) else {
@@ -1559,7 +1617,7 @@ pub(super) fn on_tab_mouse_move(strip: HWND, x: i32, buttons: usize) {
     let tabs = tab_ids(&state);
     // SAFETY: plain query on this thread's window.
     let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(strip) }.max(96));
-    let width = tabs_extent(width, tabs.len(), max_tab(dpi));
+    let width = tab_row_extent(width, tabs.len(), max_tab(dpi), new_tab_width(dpi));
     let (Some(destination), Some(current)) = (
         tab_index_at(width, tabs.len(), x),
         tabs.iter().position(|tab| *tab == press.tab),
@@ -1583,6 +1641,18 @@ pub(super) fn on_tab_button_up(strip_window: HWND, x: i32) {
     };
     let tabs = tab_ids(&geometry.state);
     let width = geometry.extent(tabs.len());
+    if NEW_TAB_PRESS.with(|press| press.replace(false)) {
+        // SAFETY: releases this thread's capture; repaints the strip.
+        let _ = unsafe { ReleaseCapture() };
+        let _ = unsafe { InvalidateRect(Some(strip_window), None, false) };
+        if geometry
+            .new_tab(tabs.len())
+            .is_some_and(|(left, right)| x >= left && x < right)
+        {
+            open_in_new_tab(geometry.parent);
+        }
+        return;
+    }
     let Strip {
         parent,
         state,
@@ -1638,6 +1708,10 @@ pub(super) fn on_tab_capture_lost(strip: HWND) {
         // Ends the press from the loop, in order with queued clicks.
         defer(Work::CaptureLost(strip.0 as isize));
         return;
+    }
+    if NEW_TAB_PRESS.with(|press| press.replace(false)) {
+        // SAFETY: repaint request for this thread's tab strip.
+        let _ = unsafe { InvalidateRect(Some(strip), None, false) };
     }
     if let Some((_, state, _, _)) = strip_context(strip) {
         state.borrow_mut().input.tab_press = None;

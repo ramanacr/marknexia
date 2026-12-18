@@ -192,6 +192,9 @@ fn expected_kinds(id: &str) -> Option<&'static [UIA_CONTROLTYPE_ID]> {
         "1004" | "2050" => &[UIA_EditControlTypeId],
         // The breadcrumb folder buttons (the document name is not a stop).
         "2060" | "2061" | "2062" | "2063" | "2064" | "2065" | "2066" => &[UIA_ButtonControlTypeId],
+        // The header toggles (D-5, UI-57) and the tab strip's "Open file in
+        // new tab" button (D-4, UI-56).
+        "2068" | "2069" | "2079" => &[UIA_ButtonControlTypeId],
         // The WebView2 page (Chromium's root web area): Tab enters the
         // document after the last chrome control and leaves it again.
         "RootWebArea" => &[UIA_DocumentControlTypeId],
@@ -457,6 +460,10 @@ impl Launched {
                         UIA_MenuBarControlTypeId,
                         UIA_MenuItemControlTypeId,
                         UIA_TitleBarControlTypeId,
+                        // A tooltip shown under the resting mouse pointer
+                        // (for example over the new-tab button, UI-56) is
+                        // not a tab stop.
+                        windows::Win32::UI::Accessibility::UIA_ToolTipControlTypeId,
                     ]
                     .contains(&kind(element))
             })
@@ -567,8 +574,10 @@ fn assert_reverse(forward: &[Stop], backward: &[Stop], label: &str) {
 
 /// The toolbar controls every view has; Back and Forward only when enabled.
 fn toolbar_required(shell: &Launched) -> Vec<&'static str> {
+    // 2079: the tab strip's new-tab button (UI-56); 2068 and 2069: the
+    // header toggles (UI-57).
     let mut required = vec![
-        "2001", "2004", "1001", "2005", "2008", "2007", "1002", "1003",
+        "2001", "2004", "1001", "2005", "2008", "2007", "1002", "2079", "1003", "2068", "2069",
     ];
     for optional in ["2002", "2003"] {
         if shell.is_enabled(optional) {
@@ -659,8 +668,8 @@ fn keyboard_reaches_every_control_in_the_repository_view() {
 
 /// UI revamp P6b (spec 4.1, UI-41): in the integrated frame the document
 /// tabs are in the title band, above the command bar, so they lead the tab
-/// order: tabs, Toggle sidebar, the menu strip, then the command bar as
-/// before. Shift+Tab walks it in reverse.
+/// order: tabs, the new-tab button (UI-56), Toggle sidebar, the menu strip,
+/// then the command bar as before. Shift+Tab walks it in reverse.
 #[test]
 #[ignore = "requires MARKNEXIA_SHELL_EXE and an unlocked interactive desktop"]
 fn integrated_frame_puts_the_tabs_first_in_the_tab_order() {
@@ -696,9 +705,10 @@ fn integrated_frame_puts_the_tabs_first_in_the_tab_order() {
     assert_stops_accessible(&forward, "integrated frame");
     let order: Vec<&str> = forward.iter().map(|stop| stop.control.as_str()).collect();
     assert_eq!(
-        order.get(..3),
-        Some(&["1002", "2001", "2070"][..]),
-        "integrated frame: the tabs, Toggle sidebar and the menu strip lead; order:\n{}",
+        order.get(..4),
+        Some(&["1002", "2079", "2001", "2070"][..]),
+        "integrated frame: the tabs, the new-tab button, Toggle sidebar and the menu strip \
+         lead; order:\n{}",
         render(&forward)
     );
     let mut required = toolbar_required(&shell);

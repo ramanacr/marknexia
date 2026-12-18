@@ -45,6 +45,22 @@ pub(super) fn pill(slot: &RECT, dpi: u32) -> RECT {
     }
 }
 
+/// The 32-DIP square face of the "Open file in new tab" button (D-4,
+/// UI-56) in its `slot` (the 44-DIP target after the last tab): centred
+/// across the slot, on the pills' rows.
+#[must_use]
+pub(super) fn new_tab_face(slot: &RECT, dpi: u32) -> RECT {
+    let row = pill(slot, dpi);
+    let size = px(PILL_HEIGHT, dpi).min(slot.right - slot.left).max(0);
+    let left = slot.left + (slot.right - slot.left - size) / 2;
+    RECT {
+        left,
+        top: row.top,
+        right: left + size,
+        bottom: row.top + size.min(row.bottom - row.top),
+    }
+}
+
 /// The horizontal span (left, right) of the thread in `pill`.
 #[must_use]
 pub(super) fn thread_span(pill: &RECT, dpi: u32) -> (i32, i32) {
@@ -107,7 +123,28 @@ pub(super) fn slide(from: (i32, i32), to: (i32, i32), progress: f32) -> (i32, i3
 mod tests {
     use windows::Win32::Foundation::{COLORREF, RECT};
 
-    use super::{mix, pill, slide, thread_line, thread_node, thread_span};
+    use super::{mix, new_tab_face, pill, slide, thread_line, thread_node, thread_span};
+
+    #[test]
+    fn the_new_tab_face_is_a_centred_square_on_the_pill_rows() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let strip = ceil(44, dpi);
+            let slot = RECT {
+                left: 500,
+                top: 0,
+                right: 500 + ceil(44, dpi),
+                bottom: strip,
+            };
+            let face = new_tab_face(&slot, dpi);
+            let row = pill(&slot, dpi);
+            assert_eq!(face.right - face.left, ceil(32, dpi), "{dpi}");
+            assert_eq!(face.bottom - face.top, ceil(32, dpi), "{dpi}");
+            assert_eq!((face.top, face.bottom), (row.top, row.bottom), "{dpi}");
+            let left_gap = face.left - slot.left;
+            let right_gap = slot.right - face.right;
+            assert!((left_gap - right_gap).abs() <= 1, "{dpi}");
+        }
+    }
 
     fn ceil(value: i32, dpi: u32) -> i32 {
         (value * dpi as i32 + 95) / 96

@@ -592,3 +592,37 @@ fn the_compact_title_band_keeps_the_symbol_only() {
     assert_eq!(tiny.tab_strip.width, 0);
     assert!(tiny.command_bar.y >= tiny.title_band.bottom());
 }
+
+/// UI revamp P8 (spec 3.9, UI-58): the find bar reveal and the sidebar show
+/// and hide scale the find bar height and the sidebar width; the document
+/// takes the rest, and 100 % is the resting layout.
+#[test]
+fn the_find_bar_and_sidebar_reveal_scale_their_size_and_the_document_follows() {
+    let base = ShellLayoutRequest::new(1280, 800, 96)
+        .with_sidebar_visible(true)
+        .with_find_bar_visible(true);
+    let rest = ShellLayout::compute(base);
+    assert_eq!(ShellLayout::compute(base.with_find_bar_reveal(100)), rest);
+    assert_eq!(ShellLayout::compute(base.with_sidebar_reveal(100)), rest);
+    assert_eq!(rest.find_bar.height, 44);
+
+    let half = ShellLayout::compute(base.with_find_bar_reveal(50));
+    assert_eq!(half.find_bar.height, 22);
+    assert_eq!(half.webview.y, rest.webview.y - 22);
+    assert_eq!(half.webview.height, rest.webview.height + 22);
+    let none = ShellLayout::compute(base.with_find_bar_reveal(0));
+    assert_eq!(none.find_bar.height, 0);
+    // Out of range is the resting layout.
+    assert_eq!(ShellLayout::compute(base.with_find_bar_reveal(250)), rest);
+
+    let sidebar = ShellLayout::compute(base.with_sidebar_reveal(50));
+    assert_eq!(sidebar.sidebar.width, rest.sidebar.width / 2);
+    assert_eq!(sidebar.sheet.x, sidebar.sidebar.width);
+    assert_eq!(
+        sidebar.sheet.x + sidebar.sheet.width,
+        rest.sheet.x + rest.sheet.width
+    );
+    // Nearly closed: the sheet keeps the 8-DIP deck margin.
+    let closing = ShellLayout::compute(base.with_sidebar_reveal(1));
+    assert_eq!(closing.sheet.x, 8);
+}

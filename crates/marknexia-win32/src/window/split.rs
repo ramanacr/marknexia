@@ -423,12 +423,19 @@ fn toggle_sync(state: &Rc<RefCell<AppState>>) {
 
 /// The check marks and gray states of the View menu items.
 pub(super) fn sync_menu(hwnd: HWND, state: &Rc<RefCell<AppState>>) {
-    let Ok((enabled, sync)) = state
-        .try_borrow()
-        .map(|state| (state.split.enabled, state.split.sync_scroll))
-    else {
+    let Ok((enabled, sync, header)) = state.try_borrow().map(|state| {
+        (
+            state.split.enabled,
+            state.split.sync_scroll,
+            state.chrome.controls.as_ref().map(|c| c.breadcrumb),
+        )
+    }) else {
         return;
     };
+    // D-5: the Side by side toggle in the document header follows too.
+    if let Some(header) = header {
+        super::breadcrumb::sync_toggles(&header, None, Some(enabled));
+    }
     // SAFETY: the menu of this thread's own window.
     unsafe {
         // The menu strip keeps the bar while it is detached (UI-36).

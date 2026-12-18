@@ -327,8 +327,15 @@ impl Launched {
         else {
             return Vec::new();
         };
+        // TabItems only: the strip also holds the "Open file in new tab"
+        // button (UI revamp D-4, UI-56).
         (0..unsafe { found.Length() }.unwrap_or(0))
             .filter_map(|index| unsafe { found.GetElement(index) }.ok())
+            .filter(|element| {
+                unsafe { element.CurrentControlType() }.is_ok_and(|kind| {
+                    kind == windows::Win32::UI::Accessibility::UIA_TabItemControlTypeId
+                })
+            })
             .collect()
     }
 
