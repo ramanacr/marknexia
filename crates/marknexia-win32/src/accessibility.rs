@@ -147,6 +147,41 @@ pub fn tabs_extent(total_width: i32, count: usize, max_tab: i32) -> i32 {
     total.min(max_tab.max(1).saturating_mul(count))
 }
 
+/// The accessible name of the "Open file in new tab" button after the
+/// last tab (UI revamp D-4, `compat/decisions/ui-revamp.md` UI-56).
+pub const NEW_TAB_BUTTON_NAME: &str = "Open file in new tab";
+/// Its automation id (it has no window of its own: it lives in the tab
+/// strip, so the id is given here).
+pub const NEW_TAB_AUTOMATION_ID: &str = "2079";
+
+/// Like [`tabs_extent`], with `button` pixels kept free after the tabs for
+/// the "Open file in new tab" button (D-4): the tabs shrink before the
+/// button leaves the strip. Painting, hit testing and the UIA bounds use
+/// this, so they agree.
+#[must_use]
+pub fn tab_row_extent(total_width: i32, count: usize, max_tab: i32, button: i32) -> i32 {
+    tabs_extent(
+        total_width.max(0).saturating_sub(button.max(0)),
+        count,
+        max_tab,
+    )
+}
+
+/// The "Open file in new tab" button (D-4): `button` pixels wide (the
+/// 44-DIP target) right after the last tab, or `None` when the strip is too
+/// narrow for it.
+#[must_use]
+pub fn new_tab_slot(
+    total_width: i32,
+    count: usize,
+    max_tab: i32,
+    button: i32,
+) -> Option<(i32, i32)> {
+    let left = tab_row_extent(total_width, count, max_tab, button);
+    let right = left.saturating_add(button);
+    (button > 0 && right <= total_width.max(0)).then_some((left, right))
+}
+
 /// The close button of a tab slot `left..right` in a strip `height` pixels
 /// high: a square of the strip height at the slot's right edge. It must be at
 /// least `minimum` pixels (the 44-DIP target at the current DPI) and at most
@@ -233,26 +268,29 @@ pub mod native {
                 IExpandCollapseProvider, IExpandCollapseProvider_Impl, IInvokeProvider,
                 IInvokeProvider_Impl, IRawElementProviderFragment, IRawElementProviderFragmentRoot,
                 IRawElementProviderSimple, ISelectionItemProvider, ISelectionItemProvider_Impl,
-                ISelectionProvider, ISelectionProvider_Impl, IValueProvider, IValueProvider_Impl,
-                NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
+                ISelectionProvider, ISelectionProvider_Impl, IToggleProvider, IToggleProvider_Impl,
+                IValueProvider, IValueProvider_Impl, NavigateDirection,
+                NavigateDirection_FirstChild, NavigateDirection_LastChild,
                 NavigateDirection_NextSibling, NavigateDirection_Parent,
                 NavigateDirection_PreviousSibling, ProviderOptions,
                 ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
                 StructureChangeType_ChildrenInvalidated, StructureChangeType_ChildrenReordered,
+                ToggleState, ToggleState_Off, ToggleState_On, UIA_AcceleratorKeyPropertyId,
                 UIA_AccessKeyPropertyId, UIA_AutomationFocusChangedEventId,
-                UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
-                UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
-                UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-                UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
-                UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
-                UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
-                UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_SelectionItem_ElementSelectedEventId,
-                UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_TabControlTypeId,
-                UIA_TabItemControlTypeId, UIA_ThumbControlTypeId, UIA_ValuePatternId,
-                UiaAppendRuntimeId, UiaClientsAreListening, UiaHostProviderFromHwnd,
-                UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent,
-                UiaRaiseStructureChangedEvent, UiaRect, UiaReturnRawElementProvider,
-                UiaRootObjectId,
+                UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+                UIA_E_ELEMENTNOTAVAILABLE, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+                UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId,
+                UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsControlElementPropertyId,
+                UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
+                UIA_IsOffscreenPropertyId, UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId,
+                UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+                UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionItemPatternId,
+                UIA_SelectionPatternId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+                UIA_ThumbControlTypeId, UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId,
+                UIA_ValuePatternId, UiaAppendRuntimeId, UiaClientsAreListening,
+                UiaHostProviderFromHwnd, UiaRaiseAutomationEvent,
+                UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent, UiaRect,
+                UiaReturnRawElementProvider, UiaRootObjectId,
             },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
@@ -265,7 +303,10 @@ pub mod native {
         BOOL, BSTR, Error, HRESULT, IUnknown, Interface, PCWSTR, Result, implement,
     };
 
-    use super::{close_button_slot, tab_slot, tabs_extent};
+    use super::{
+        NEW_TAB_AUTOMATION_ID, NEW_TAB_BUTTON_NAME, close_button_slot, new_tab_slot,
+        tab_row_extent, tab_slot,
+    };
     use crate::{
         app::AppState,
         layout::{Dip, PixelRect},
@@ -383,6 +424,33 @@ pub mod native {
     /// Runtime-ID suffix of a tab's close button.
     const CLOSE_BUTTON_PART: i32 = 1;
 
+    /// Runtime-ID part of the "Open file in new tab" button (D-4).
+    const NEW_TAB_PART: i32 = 2;
+    /// The shell's command id that opens the file picker for a new tab
+    /// (the Open button's `BN_CLICKED`, `window::COMMAND_OPEN_ID`): what
+    /// Ctrl+T does.
+    pub const NEW_TAB_COMMAND_ID: usize = 1001;
+
+    thread_local! {
+        /// Inside the focused tab strip, keyboard focus is on the "Open
+        /// file in new tab" button (D-4) instead of the selected tab. Tab
+        /// moves from the tabs to the button and on; the strip is one
+        /// window, so this is the only record of it.
+        static NEW_TAB_FOCUS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether the strip's keyboard focus is on the new-tab button.
+    #[must_use]
+    pub fn new_tab_focused() -> bool {
+        NEW_TAB_FOCUS.with(Cell::get)
+    }
+
+    /// Moves the strip's keyboard focus to (`true`) or away from the
+    /// new-tab button. Returns whether it changed.
+    pub fn set_new_tab_focused(focused: bool) -> bool {
+        NEW_TAB_FOCUS.with(|cell| cell.replace(focused) != focused)
+    }
+
     struct TabSnapshot {
         id: TabId,
         name: String,
@@ -436,10 +504,11 @@ pub mod native {
                 .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))?;
             let host = self.host_rect()?;
             let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(self.hwnd) }.max(96));
-            let extent = tabs_extent(
+            let extent = tab_row_extent(
                 host.right - host.left,
                 tabs.len(),
                 Dip::TAB_MAX_WIDTH.to_pixels(dpi) as i32,
+                Dip::INTERACTION_TARGET.to_pixels(dpi) as i32,
             );
             let (left, right) = tab_slot(extent, tabs.len(), index)
                 .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))?;
@@ -470,6 +539,35 @@ pub mod native {
                     None => UiaRect::default(),
                 },
             )
+        }
+
+        /// The "Open file in new tab" button (D-4), in screen coordinates;
+        /// empty (and offscreen) when the strip is too narrow for it.
+        fn new_tab_rect(&self, count: usize) -> Result<UiaRect> {
+            let host = self.host_rect()?;
+            let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+            Ok(
+                match new_tab_slot(
+                    host.right - host.left,
+                    count,
+                    Dip::TAB_MAX_WIDTH.to_pixels(dpi) as i32,
+                    Dip::INTERACTION_TARGET.to_pixels(dpi) as i32,
+                ) {
+                    Some((left, right)) => UiaRect {
+                        left: f64::from(host.left + left),
+                        top: f64::from(host.top),
+                        width: f64::from(right - left),
+                        height: f64::from((host.bottom - host.top).max(0)),
+                    },
+                    None => UiaRect::default(),
+                },
+            )
+        }
+
+        /// Keyboard focus is on the "Open file in new tab" button: the
+        /// strip owns focus and its focus is on the button, not the tabs.
+        fn new_tab_has_focus(&self) -> bool {
+            new_tab_focused() && self.has_focus()
         }
 
         /// Whether the strip owns keyboard focus. Read from the window's
@@ -534,8 +632,9 @@ pub mod native {
             let _ = unsafe {
                 UiaRaiseAutomationEvent(&provider, UIA_SelectionItem_ElementSelectedEventId)
             };
-            // Keyboard focus follows selection while the strip is focused.
-            if self.state.has_focus() {
+            // Keyboard focus follows selection while the strip is focused
+            // (and not on the new-tab button).
+            if self.state.has_focus() && !new_tab_focused() {
                 let _ = unsafe {
                     UiaRaiseAutomationEvent(&provider, UIA_AutomationFocusChangedEventId)
                 };
@@ -551,6 +650,15 @@ pub mod native {
                 || !self.state.has_focus()
                 || !unsafe { UiaClientsAreListening() }.as_bool()
             {
+                return;
+            }
+            if new_tab_focused() {
+                // D-4: focus is on the "Open file in new tab" button.
+                if let Ok(provider) = new_tab_simple(&self.state) {
+                    let _ = unsafe {
+                        UiaRaiseAutomationEvent(&provider, UIA_AutomationFocusChangedEventId)
+                    };
+                }
                 return;
             }
             let Some(selected) = self
@@ -771,6 +879,22 @@ pub mod native {
         provider.cast()
     }
 
+    fn new_tab_object(state: &Rc<ProviderState>) -> NewTabProvider {
+        NewTabProvider {
+            state: Rc::downgrade(state),
+        }
+    }
+
+    fn new_tab_fragment(state: &Rc<ProviderState>) -> Result<IRawElementProviderFragment> {
+        let provider: IRawElementProviderFragmentAbi = new_tab_object(state).into();
+        provider.cast()
+    }
+
+    fn new_tab_simple(state: &Rc<ProviderState>) -> Result<IRawElementProviderSimple> {
+        let provider: IRawElementProviderSimpleAbi = new_tab_object(state).into();
+        provider.cast()
+    }
+
     fn close_fragment(state: &Rc<ProviderState>, id: TabId) -> Result<IRawElementProviderFragment> {
         let provider: IRawElementProviderFragmentAbi = CloseButtonProvider {
             state: Rc::downgrade(state),
@@ -871,13 +995,16 @@ pub mod native {
         ) -> HRESULT {
             let value = self.live().and_then(|state| {
                 let tabs = state.tabs()?;
-                let target = match direction {
-                    NavigateDirection_FirstChild => tabs.first(),
-                    NavigateDirection_LastChild => tabs.last(),
+                match direction {
+                    // The tabs, then the new-tab button (D-4).
+                    NavigateDirection_FirstChild => match tabs.first() {
+                        Some(tab) => child_fragment(&state, tab.id).map(Some),
+                        None => new_tab_fragment(&state).map(Some),
+                    },
+                    NavigateDirection_LastChild => new_tab_fragment(&state).map(Some),
                     // The HWND host provider supplies parent and siblings.
-                    _ => None,
-                };
-                target.map(|tab| child_fragment(&state, tab.id)).transpose()
+                    _ => Ok(None),
+                }
             });
             unsafe { write_interface(result, value) }
         }
@@ -931,6 +1058,9 @@ pub mod native {
                 let inside = |r: &UiaRect| {
                     x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height
                 };
+                if inside(&state.new_tab_rect(tabs.len())?) {
+                    return new_tab_fragment(&state).map(Some);
+                }
                 for tab in &tabs {
                     if inside(&state.close_rect(&tabs, tab.id)?) {
                         return close_fragment(&state, tab.id).map(Some);
@@ -950,6 +1080,9 @@ pub mod native {
             let value = self.live().and_then(|state| {
                 if !state.has_focus() {
                     return Ok(None);
+                }
+                if new_tab_focused() {
+                    return new_tab_fragment(&state).map(Some);
                 }
                 let tabs = state.tabs()?;
                 tabs.iter()
@@ -1080,7 +1213,7 @@ pub mod native {
                 {
                     VARIANT::from(true)
                 } else if property == UIA_HasKeyboardFocusPropertyId {
-                    VARIANT::from(tab.selected && state.has_focus())
+                    VARIANT::from(tab.selected && state.has_focus() && !new_tab_focused())
                 } else {
                     VARIANT::default()
                 })
@@ -1105,10 +1238,11 @@ pub mod native {
                 let index = self.index_in(&tabs)?;
                 match direction {
                     NavigateDirection_Parent => root_fragment(&state).map(Some),
-                    NavigateDirection_NextSibling => tabs
-                        .get(index + 1)
-                        .map(|tab| child_fragment(&state, tab.id))
-                        .transpose(),
+                    // After the last tab: the new-tab button (D-4).
+                    NavigateDirection_NextSibling => match tabs.get(index + 1) {
+                        Some(tab) => child_fragment(&state, tab.id).map(Some),
+                        None => new_tab_fragment(&state).map(Some),
+                    },
                     NavigateDirection_PreviousSibling => index
                         .checked_sub(1)
                         .and_then(|previous| tabs.get(previous))
@@ -1156,6 +1290,7 @@ pub mod native {
             // strip keyboard focus.
             let outcome = self.select_now().and_then(|()| {
                 let (state, _) = self.live()?;
+                set_new_tab_focused(false);
                 unsafe { SetFocus(Some(state.hwnd)) }.map(|_| ())
             });
             match outcome {
@@ -1384,6 +1519,189 @@ pub mod native {
         }
     }
 
+    /// The "Open file in new tab" button after the last tab (D-4, UI-56):
+    /// a `Button` child of the tab control with `Invoke` (the same command
+    /// as Ctrl+T) and keyboard focus inside the strip (Tab from the tabs).
+    #[implement(
+        IRawElementProviderSimpleAbi,
+        IRawElementProviderFragmentAbi,
+        IInvokeProvider,
+        Agile = false
+    )]
+    struct NewTabProvider {
+        state: Weak<ProviderState>,
+    }
+
+    impl NewTabProvider_Impl {
+        fn live(&self) -> Result<(Rc<ProviderState>, Vec<TabSnapshot>)> {
+            let state = self
+                .state
+                .upgrade()
+                .filter(|state| state.connected.get())
+                .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))?;
+            let tabs = state.tabs()?;
+            Ok((state, tabs))
+        }
+
+        fn visible(state: &ProviderState, tabs: &[TabSnapshot]) -> bool {
+            state
+                .new_tab_rect(tabs.len())
+                .is_ok_and(|rect| rect.width > 0.0)
+        }
+    }
+
+    impl IRawElementProviderSimpleAbi_Impl for NewTabProvider_Impl {
+        unsafe fn ProviderOptions(&self, result: *mut ProviderOptions) -> HRESULT {
+            if result.is_null() {
+                return E_POINTER;
+            }
+            unsafe { result.write(PROVIDER_OPTIONS) };
+            S_OK
+        }
+
+        unsafe fn GetPatternProvider(
+            &self,
+            pattern: UIA_PATTERN_ID,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = self.live().and_then(|(state, _)| {
+                if pattern == UIA_InvokePatternId {
+                    let provider: IInvokeProvider = new_tab_object(&state).into();
+                    Ok(Some(provider.cast::<IUnknown>()?))
+                } else {
+                    Ok(None)
+                }
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetPropertyValue(
+            &self,
+            property: UIA_PROPERTY_ID,
+            result: *mut VARIANT,
+        ) -> HRESULT {
+            let value = self.live().map(|(state, tabs)| {
+                let visible = NewTabProvider_Impl::visible(&state, &tabs);
+                if property == UIA_NamePropertyId {
+                    VARIANT::from(NEW_TAB_BUTTON_NAME)
+                } else if property == UIA_ControlTypePropertyId {
+                    VARIANT::from(UIA_ButtonControlTypeId.0)
+                } else if property == UIA_AutomationIdPropertyId {
+                    VARIANT::from(NEW_TAB_AUTOMATION_ID)
+                } else if property == UIA_AcceleratorKeyPropertyId {
+                    VARIANT::from("Ctrl+T")
+                } else if property == UIA_IsControlElementPropertyId
+                    || property == UIA_IsEnabledPropertyId
+                {
+                    VARIANT::from(true)
+                } else if property == UIA_IsOffscreenPropertyId {
+                    VARIANT::from(!visible)
+                } else if property == UIA_IsKeyboardFocusablePropertyId {
+                    VARIANT::from(visible)
+                } else if property == UIA_HasKeyboardFocusPropertyId {
+                    VARIANT::from(state.new_tab_has_focus())
+                } else {
+                    VARIANT::default()
+                }
+            });
+            unsafe { write_variant(result, value) }
+        }
+
+        unsafe fn HostRawElementProvider(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = self.live().map(|_| None::<IUnknown>);
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    impl IRawElementProviderFragmentAbi_Impl for NewTabProvider_Impl {
+        unsafe fn Navigate(
+            &self,
+            direction: NavigateDirection,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = self.live().and_then(|(state, tabs)| match direction {
+                NavigateDirection_Parent => root_fragment(&state).map(Some),
+                NavigateDirection_PreviousSibling => tabs
+                    .last()
+                    .map(|tab| child_fragment(&state, tab.id))
+                    .transpose(),
+                _ => Ok(None),
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetRuntimeId(&self, result: *mut *mut SAFEARRAY) -> HRESULT {
+            let value = self.live().and_then(|_| {
+                let values = [UiaAppendRuntimeId as i32, -1, -1, NEW_TAB_PART];
+                build_safearray(VT_I4, &values, |value| ptr::from_ref(value).cast())
+            });
+            unsafe { write_safearray(result, value) }
+        }
+
+        unsafe fn BoundingRectangle(&self, result: *mut UiaRect) -> HRESULT {
+            let value = self
+                .live()
+                .and_then(|(state, tabs)| state.new_tab_rect(tabs.len()));
+            unsafe { write_rect(result, value) }
+        }
+
+        unsafe fn GetEmbeddedFragmentRoots(&self, result: *mut *mut SAFEARRAY) -> HRESULT {
+            let value = self.live().map(|_| ptr::null_mut());
+            unsafe { write_safearray(result, value) }
+        }
+
+        unsafe fn SetFocus(&self) -> HRESULT {
+            let outcome = self.live().and_then(|(state, tabs)| {
+                if !NewTabProvider_Impl::visible(&state, &tabs) {
+                    return Err(INVALID_OPERATION.into());
+                }
+                let changed = set_new_tab_focused(true);
+                if unsafe { GetFocus() } == state.hwnd {
+                    if changed {
+                        let _ = unsafe {
+                            windows::Win32::Graphics::Gdi::InvalidateRect(
+                                Some(state.hwnd),
+                                None,
+                                false,
+                            )
+                        };
+                    }
+                    Ok(())
+                } else {
+                    unsafe { SetFocus(Some(state.hwnd)) }.map(|_| ())
+                }
+            });
+            match outcome {
+                Ok(()) => S_OK,
+                Err(error) => error.code(),
+            }
+        }
+
+        unsafe fn FragmentRoot(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = self
+                .live()
+                .and_then(|(state, _)| root_fragment_root(&state).map(Some));
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    impl IInvokeProvider_Impl for NewTabProvider_Impl {
+        fn Invoke(&self) -> Result<()> {
+            let (state, _) = self.live()?;
+            let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(state.hwnd) }?;
+            // Posted: the file picker is modal and must not start inside a
+            // UIA call. The shell runs it as for Ctrl+T.
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(parent),
+                    windows::Win32::UI::WindowsAndMessaging::WM_COMMAND,
+                    WPARAM(NEW_TAB_COMMAND_ID),
+                    LPARAM(0),
+                )
+            }
+        }
+    }
+
     /// The side-by-side divider (`window/split.rs`): a UIA `Thumb` with its
     /// name, its help text and the split as a read-only value. The divider is
     /// a plain child window; annotating it through `IAccPropServices` did not
@@ -1547,6 +1865,213 @@ pub mod native {
         fn IsReadOnly(&self) -> Result<BOOL> {
             self.live()?;
             Ok(true.into())
+        }
+    }
+
+    /// A header toggle (UI revamp D-5, UI-57): an owner-drawn push button
+    /// ("Favorite document", "Side by side") that UI Automation sees as a
+    /// `Button` with the `Toggle` pattern. The button window hosts it: the
+    /// bounds, enabled state, automation id and focus come from the host
+    /// window's own provider. `Toggle` posts the button's click to its
+    /// parent, so it runs the same command as the menu item and the key.
+    #[derive(Clone)]
+    pub struct ToggleButtonAccessibility {
+        state: Rc<ToggleButtonState>,
+    }
+
+    struct ToggleButtonState {
+        hwnd: HWND,
+        name: &'static str,
+        on: Cell<bool>,
+        connected: Cell<bool>,
+    }
+
+    impl ToggleButtonAccessibility {
+        pub fn new(hwnd: HWND, name: &'static str) -> Self {
+            Self {
+                state: Rc::new(ToggleButtonState {
+                    hwnd,
+                    name,
+                    on: Cell::new(false),
+                    connected: Cell::new(true),
+                }),
+            }
+        }
+
+        #[must_use]
+        pub fn is_on(&self) -> bool {
+            self.state.on.get()
+        }
+
+        /// The toggle state follows the command's state (the menu check).
+        /// Returns whether it changed; UIA clients hear the change.
+        pub fn set_on(&self, on: bool) -> bool {
+            if self.state.on.replace(on) == on {
+                return false;
+            }
+            if self.state.connected.get() && unsafe { UiaClientsAreListening() }.as_bool() {
+                let provider: IRawElementProviderSimpleAbi = ToggleButtonProvider {
+                    state: Rc::downgrade(&self.state),
+                }
+                .into();
+                if let Ok(provider) = provider.cast::<IRawElementProviderSimple>() {
+                    let (old, new) = if on {
+                        (ToggleState_Off, ToggleState_On)
+                    } else {
+                        (ToggleState_On, ToggleState_Off)
+                    };
+                    let _ = unsafe {
+                        UiaRaiseAutomationPropertyChangedEvent(
+                            &provider,
+                            UIA_ToggleToggleStatePropertyId,
+                            &VARIANT::from(old.0),
+                            &VARIANT::from(new.0),
+                        )
+                    };
+                }
+            }
+            true
+        }
+
+        /// # Safety
+        /// Call only from the button's `WM_GETOBJECT` handler with the
+        /// message's own `wparam` and `lparam`.
+        pub unsafe fn return_provider(&self, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if !self.state.connected.get() {
+                return LRESULT(0);
+            }
+            let provider: IRawElementProviderSimpleAbi = ToggleButtonProvider {
+                state: Rc::downgrade(&self.state),
+            }
+            .into();
+            let Ok(provider) = provider.cast::<IRawElementProviderSimple>() else {
+                return LRESULT(0);
+            };
+            unsafe { UiaReturnRawElementProvider(self.state.hwnd, wparam, lparam, &provider) }
+        }
+
+        /// Stop serving and release UIA's references, before the button
+        /// window is destroyed.
+        pub fn disconnect(&self) {
+            self.state.connected.set(false);
+            let _ = unsafe {
+                UiaReturnRawElementProvider(
+                    self.state.hwnd,
+                    WPARAM(0),
+                    LPARAM(0),
+                    None::<&IRawElementProviderSimple>,
+                )
+            };
+        }
+    }
+
+    #[implement(IRawElementProviderSimpleAbi, IToggleProvider, Agile = false)]
+    struct ToggleButtonProvider {
+        state: Weak<ToggleButtonState>,
+    }
+
+    impl ToggleButtonProvider_Impl {
+        fn live(&self) -> Result<Rc<ToggleButtonState>> {
+            self.state
+                .upgrade()
+                .filter(|state| state.connected.get())
+                .ok_or_else(|| Error::from(ELEMENT_NOT_AVAILABLE))
+        }
+    }
+
+    impl IRawElementProviderSimpleAbi_Impl for ToggleButtonProvider_Impl {
+        unsafe fn ProviderOptions(&self, result: *mut ProviderOptions) -> HRESULT {
+            if result.is_null() {
+                return E_POINTER;
+            }
+            unsafe { result.write(PROVIDER_OPTIONS) };
+            S_OK
+        }
+
+        unsafe fn GetPatternProvider(
+            &self,
+            pattern: UIA_PATTERN_ID,
+            result: *mut *mut c_void,
+        ) -> HRESULT {
+            let value = self.live().and_then(|state| {
+                if pattern == UIA_TogglePatternId {
+                    let provider: IToggleProvider = ToggleButtonProvider {
+                        state: Rc::downgrade(&state),
+                    }
+                    .into();
+                    Ok(Some(provider.cast::<IUnknown>()?))
+                } else {
+                    Ok(None)
+                }
+            });
+            unsafe { write_interface(result, value) }
+        }
+
+        unsafe fn GetPropertyValue(
+            &self,
+            property: UIA_PROPERTY_ID,
+            result: *mut VARIANT,
+        ) -> HRESULT {
+            let value = self.live().map(|state| {
+                if property == UIA_NamePropertyId {
+                    VARIANT::from(state.name)
+                } else if property == UIA_ControlTypePropertyId {
+                    VARIANT::from(UIA_ButtonControlTypeId.0)
+                } else if property == UIA_IsKeyboardFocusablePropertyId {
+                    // A Tab stop (WS_TABSTOP) while shown and enabled.
+                    let usable = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(state.hwnd)
+                            .as_bool()
+                            && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
+                                state.hwnd,
+                            )
+                            .as_bool()
+                    };
+                    VARIANT::from(usable)
+                } else if property == UIA_HasKeyboardFocusPropertyId {
+                    // SAFETY: reads this thread's focus window.
+                    VARIANT::from(unsafe { GetFocus() } == state.hwnd)
+                } else if property == UIA_ToggleToggleStatePropertyId {
+                    VARIANT::from(toggle_state(state.on.get()).0)
+                } else {
+                    VARIANT::default()
+                }
+            });
+            unsafe { write_variant(result, value) }
+        }
+
+        unsafe fn HostRawElementProvider(&self, result: *mut *mut c_void) -> HRESULT {
+            let value = self
+                .live()
+                .and_then(|state| unsafe { UiaHostProviderFromHwnd(state.hwnd) }.map(Some));
+            unsafe { write_interface(result, value) }
+        }
+    }
+
+    fn toggle_state(on: bool) -> ToggleState {
+        if on { ToggleState_On } else { ToggleState_Off }
+    }
+
+    impl IToggleProvider_Impl for ToggleButtonProvider_Impl {
+        fn Toggle(&self) -> Result<()> {
+            let state = self.live()?;
+            let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(state.hwnd) }?;
+            let id = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(state.hwnd) };
+            let id = usize::try_from(id).map_err(|_| Error::from(E_FAIL))?;
+            // Posted: the command runs from the message loop, as a click
+            // (`BN_CLICKED` is notification code 0).
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(parent),
+                    windows::Win32::UI::WindowsAndMessaging::WM_COMMAND,
+                    WPARAM(id & 0xffff),
+                    LPARAM(state.hwnd.0 as isize),
+                )
+            }
+        }
+
+        fn ToggleState(&self) -> Result<ToggleState> {
+            Ok(toggle_state(self.live()?.on.get()))
         }
     }
 

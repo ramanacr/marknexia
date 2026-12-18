@@ -1232,10 +1232,11 @@ fn the_brand_tooltips_and_open_button_follow_dotnet() {
         "the tagline is not on screen"
     );
     // One tooltip window owned by the shell: six toolbar buttons, the
-    // resize handle and the two row buttons.
+    // resize handle, the two row buttons, the two header toggles (UI-57)
+    // and the tab strip's new-tab button (UI-56).
     // The common controls (the tree view, for one) own tooltips of their
     // own: among the tooltip windows owned by the shell, exactly one is the
-    // chrome's, with its nine tools.
+    // chrome's, with its twelve tools.
     let counts: Vec<usize> = top_level_windows("tooltips_class32")
         .into_iter()
         .filter(|tip| unsafe { GetWindow(*tip, GW_OWNER) }.is_ok_and(|owner| owner == shell.hwnd))
@@ -1256,9 +1257,9 @@ fn the_brand_tooltips_and_open_button_follow_dotnet() {
         })
         .collect();
     assert_eq!(
-        counts.iter().filter(|count| **count == 9).count(),
+        counts.iter().filter(|count| **count == 12).count(),
         1,
-        "one chrome tooltip with nine tools among {counts:?}"
+        "one chrome tooltip with twelve tools among {counts:?}"
     );
 }
 
@@ -2704,4 +2705,154 @@ fn default_frame_makes_no_composition_strip() {
         (None, None),
         "the default frame must not decide a band mode"
     );
+}
+
+// UI revamp P8 (D-4, UI-56): the "Open file in new tab" button after the
+// last tab. It is a Button child of the tab strip's UIA tree with its own
+// AutomationId, and Invoke runs the Ctrl+T command (the file picker).
+
+/// `MENU_FAVORITE` in `window/chrome/bookmarks.rs`, `MENU_SIDE_BY_SIDE`
+/// in `window/split.rs`.
+const MENU_FAVORITE: usize = 2105;
+const MENU_SIDE_BY_SIDE: usize = 2180;
+
+/// The file picker of the shell process: a top-level `#32770` window
+/// owned by the shell window.
+fn open_dialogs(shell: &Launched) -> Vec<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
+    top_level_windows("#32770")
+        .into_iter()
+        .filter(|dialog| {
+            unsafe { GetWindow(*dialog, GW_OWNER) }.is_ok_and(|owner| owner == shell.hwnd)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn the_new_tab_button_follows_the_tabs_and_opens_the_file_picker() {
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let features = fixture("features.md");
+    let shell = launch(&[features.as_os_str()], None);
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let button = shell.wait_id("2079", UIA_ButtonControlTypeId, "Open file in new tab");
+    assert!(is_enabled(&button) && is_onscreen(&button));
+    assert!(
+        unsafe { button.CurrentIsKeyboardFocusable() }.is_ok_and(|focusable| focusable.as_bool()),
+        "the new-tab button is a Tab stop"
+    );
+    // A child of the tab strip, right after the last tab, inside the strip.
+    let items = shell.find_all(&tabs, UIA_TabItemControlTypeId, true);
+    let last = bounds(items.last().expect("a tab"));
+    let face = bounds(&button);
+    let strip = bounds(&tabs);
+    assert!(
+        face.left >= last.right - 1 && face.left <= last.right + shell.dip_px(16.0) as i32,
+        "the button {face:?} follows the last tab {last:?}"
+    );
+    assert!(
+        face.right <= strip.right + 1 && face.top >= strip.top - 1,
+        "the button {face:?} is in the strip {strip:?}"
+    );
+    assert!(
+        f64::from(face.right - face.left) >= shell.dip_px(32.0) - 1.0,
+        "the button {face:?} keeps its 32-DIP face"
+    );
+    // Invoke runs the Ctrl+T command: the file picker opens. It is closed
+    // again without opening a file.
+    assert!(open_dialogs(&shell).is_empty(), "no file picker before");
+    invoke(&button);
+    let dialog = shell.until("the file picker", || {
+        open_dialogs(&shell).into_iter().next()
+    });
+    let _ = unsafe { PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    shell.until("the file picker to close", || {
+        open_dialogs(&shell).is_empty().then_some(())
+    });
+    assert_eq!(
+        shell.find_all(&tabs, UIA_TabItemControlTypeId, true).len(),
+        items.len(),
+        "a cancelled picker opens no tab"
+    );
+}
+
+// UI revamp P8 (D-5, UI-57): the Favorite document and Side by side
+// toggles at the right end of the document header. UIA Buttons with the
+// Toggle pattern; their state follows the menu commands (Ctrl+D and
+// Ctrl+\ run the same commands).
+
+fn toggle_state(element: &IUIAutomationElement) -> Option<bool> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, UIA_TogglePatternId,
+    };
+    let pattern: IUIAutomationTogglePattern =
+        unsafe { element.GetCurrentPattern(UIA_TogglePatternId) }
+            .ok()?
+            .cast()
+            .ok()?;
+    match unsafe { pattern.CurrentToggleState() }.ok()? {
+        state if state == ToggleState_On => Some(true),
+        state if state == ToggleState_Off => Some(false),
+        _ => None,
+    }
+}
+
+fn toggle(element: &IUIAutomationElement) {
+    use windows::Win32::UI::Accessibility::{IUIAutomationTogglePattern, UIA_TogglePatternId};
+    let pattern: IUIAutomationTogglePattern =
+        unsafe { element.GetCurrentPattern(UIA_TogglePatternId) }
+            .expect("Toggle pattern")
+            .cast()
+            .expect("Toggle interface");
+    unsafe { pattern.Toggle() }.expect("Toggle");
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn the_header_toggles_are_named_and_follow_the_menu_commands() {
+    let folder = TempFolder::new("toggles");
+    let document = folder.0.join("toggles.md");
+    std::fs::write(&document, "# Toggles\n\nText.\n").expect("write the document");
+    let shell = launch(&[document.as_os_str()], None);
+    let favorite = shell.wait_id("2068", UIA_ButtonControlTypeId, "Favorite document");
+    let side = shell.wait_id("2069", UIA_ButtonControlTypeId, "Side by side");
+    let row_target = shell.dip_px(ROW_DIP) - 1.0;
+    for button in [&favorite, &side] {
+        assert!(is_onscreen(button), "{:?} is shown", name(button));
+        let rect = bounds(button);
+        assert!(
+            f64::from(rect.right - rect.left) >= row_target,
+            "{:?} {rect:?} has a 36-DIP target",
+            name(button)
+        );
+    }
+    // The toggles are at the right end: after the document name.
+    if let Some(document_name) = shell.find_id("2067") {
+        assert!(bounds(&document_name).right <= bounds(&favorite).left + 1);
+    }
+    assert!(bounds(&favorite).right <= bounds(&side).left + 1);
+
+    shell.until("Favorite document off", || {
+        (toggle_state(&favorite) == Some(false)).then_some(())
+    });
+    // The toggle runs the menu command: the document is a favorite.
+    toggle(&favorite);
+    shell.until("Favorite document on", || {
+        (toggle_state(&favorite) == Some(true)).then_some(())
+    });
+    // The menu item (the Ctrl+D command) turns it off again.
+    shell.post_command(MENU_FAVORITE);
+    shell.until("Favorite document off after the menu command", || {
+        (toggle_state(&favorite) == Some(false)).then_some(())
+    });
+
+    assert_eq!(toggle_state(&side), Some(false));
+    shell.post_command(MENU_SIDE_BY_SIDE);
+    shell.until("Side by side on after the menu command", || {
+        (toggle_state(&side) == Some(true)).then_some(())
+    });
+    toggle(&side);
+    shell.until("Side by side off after the toggle", || {
+        (toggle_state(&side) == Some(false)).then_some(())
+    });
 }

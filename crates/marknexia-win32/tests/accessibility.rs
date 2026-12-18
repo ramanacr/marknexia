@@ -151,3 +151,23 @@ fn close_buttons_keep_the_44_dip_target_at_144_and_192_dpi() {
         );
     }
 }
+
+/// UI revamp D-4 (UI-56): the "Open file in new tab" button sits right
+/// after the last tab, and the tabs shrink before it leaves the strip.
+#[test]
+fn the_new_tab_button_follows_the_last_tab_and_keeps_its_room() {
+    use marknexia_win32::accessibility::{new_tab_slot, tab_row_extent, tabs_extent};
+    // Room to spare: the tabs keep their width, the button follows them.
+    assert_eq!(tab_row_extent(1920, 2, 240, 44), 480);
+    assert_eq!(new_tab_slot(1920, 2, 240, 44), Some((480, 524)));
+    // No tabs: the button is the first thing in the strip.
+    assert_eq!(new_tab_slot(1920, 0, 240, 44), Some((0, 44)));
+    // A full strip: the tabs give the button its room.
+    assert_eq!(tab_row_extent(1000, 10, 240, 44), 956);
+    assert_eq!(tabs_extent(1000, 10, 240), 1000);
+    assert_eq!(new_tab_slot(1000, 10, 240, 44), Some((956, 1000)));
+    // Too narrow for the button: none.
+    assert_eq!(new_tab_slot(40, 1, 240, 44), None);
+    assert_eq!(new_tab_slot(1000, 1, 240, 0), None);
+    assert_eq!(tab_row_extent(-5, 2, 240, 44), 0);
+}

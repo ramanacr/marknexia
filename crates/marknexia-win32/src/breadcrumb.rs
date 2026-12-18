@@ -169,6 +169,23 @@ pub fn plan_slots(
     (crumbs, document)
 }
 
+/// The header toggles at the right end of the row (UI revamp D-5, UI-57):
+/// "Favorite document" and "Side by side", each a `hit`-pixel target, with
+/// `end_gap` pixels after the last one. Returns the room left for the path
+/// (pass it to [`plan_slots`] as `available`) and the two slots, in pixels
+/// from the row's left edge. In a row too narrow for both, the path gets no
+/// room and the toggles keep theirs from the left edge on.
+#[must_use]
+pub fn header_toggle_slots(row_width: u32, hit: u32, end_gap: u32) -> (u32, [Slot; 2]) {
+    let needed = hit.saturating_mul(2).saturating_add(end_gap);
+    let first = row_width.saturating_sub(needed);
+    let slot = |x: u32| Slot {
+        x,
+        width: hit.min(row_width.saturating_sub(x)),
+    };
+    (first, [slot(first), slot(first.saturating_add(hit))])
+}
+
 /// Shrinks the widest widths to one common cap until the sum is at most
 /// `room`, but never below `minimum` (or below the width itself, if that is
 /// smaller than `minimum`).
