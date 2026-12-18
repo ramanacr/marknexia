@@ -125,6 +125,21 @@ fn children(
         .collect()
 }
 
+/// The TabItem children of the tab strip: the strip also holds the "Open
+/// file in new tab" button (UI revamp D-4, UI-56).
+fn tab_items(
+    automation: &IUIAutomation,
+    tab_control: &IUIAutomationElement,
+) -> Vec<IUIAutomationElement> {
+    children(automation, tab_control)
+        .into_iter()
+        .filter(|element| {
+            unsafe { element.CurrentControlType() }
+                .is_ok_and(|kind| kind == UIA_TabItemControlTypeId)
+        })
+        .collect()
+}
+
 fn name(element: &IUIAutomationElement) -> String {
     unsafe { element.CurrentName() }
         .map(|name| name.to_string())
@@ -205,7 +220,7 @@ fn launch_shell_with(settings: Option<&[u8]>) -> Launched {
         })
     });
     wait_for("two TabItem children", || {
-        (children(&automation, &tab_control).len() == 2).then_some(())
+        (tab_items(&automation, &tab_control).len() == 2).then_some(())
     });
     Launched {
         tab_control,
@@ -220,7 +235,7 @@ fn launch_shell_with(settings: Option<&[u8]>) -> Launched {
 
 impl Launched {
     fn tabs(&self) -> Vec<IUIAutomationElement> {
-        children(&self.automation, &self.tab_control)
+        tab_items(&self.automation, &self.tab_control)
     }
 }
 
@@ -422,10 +437,20 @@ fn closing_a_tab_raises_a_structure_event_and_leaves_no_stale_child() {
     let walker = unsafe { shell.automation.RawViewWalker() }.expect("RawViewWalker");
     let first = unsafe { walker.GetFirstChildElement(&shell.tab_control) }.expect("first child");
     assert_eq!(name(&first), names[1]);
-    assert!(
-        unsafe { walker.GetNextSiblingElement(&first) }.is_err(),
-        "no sibling after the only remaining tab"
-    );
+    // After the only remaining tab comes the "Open file in new tab"
+    // button (UI revamp D-4, UI-56), and nothing after it.
+    let next = unsafe { walker.GetNextSiblingElement(&first) };
+    if let Ok(button) = next {
+        assert_eq!(
+            name(&button),
+            "Open file in new tab",
+            "no stale tab sibling after the only remaining tab"
+        );
+        assert!(
+            unsafe { walker.GetNextSiblingElement(&button) }.is_err(),
+            "nothing after the new-tab button"
+        );
+    }
     // The closed tab's element is dead, not a stale live child.
     assert!(
         unsafe { tabs[0].CurrentName() }.is_err(),
