@@ -437,8 +437,17 @@ fn handle(
 ) -> Option<isize> {
     match message {
         WM_DPICHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
-            // The dialog manager rescales the template first; the look is
-            // applied again afterwards.
+            // A colour broadcast matters only when high contrast turned on
+            // or off (the look itself never sends one, so this cannot
+            // loop). The dialog manager rescales the template first; the
+            // look is applied again afterwards.
+            if message != WM_DPICHANGED {
+                let state = host.state.try_borrow().ok()?;
+                let classic = state.as_ref().is_some_and(|state| state.colors.is_none());
+                if classic == (effective_theme() == EffectiveTheme::HighContrast) {
+                    return None;
+                }
+            }
             // SAFETY: posts to this dialog.
             let _ = unsafe { PostMessageW(Some(dialog), WM_LOOK_REFRESH, WPARAM(0), LPARAM(0)) };
             None
