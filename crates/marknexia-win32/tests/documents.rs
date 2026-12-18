@@ -13,8 +13,8 @@ use marknexia_core::contracts::AppTheme;
 use marknexia_rendering::{PageIdentity, RenderError};
 use marknexia_win32::documents::{
     OpenError, RenderJob, RenderOutcome, RenderPool, RenderTickets, SourceEncoding, StartupSignal,
-    StartupTracker, build_document, build_document_with_outline, check_document_path,
-    decode_source, read_source, startup_paths, tab_title,
+    StartupTracker, build_document, build_document_full, build_document_with_outline,
+    check_document_path, decode_source, read_source, startup_paths, tab_title,
 };
 
 fn os(values: &[&str]) -> Vec<OsString> {
@@ -533,6 +533,31 @@ fn build_document_produces_the_hosted_page_off_the_ui_thread() {
         build_document(&job, || Err("no entropy".to_owned()))
             .is_err_and(|error| matches!(error, OpenError::Identity(_)))
     );
+}
+
+/// Optional editing (EDIT-7): the editor's text renders in place of the
+/// file through the same renderer, sanitizer and page policy, with the
+/// file's title, and has no file facts until it is saved.
+#[test]
+fn edited_text_renders_through_the_same_sanitizer_as_a_file() {
+    let (mut job, _) = job(5, fixture("features.md"));
+    job.edited = Some(
+        "# Edited heading\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>\n\n[x](javascript:alert(3))\n"
+            .to_owned(),
+    );
+    let built = build_document_full(&job, fixed_identity).unwrap();
+    let html = String::from_utf8_lossy(built.document.html()).into_owned();
+    assert!(html.contains("Edited heading"));
+    assert!(
+        !html.contains("GFM Full Features Test"),
+        "the file is not read"
+    );
+    assert!(html.contains("<title>doc-5.md</title>"));
+    assert!(!html.contains("<script>alert(1)"));
+    assert!(!html.contains("onerror"));
+    assert!(!html.contains("javascript:alert"));
+    assert!(built.details.is_none(), "no file facts for unsaved text");
+    assert_eq!(built.outline.len(), 1);
 }
 
 #[test]
