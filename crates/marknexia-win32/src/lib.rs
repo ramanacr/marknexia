@@ -8,6 +8,7 @@ pub mod doc_details;
 pub mod documents;
 pub mod dragdrop;
 pub mod find;
+pub mod frame;
 pub mod help;
 pub mod keyboard;
 pub mod layout;

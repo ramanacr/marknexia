@@ -965,3 +965,74 @@ fn runtime_high_contrast_repaints_chrome_and_page_and_restores_the_theme() {
     drop(shell);
     drop(restore);
 }
+
+/// The frame the shell shows now: integrated (no native menu bar and no
+/// system caption above the client area) or classic (both).
+fn frame_is_integrated(hwnd: HWND) -> Option<bool> {
+    use windows::Win32::{
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{GetMenu, GetWindowRect},
+    };
+    let mut window = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut window) }.ok()?;
+    let mut origin = POINT::default();
+    unsafe { ClientToScreen(hwnd, &mut origin) }.ok().ok()?;
+    let caption = origin.y - window.top;
+    let menu = !unsafe { GetMenu(hwnd) }.is_invalid();
+    match (menu, caption) {
+        (false, 0..=1) => Some(true),
+        // The classic frame: the caption and the menu bar are well over 16
+        // pixels at every scale.
+        (true, 16..) => Some(false),
+        // Between two states (a frame change in progress).
+        _ => None,
+    }
+}
+
+/// UI revamp P6b (spec 4.2, UI-39): with `UseIntegratedFrame` on, high
+/// contrast always gives the classic frame: turning it on at runtime brings
+/// back the system caption and the native menu bar (`SetMenu`); turning it
+/// off returns to the integrated frame.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE, an interactive desktop and a GitHub Actions runner"]
+fn integrated_frame_turns_classic_under_high_contrast_and_back() {
+    if !may_change_system_settings() {
+        eprintln!(
+            "SKIPPED integrated frame under high contrast: it switches Windows high contrast, \
+             which is allowed only on a GitHub Actions runner. No setting was changed."
+        );
+        return;
+    }
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let restore = RestoreHighContrast::capture();
+    if restore.original.is_on() {
+        restore.set(false);
+    }
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let executable = std::env::var_os("MARKNEXIA_SHELL_EXE").expect("MARKNEXIA_SHELL_EXE");
+    let documents = TwoDocuments::new();
+    let shell = ShellProcess::launch_with_settings(
+        &executable,
+        &documents.args(),
+        Some(shell_support::INTEGRATED_FRAME_SETTINGS),
+    );
+    let hwnd = wait_for("the launched shell HWND", || find_shell_window(shell.id()));
+    wait_for("the integrated frame", || {
+        frame_is_integrated(hwnd).filter(|integrated| *integrated)
+    });
+    restore.set(true);
+    wait_for("the classic frame under high contrast", || {
+        frame_is_integrated(hwnd).filter(|integrated| !*integrated)
+    });
+    restore.set(false);
+    wait_for("the integrated frame after high contrast", || {
+        frame_is_integrated(hwnd).filter(|integrated| *integrated)
+    });
+    drop(shell);
+    drop(documents);
+    drop(restore);
+}

@@ -73,6 +73,10 @@ const BRAND_PNG_128: &[u8] = include_bytes!("../../assets/marknexia-128.png");
 const BRAND_SYMBOL: u32 = 20;
 const BRAND_SLOT: u32 = 28;
 const BRAND_INSET: u32 = 4;
+/// The title band (integrated frame, spec 5.1): 12 DIPs before the
+/// symbol and 8 between the symbol and the wordmark.
+const TITLE_PADDING: u32 = 12;
+const TITLE_SYMBOL_GAP: u32 = 8;
 
 /// One toolbar button: control id, glyph (Segoe MDL2 Assets, as the .NET
 /// `FontIcon`), optional label, width in DIPs (with and without the label)
@@ -558,13 +562,17 @@ fn plan(compact: bool, width_dip: u32) -> Plan {
 /// Lays the toolbar out in the command bar row (spec 5.3, classic frame):
 /// sidebar toggle, brand symbol and wordmark, a divider, Back, Forward and
 /// Reload on the left; after a flexible gap, Open and Folder, a divider,
-/// Find and the theme field on the right.
+/// Find and the theme field on the right. `title_brand` is the brand's
+/// place in the integrated frame's title band (spec 5.1, UI-40): the
+/// symbol and the wordmark move there and the menu strip follows the
+/// toggle.
 pub(super) fn layout(
     controls: &ChromeControls,
     open: HWND,
     bar: PixelRect,
     dpi: u32,
     compact: bool,
+    title_brand: Option<PixelRect>,
 ) {
     let plan = plan(compact, bar.width * 96 / dpi.max(1));
     let height = bar.height;
@@ -597,11 +605,30 @@ pub(super) fn layout(
         x = x.saturating_add(dip(BRAND_SLOT, dpi));
         brand
     };
+    // The integrated frame: 12 DIPs in, the 20-DIP symbol (its 28-DIP
+    // slot starts 4 DIPs before it), 8 DIPs, the wordmark (spec 5.1).
+    let band_brand = title_brand.map(|band| PixelRect {
+        x: band.x.saturating_add(dip(TITLE_PADDING - BRAND_INSET, dpi)),
+        width: dip(BRAND_SLOT, dpi).min(band.width),
+        ..band
+    });
+    let band_wordmark = title_brand.and_then(|band| {
+        let left = dip(TITLE_PADDING + BRAND_SYMBOL + TITLE_SYMBOL_GAP, dpi);
+        let width = dip(WORDMARK_WIDTH, dpi);
+        (band.width >= left + width).then_some(PixelRect {
+            x: band.x + left,
+            width,
+            ..band
+        })
+    });
+    let brand = band_brand.unwrap_or(brand);
     let details = plan.details && !strip;
-    show(toolbar.brand_name, details);
+    show(toolbar.brand_name, details || band_wordmark.is_some());
     // The tagline leaves the bar (D-8, UI-11): About shows it.
     show(toolbar.brand_tagline, false);
-    if details {
+    if let Some(wordmark) = band_wordmark {
+        set_bounds(toolbar.brand_name, wordmark);
+    } else if details {
         set_bounds(toolbar.brand_name, at(x, dip(WORDMARK_WIDTH, dpi)));
         x = x.saturating_add(dip(WORDMARK_WIDTH + GAP, dpi));
     }
@@ -914,6 +941,8 @@ pub(super) fn paint_brand(window: HWND, theme: Option<EffectiveTheme>) {
             )
         };
     });
+    // The integrated frame's caption buttons on the title band (UI-39).
+    super::caption::paint(window, dc, theme);
     // SAFETY: ends the paint started above.
     let _ = unsafe { EndPaint(window, &paint) };
 }

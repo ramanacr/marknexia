@@ -184,10 +184,15 @@ struct Launched {
 /// per-monitor-v2 aware first, so UIA rectangles and Win32 metrics read here
 /// are physical pixels, the same unit the shell uses.
 fn launch_shell() -> Launched {
+    launch_shell_with(None)
+}
+
+/// [`launch_shell`] with a settings document written first.
+fn launch_shell_with(settings: Option<&[u8]>) -> Launched {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let executable = std::env::var_os("MARKNEXIA_SHELL_EXE").expect("MARKNEXIA_SHELL_EXE");
     let documents = shell_support::TwoDocuments::new();
-    let shell = ShellProcess::launch(&executable, &documents.args());
+    let shell = ShellProcess::launch_with_settings(&executable, &documents.args(), settings);
     let hwnd = wait_for("the launched shell HWND", || find_shell_window(shell.id()));
     let apartment = Apartment::enter();
     let automation: IUIAutomation =
@@ -576,6 +581,68 @@ fn palette_selection_follows_the_current_high_contrast_state() {
         assert_ne!(
             fills, contrast,
             "high-contrast palette used while high contrast is off"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. The integrated frame (UI revamp P6b, UI-39 to UI-41)
+// ---------------------------------------------------------------------------
+
+/// In the integrated frame the tab strip is in the title band: the TabItems
+/// keep their 44-DIP targets, lie in the band's 44 DIPs at the client's top,
+/// right of the brand, and left of the caption buttons.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn integrated_frame_tab_items_are_in_the_title_band() {
+    use windows::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let shell = launch_shell_with(Some(shell_support::INTEGRATED_FRAME_SETTINGS));
+    let dpi = unsafe { GetDpiForWindow(shell.hwnd) };
+    let px = |dip: i32| (f64::from(dip) * f64::from(dpi) / 96.0).ceil() as i32;
+    let client_origin = || {
+        let mut origin = POINT::default();
+        let _ = unsafe { ClientToScreen(shell.hwnd, &mut origin) };
+        origin
+    };
+    let mut client = windows::Win32::Foundation::RECT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(shell.hwnd, &mut client) }
+        .expect("client rectangle");
+    // The band is laid out once the frame changed (the tabs move up).
+    let tabs = wait_for("the TabItems in the title band", || {
+        let origin = client_origin();
+        let tabs = shell.tabs();
+        (tabs.len() == 2
+            && tabs.iter().all(|tab| {
+                unsafe { tab.CurrentBoundingRectangle() }
+                    .is_ok_and(|rect| rect.bottom <= origin.y + px(44) + 1)
+            }))
+        .then_some(tabs)
+    });
+    let origin = client_origin();
+    let minimum = TARGET_DIP * f64::from(dpi) / 96.0;
+    for tab in &tabs {
+        let rect = unsafe { tab.CurrentBoundingRectangle() }.expect("BoundingRectangle");
+        eprintln!("TabItem {:?} in the band: {rect:?}", name(tab));
+        assert!(rect.top >= origin.y - 1, "{rect:?} above the client area");
+        assert!(
+            rect.left >= origin.x + px(40),
+            "{rect:?} must be right of the brand"
+        );
+        assert!(
+            rect.right <= origin.x + client.right - 3 * px(46),
+            "{rect:?} must be left of the caption buttons"
+        );
+        let width = f64::from(rect.right - rect.left);
+        let height = f64::from(rect.bottom - rect.top);
+        assert!(
+            width >= minimum && height >= minimum - 1.0,
+            "TabItem {:?} is {width} x {height} px; 44 DIP is {minimum} px",
+            name(tab)
         );
     }
 }

@@ -180,6 +180,8 @@ fn expected_kinds(id: &str) -> Option<&'static [UIA_CONTROLTYPE_ID]> {
         "2001" | "2002" | "2003" | "2004" | "2005" | "2008" | "1001" | "2018" | "2019" | "1006"
         | "1007" | "1008" | "2021" => &[UIA_ButtonControlTypeId],
         "2007" => &[UIA_ComboBoxControlTypeId],
+        // The menu strip (UI-36): the menu bar or its focused item.
+        "2070" => &[UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId],
         // The document tabs and the sidebar view selector: the tab control
         // or its selected item.
         "1002" | "1003" => &[UIA_TabControlTypeId, UIA_TabItemControlTypeId],
@@ -653,4 +655,55 @@ fn keyboard_reaches_every_control_in_the_repository_view() {
     assert_reachable(&shell, &forward, &required, "repository view");
     let backward = shell.walk("2001", &[VK_SHIFT, VK_TAB], "repository view, Shift+Tab");
     assert_reverse(&forward, &backward, "repository view");
+}
+
+/// UI revamp P6b (spec 4.1, UI-41): in the integrated frame the document
+/// tabs are in the title band, above the command bar, so they lead the tab
+/// order: tabs, Toggle sidebar, the menu strip, then the command bar as
+/// before. Shift+Tab walks it in reverse.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and an unlocked interactive desktop"]
+fn integrated_frame_puts_the_tabs_first_in_the_tab_order() {
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let repository = Repository::new();
+    let shell = launch(
+        &repository,
+        "{\"SchemaVersion\": 2, \"UseIntegratedFrame\": true, \"SidebarMode\": 0, \
+         \"IsSidebarOpen\": true}",
+    );
+    let outline = wait_for("the document outline", || {
+        shell
+            .element_by_id("2011")
+            .filter(|_| shell.is_enabled("2011"))
+    });
+    wait_for("the outline's headings", || {
+        let condition = unsafe { shell.automation.CreateTrueCondition() }.ok()?;
+        let items = unsafe { outline.FindAll(TreeScope_Descendants, &condition) }.ok()?;
+        (unsafe { items.Length() }.ok()? >= 3).then_some(())
+    });
+    wait_for("the menu strip", || shell.element_by_id("2070"));
+    wait_for_breadcrumb(&shell);
+    wait_for_document_name(&shell);
+    assert!(
+        shell.activate(),
+        "the shell must own the foreground to send Tab"
+    );
+    let forward = shell.walk("1002", &[VK_TAB], "integrated frame, Tab");
+    assert_stops_accessible(&forward, "integrated frame");
+    let order: Vec<&str> = forward.iter().map(|stop| stop.control.as_str()).collect();
+    assert_eq!(
+        order.get(..3),
+        Some(&["1002", "2001", "2070"][..]),
+        "integrated frame: the tabs, Toggle sidebar and the menu strip lead; order:\n{}",
+        render(&forward)
+    );
+    let mut required = toolbar_required(&shell);
+    required.extend(["2070", "2011", "2014", "2060"]);
+    assert_reachable(&shell, &forward, &required, "integrated frame");
+    let backward = shell.walk("1002", &[VK_SHIFT, VK_TAB], "integrated frame, Shift+Tab");
+    assert_reverse(&forward, &backward, "integrated frame");
 }

@@ -98,6 +98,7 @@ use windows::{
 use super::{
     AppState, ShellControls, WM_OPEN_DIALOG, WindowError, app_state_handle,
     breadcrumb::{self as crumbs, BreadcrumbControls},
+    caption,
     diagnostics::{self, DiagnosticsControls},
     dialogs, execute_command, menu_strip, menu_theme, move_child, native_color, open_document,
     palette, preferences, reflow, refresh_status, restore_session, select_tab_id, settings_bridge,
@@ -1183,11 +1184,13 @@ pub(super) fn install(
     // temporary setting is on, outside high contrast.
     let theme_now = state.borrow().theme;
     menu_strip::register(instance)?;
+    // The integrated frame (UI-39) implies the strip: with its setting on
+    // (Windows 11), the strip is the menu whenever high contrast is off.
     menu_strip::create(
         hwnd,
         instance,
         menu,
-        settings.use_menu_strip,
+        settings.use_menu_strip || caption::possible(settings.use_integrated_frame),
         theme_now,
         dpi,
     )?;
@@ -1202,7 +1205,7 @@ pub(super) fn install(
     };
     if let Some(shell) = shell {
         apply_fonts(&controls, shell, None, fonts.handles());
-        order_controls(&controls, shell);
+        order_controls(&controls, shell, false);
         sidebar::select_mode(shell.sidebar, mode);
         // Pointer hover for the owner-drawn buttons and lists, and the flat
         // pivot of the view selector.
@@ -1251,7 +1254,32 @@ pub(super) fn install(
     }
     // No borrow is held: `SetMenu` resizes the client area at once.
     let _ = menu_strip::apply_mode(theme_now);
+    // The frame last, once the menu bar is gone (UI-39): the frame change
+    // lays the window out again; the tabs then lead the tab order.
+    caption::install(
+        hwnd,
+        settings.use_integrated_frame,
+        theme_now == EffectiveTheme::HighContrast,
+    );
+    if caption::integrated() {
+        reorder_controls(hwnd);
+    }
     Ok(())
+}
+
+/// Restores the tab order for the frame now in use: in the integrated
+/// frame the document tabs come first (they are in the title band, above
+/// the command bar); in the classic frame they follow the command bar.
+pub(super) fn reorder_controls(hwnd: HWND) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    let shell = state.try_borrow().ok().and_then(|state| state.controls);
+    if let Some(shell) = shell {
+        with_controls(&state, |controls| {
+            order_controls(controls, shell, caption::integrated());
+        });
+    }
 }
 
 /// After startup documents were queued: without them, restore the saved
@@ -1841,7 +1869,14 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
         })
     });
     with_controls(&state, |controls| {
-        toolbar::layout(controls, shell.command, layout.command_bar, dpi, compact);
+        toolbar::layout(
+            controls,
+            shell.command,
+            layout.command_bar,
+            dpi,
+            compact,
+            (layout.title_band.height > 0).then_some(layout.title_brand),
+        );
         sidebar::layout(
             shell.sidebar,
             &controls.sidebar,
@@ -3004,7 +3039,7 @@ fn apply_fonts(
 /// Tab order follows the visual order: toolbar, tab strip, sidebar, find
 /// bar, breadcrumb path, diagnostics, status; the document follows the last
 /// chrome control.
-fn order_controls(c: &ChromeControls, shell: ShellControls) {
+fn order_controls(c: &ChromeControls, shell: ShellControls, tabs_first: bool) {
     let mut order = vec![
         c.toolbar.toggle,
         c.toolbar.brand_name,
@@ -3041,6 +3076,11 @@ fn order_controls(c: &ChromeControls, shell: ShellControls) {
     // (and so skipped by Tab) while the native menu bar is used.
     if let Some(strip) = menu_strip::window() {
         order.insert(1, strip);
+    }
+    // The integrated frame: the tabs in the title band lead (UI-41).
+    if tabs_first && let Some(index) = order.iter().position(|window| *window == shell.tabs) {
+        let tabs = order.remove(index);
+        order.insert(0, tabs);
     }
     order.extend(c.breadcrumb.windows());
     order.extend([

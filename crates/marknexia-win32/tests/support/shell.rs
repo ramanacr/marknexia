@@ -659,3 +659,36 @@ pub fn element_from_handle(
         }
     }
 }
+
+/// The Windows build number (`CurrentBuildNumber`), 0 when unknown. The
+/// integrated frame (UI-39) needs Windows 11 (build 22000 or later).
+pub fn windows_build() -> u32 {
+    use windows::{
+        Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
+        core::w,
+    };
+    let mut text = [0_u16; 32];
+    let mut size = std::mem::size_of_val(&text) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return 0;
+    }
+    let length = text.iter().position(|unit| *unit == 0).unwrap_or(0);
+    String::from_utf16_lossy(&text[..length])
+        .parse()
+        .unwrap_or(0)
+}
+
+/// The settings document that turns the integrated frame on (UI-42).
+pub const INTEGRATED_FRAME_SETTINGS: &[u8] =
+    b"{\"SchemaVersion\": 2, \"UseIntegratedFrame\": true}";

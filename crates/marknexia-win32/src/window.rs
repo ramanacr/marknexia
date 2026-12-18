@@ -88,6 +88,9 @@ use crate::{
 // Shell chrome ported from the .NET MainWindow (toolbar, menu, sidebar,
 // diagnostics bar, settings). Hooks into this file are marked "chrome:".
 mod breadcrumb;
+// The integrated frame: title band hit testing and caption buttons (UI
+// revamp phase 6b). Hooks into this file are marked "frame:".
+mod caption;
 mod chrome;
 mod details;
 mod diagnostics;
@@ -1354,6 +1357,13 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // frame: the integrated frame's non-client area (nothing in the
+    // classic frame).
+    if message != WM_NCCREATE
+        && let Some(result) = caption::handle_message(hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
     // reading: its menu item, wake-ups and the end of the Windows session.
     if message != WM_NCCREATE
         && let Some(result) = reading_state::handle_message(hwnd, message, wparam, lparam)
@@ -1541,6 +1551,13 @@ unsafe extern "system" fn tab_proc(
                 provider.return_provider(wparam, lparam)
             })
         }
+        // frame: in the title band, the points right of the last tab and
+        // the top resize border belong to the band (drag, resize).
+        windows::Win32::UI::WindowsAndMessaging::WM_NCHITTEST
+            if caption::integrated() && tab_strip_passes_through(hwnd, lparam) =>
+        {
+            LRESULT(windows::Win32::UI::WindowsAndMessaging::HTTRANSPARENT as isize)
+        }
         // Select, close-button press, drag reorder (`input`).
         WM_LBUTTONDOWN => {
             input::on_tab_button_down(hwnd, (lparam.0 as i16) as i32);
@@ -1601,6 +1618,46 @@ unsafe extern "system" fn tab_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+/// frame: whether the screen point of `WM_NCHITTEST` (`lparam`) on the
+/// tab strip in the title band goes to the band instead of the tabs.
+fn tab_strip_passes_through(hwnd: HWND, lparam: LPARAM) -> bool {
+    let Ok(parent) = (unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) }) else {
+        return false;
+    };
+    let Some(state) = (unsafe { app_state_handle(parent) }) else {
+        return false;
+    };
+    // Sent synchronously, also while an outer frame holds the state: the
+    // tabs then keep the point.
+    let Some((count, dpi)) = state.try_borrow().ok().and_then(|state| {
+        let count = state.portable.try_borrow().ok()?.tabs().tabs().len();
+        Some((count, state.dpi))
+    }) else {
+        return false;
+    };
+    let mut point = windows::Win32::Foundation::POINT {
+        x: i32::from(lparam.0 as u16 as i16),
+        y: i32::from((lparam.0 >> 16) as u16 as i16),
+    };
+    let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) };
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
+        return false;
+    }
+    let extent = tabs_extent(
+        client.right,
+        count,
+        i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
+    );
+    crate::frame::tab_strip_passes_through(
+        point.x,
+        point.y,
+        extent,
+        caption::window_dpi(parent),
+        caption::is_maximized(parent),
+    )
 }
 
 fn paint_tabs(hwnd: HWND) {
@@ -2553,9 +2610,12 @@ fn reflow(hwnd: HWND, dpi: u32) {
         .with_find_bar_visible(app.find_bar_visible())
         .with_sidebar_width(sidebar_width)
         .with_diagnostics_visible(diagnostics_open)
-        .with_breadcrumb_visible(breadcrumb_open),
+        .with_breadcrumb_visible(breadcrumb_open)
+        // frame: the title band holds the tabs in the integrated frame.
+        .with_title_band(caption::integrated()),
     );
     drop(app);
+    caption::set_band(hwnd, layout.title_band, actual_dpi);
     let status_parts =
         crate::layout::status_parts(layout.status_bar, actual_dpi, crate::zoom::percent() != 100);
     // A narrow bar hides the meter and its "18%" label: the status text
@@ -2662,6 +2722,11 @@ fn update_theme(hwnd: HWND) {
         (state.portable.borrow().theme(), state.controls)
     };
     let theme = resolve_theme(preference, system_prefers_dark(), high_contrast());
+    // frame: high contrast turns the integrated frame classic before the
+    // native menu bar returns; leaving it turns the frame integrated after
+    // the menu bar went (below).
+    let contrast = theme == EffectiveTheme::HighContrast;
+    let mut frame_changed = contrast && caption::sync(hwnd, true);
     let brushes = ThemeBrushes::for_theme(theme);
     let previous = {
         let mut state = state.borrow_mut();
@@ -2688,6 +2753,16 @@ fn update_theme(hwnd: HWND) {
     chrome::theme_changed(&state);
     // split: the pane bands and the divider.
     split::theme_changed(&state);
+    if !contrast {
+        frame_changed = caption::sync(hwnd, false);
+    }
+    if frame_changed {
+        // The caption colours follow the frame now in use (the integrated
+        // frame resets them to the system defaults).
+        apply_window_theme(hwnd, theme);
+        chrome::reorder_controls(hwnd);
+        reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
+    }
 }
 
 /// GDI brushes for dark-theme standard controls, deleted on drop.
@@ -3441,6 +3516,13 @@ fn apply_window_theme(hwnd: HWND, theme: EffectiveTheme) {
             native_color(colors.text).0,
             native_color(colors.hairline).0,
         )
+    };
+    // frame: the integrated frame has no system caption to colour (and a
+    // caption colour would cover a backdrop): the system defaults.
+    let (caption, text) = if caption::integrated() {
+        (COLOR_DEFAULT, COLOR_DEFAULT)
+    } else {
+        (caption, text)
     };
     set(DWMWA_CAPTION_COLOR, caption);
     set(DWMWA_TEXT_COLOR, text);
