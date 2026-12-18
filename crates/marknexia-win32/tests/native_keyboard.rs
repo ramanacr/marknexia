@@ -460,6 +460,10 @@ impl Launched {
                         UIA_MenuBarControlTypeId,
                         UIA_MenuItemControlTypeId,
                         UIA_TitleBarControlTypeId,
+                        // A tooltip shown under the resting mouse pointer
+                        // (for example over the new-tab button, UI-56) is
+                        // not a tab stop.
+                        windows::Win32::UI::Accessibility::UIA_ToolTipControlTypeId,
                     ]
                     .contains(&kind(element))
             })
