@@ -46,6 +46,62 @@ pub fn backdrop_allowed(build: u32, high_contrast: bool, transparency: bool) -> 
     build >= BACKDROP_BUILD && !high_contrast && transparency
 }
 
+/// How the title band is painted (UI revamp phase 6c, UI-44 to UI-48).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BandMode {
+    /// The frame is extended into the band and the band is transparent:
+    /// the Mica Alt backdrop shows behind the brand and the tabs. The
+    /// brand, the wordmark and the caption buttons paint with alpha
+    /// (Direct2D on a buffered paint); the tab strip presents through
+    /// its DirectComposition swap chain.
+    Mica,
+    /// The phase 6b look: an opaque deck band, no extended frame.
+    Opaque,
+}
+
+/// The band mode for the frame now in use, Windows "Transparency
+/// effects", high contrast, the Windows `build`, a remote (RDP) session
+/// and whether the tab strip has a working DirectComposition surface.
+/// Mica needs all of: the integrated frame, the system backdrop
+/// ([`backdrop_allowed`]: build 22621 or later, transparency on, no high
+/// contrast), a local session and the composition surface. Everything
+/// else keeps the opaque band.
+pub fn band_mode(
+    frame: FrameMode,
+    transparency: bool,
+    high_contrast: bool,
+    build: u32,
+    remote: bool,
+    composition: bool,
+) -> BandMode {
+    if frame == FrameMode::Integrated
+        && backdrop_allowed(build, high_contrast, transparency)
+        && !remote
+        && composition
+    {
+        BandMode::Mica
+    } else {
+        BandMode::Opaque
+    }
+}
+
+/// Whether the shell makes a DirectComposition tab strip at all: only
+/// with the `UseIntegratedFrame` setting on a build that can show the
+/// backdrop. With the setting off (the default) or below build 22621 no
+/// Direct3D, DirectComposition or extended frame call is ever made.
+pub fn wants_composition(build: u32, setting: bool) -> bool {
+    integrated_possible(build, setting) && build >= BACKDROP_BUILD
+}
+
+/// The top margin (pixels) of `DwmExtendFrameIntoClientArea` for `mode`
+/// and the band: the band's bottom edge with Mica, else none.
+pub fn band_margin(mode: BandMode, band: PixelRect) -> i32 {
+    match mode {
+        BandMode::Mica if band.height > 0 => i32::try_from(band.bottom()).unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// One caption button of the title band.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptionButton {
@@ -211,6 +267,80 @@ mod tests {
         assert!(!backdrop_allowed(22000, false, true));
         assert!(!backdrop_allowed(22621, true, true));
         assert!(!backdrop_allowed(22621, false, false));
+    }
+
+    #[test]
+    fn band_mode_is_mica_only_with_every_condition() {
+        let mica = |frame, transparency, hc, build, remote, composition| {
+            band_mode(frame, transparency, hc, build, remote, composition) == BandMode::Mica
+        };
+        assert!(mica(FrameMode::Integrated, true, false, 22621, false, true));
+        assert!(mica(FrameMode::Integrated, true, false, 26100, false, true));
+        // The classic frame never extends the frame.
+        assert!(!mica(FrameMode::Classic, true, false, 26100, false, true));
+        // Transparency effects off.
+        assert!(!mica(
+            FrameMode::Integrated,
+            false,
+            false,
+            26100,
+            false,
+            true
+        ));
+        // High contrast.
+        assert!(!mica(FrameMode::Integrated, true, true, 26100, false, true));
+        // Windows 11 before 22H2 (no system backdrop) and Windows 10.
+        assert!(!mica(
+            FrameMode::Integrated,
+            true,
+            false,
+            22000,
+            false,
+            true
+        ));
+        assert!(!mica(
+            FrameMode::Integrated,
+            true,
+            false,
+            19045,
+            false,
+            true
+        ));
+        // A remote session.
+        assert!(!mica(FrameMode::Integrated, true, false, 26100, true, true));
+        // No DirectComposition surface (creation failed or device lost).
+        assert!(!mica(
+            FrameMode::Integrated,
+            true,
+            false,
+            26100,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn composition_is_never_made_with_the_setting_off() {
+        assert!(!wants_composition(26100, false));
+        assert!(!wants_composition(22621, false));
+        assert!(!wants_composition(19045, true));
+        assert!(!wants_composition(22000, true));
+        assert!(!wants_composition(0, true));
+        assert!(wants_composition(22621, true));
+        assert!(wants_composition(26100, true));
+    }
+
+    #[test]
+    fn the_margin_covers_the_band_only_with_mica() {
+        let band = PixelRect {
+            x: 0,
+            y: 0,
+            width: 1200,
+            height: 66,
+        };
+        assert_eq!(band_margin(BandMode::Mica, band), 66);
+        assert_eq!(band_margin(BandMode::Opaque, band), 0);
+        assert_eq!(band_margin(BandMode::Mica, PixelRect::default()), 0);
     }
 
     #[test]

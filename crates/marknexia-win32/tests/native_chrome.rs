@@ -2503,3 +2503,199 @@ fn integrated_frame_has_a_title_band_with_tabs_and_caption_buttons() {
         (!unsafe { IsZoomed(shell.hwnd) }.as_bool()).then_some(())
     });
 }
+
+// UI revamp P6c (spec 5.1 techniques 4 and 5, UI-44 to UI-48): the title
+// band shows Mica through the extended frame when every condition holds,
+// else it keeps the opaque P6b look. CI runners may have no GPU (WARP) or
+// no backdrop, so either mode is accepted, but the reported mode must be
+// consistent with the tab strip window and the system state, and the tab
+// strip must keep its UIA tabs, bounds and hit tests.
+
+/// The shell's `MarknexiaBandMode` (1 opaque, 2 Mica) and
+/// `MarknexiaBandSurface` (1 none, 2 hardware, 3 WARP) properties; `None`
+/// when the shell never set them (the integrated frame is impossible).
+fn band_properties(hwnd: HWND) -> (Option<usize>, Option<usize>) {
+    use windows::Win32::UI::WindowsAndMessaging::GetPropW;
+    let read = |name: windows::core::PCWSTR| {
+        let value = unsafe { GetPropW(hwnd, name) };
+        (!value.is_invalid()).then_some(value.0 as usize)
+    };
+    (
+        read(windows::core::w!("MarknexiaBandMode")),
+        read(windows::core::w!("MarknexiaBandSurface")),
+    )
+}
+
+/// The tab strip child and whether it was made with
+/// `WS_EX_NOREDIRECTIONBITMAP` (the DirectComposition strip).
+fn composited_strip(hwnd: HWND) -> (HWND, bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_NOREDIRECTIONBITMAP,
+    };
+    let strip = unsafe {
+        FindWindowExW(
+            Some(hwnd),
+            None,
+            windows::core::w!("MarknexiaRustTabStrip"),
+            None,
+        )
+    }
+    .expect("MarknexiaRustTabStrip child");
+    let style = unsafe { GetWindowLongPtrW(strip, GWL_EXSTYLE) } as u32;
+    (strip, style & WS_EX_NOREDIRECTIONBITMAP.0 != 0)
+}
+
+/// Windows "Transparency effects" (on when the value is absent).
+fn transparency_effects_on() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut value = 1_u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            windows::core::w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_err() || value != 0
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn integrated_frame_band_mode_is_consistent_and_keeps_the_tabs() {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow},
+        UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_REMOTESESSION, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+            SendMessageW, WM_NCHITTEST, WM_NULL,
+        },
+    };
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let shell = launch(&[], Some(shell_support::INTEGRATED_FRAME_SETTINGS));
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    let (mode, surface) = shell.until("the band mode property", || {
+        let (mode, surface) = band_properties(shell.hwnd);
+        Some((mode?, surface?))
+    });
+    let (strip, composited) = composited_strip(shell.hwnd);
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    let transparency = transparency_effects_on();
+    eprintln!(
+        "build {build}: band mode {mode} (1 opaque, 2 Mica), surface {surface} (1 none, \
+         2 hardware, 3 WARP), strip composited {composited}, transparency {transparency}, \
+         remote {remote}"
+    );
+    assert!(matches!(mode, 1 | 2), "band mode {mode}");
+    assert!(matches!(surface, 1..=3), "band surface {surface}");
+    // The composition strip exists only from build 22621 (the backdrop).
+    if build < 22621 {
+        assert!(!composited, "no DirectComposition strip below build 22621");
+        assert_eq!(mode, 1, "no Mica below build 22621");
+    }
+    // A working surface means the strip was made for composition.
+    if surface != 1 {
+        assert!(
+            composited,
+            "a composition surface without the composited strip"
+        );
+    }
+    if !composited {
+        assert_eq!(surface, 1, "the redirected strip reports a surface");
+        assert_eq!(mode, 1, "Mica without the composited strip");
+    }
+    if mode == 2 {
+        assert!(surface != 1, "Mica without a composition surface");
+        assert!(transparency, "Mica with transparency effects off");
+        assert!(!remote, "Mica in a remote session");
+    }
+    // The tabs keep their UIA elements and lie in the band.
+    let client = shell.client_screen();
+    let band = shell.dip_px(44.0) as i32;
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let items = shell.until("a TabItem in the band", || {
+        let items = shell.find_all(&tabs, UIA_TabItemControlTypeId, true);
+        (!items.is_empty()).then_some(items)
+    });
+    for item in &items {
+        let rect = bounds(item);
+        assert!(
+            rect.top >= client.top - 1 && rect.bottom <= client.top + band + 1,
+            "TabItem {rect:?} must be in the {band}-px band of {client:?}"
+        );
+    }
+    // A forced repaint of the band and its children (the composited strip
+    // presents again) leaves the shell responsive.
+    unsafe {
+        let _ = RedrawWindow(
+            Some(shell.hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+        let _ = RedrawWindow(Some(strip), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    let mut reply = 0_usize;
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            shell.hwnd,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            5000,
+            Some(&mut reply),
+        )
+    };
+    assert_ne!(answered.0, 0, "the shell answers after the repaint");
+    // The hit tests are unchanged: Close, the drag area right of the tabs.
+    let hit = |x: i32, y: i32| {
+        let packed = ((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff);
+        unsafe {
+            SendMessageW(
+                shell.hwnd,
+                WM_NCHITTEST,
+                Some(WPARAM(0)),
+                Some(LPARAM(packed as i32 as isize)),
+            )
+        }
+        .0
+    };
+    let px = |dip: i32| shell.dip_px(f64::from(dip)) as i32;
+    let middle = client.top + band / 2;
+    assert_eq!(hit(client.right - px(23), middle), 20, "Close");
+    assert_eq!(
+        hit(client.right - px(138) - px(24), middle),
+        2,
+        "the drag area"
+    );
+    // The mode is still reported (no crash, no lost state).
+    let (again, _) = band_properties(shell.hwnd);
+    assert!(matches!(again, Some(1 | 2)), "band mode after the repaint");
+}
+
+/// With `UseIntegratedFrame` off (the default) nothing of phase 6c runs:
+/// no band properties, and the tab strip is the ordinary redirected
+/// window (no DirectComposition).
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn default_frame_makes_no_composition_strip() {
+    let shell = launch(&[], None);
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let (_, composited) = composited_strip(shell.hwnd);
+    assert!(!composited, "the default tab strip must stay redirected");
+    assert_eq!(
+        band_properties(shell.hwnd),
+        (None, None),
+        "the default frame must not decide a band mode"
+    );
+}

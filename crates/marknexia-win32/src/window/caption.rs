@@ -16,9 +16,16 @@
 //! * `WM_GETTITLEBARINFOEX` reports the band and the painted buttons, so
 //!   the system's title-bar UI Automation proxy (Minimize, Maximize or
 //!   Restore, Close buttons) has the right bounds (spec 5.1, risk R-6).
-//! * The band is opaque (the deck) in this phase. The Mica Alt backdrop is
-//!   requested where allowed, but the frame is not extended into the band:
-//!   the transparent tabs (DirectComposition) are phase 6c.
+//! * Phase 6c (UI-44 to UI-48): where `frame::band_mode` allows Mica, the
+//!   frame is extended into the band (`DwmExtendFrameIntoClientArea`, top
+//!   margin = the band), the band is erased black (alpha 0) so the Mica
+//!   Alt backdrop shows, and the brand, the wordmark and the caption
+//!   buttons paint with alpha through `render2d::paint_glass`. DWM draws
+//!   its own caption buttons in an extended frame, so the caption-button
+//!   group keeps an opaque face over them (UI-48). Otherwise the band is
+//!   opaque (the deck), as in phase 6b. The mode follows transparency
+//!   effects, high contrast, remote sessions and the tab strip's
+//!   DirectComposition surface live.
 //!
 //! Painting and hit testing never borrow the shell state: what they need
 //! lives in a thread-local copy, set by `reflow`.
@@ -26,18 +33,21 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
         Dwm::{
             DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_AUTO,
-            DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
-            DWMWCP_DEFAULT, DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+            DWMSBT_TABBEDWINDOW, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND,
+            DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
         },
         Gdi::{
-            ClientToScreen, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject,
-            FW_NORMAL, HDC, HGDIOBJ, InvalidateRect, ScreenToClient, SelectObject, SetBkMode,
-            SetTextColor, TRANSPARENT,
+            BeginPaint, ClientToScreen, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+            DeleteObject, EndPaint, FW_NORMAL, GetTextColor, HDC, HGDIOBJ, InvalidateRect,
+            PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow, ScreenToClient,
+            SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
         },
     },
     System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
@@ -45,14 +55,17 @@ use windows::Win32::{
         Controls::MARGINS,
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            DefWindowProcW, GetClientRect, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON,
-            HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE,
+            DefWindowProcW, GetClientRect, GetParent, GetSystemMetrics, GetWindowRect,
+            GetWindowTextW, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP,
+            HTTOPLEFT, HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE,
             SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-            TITLEBARINFOEX, WM_GETTITLEBARINFOEX, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
-            WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
-            WM_SYSCOMMAND,
+            SM_REMOTESESSION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, SendMessageW, SetPropW, SetWindowPos, TITLEBARINFOEX, WM_APP,
+            WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETTITLEBARINFOEX, WM_NCACTIVATE, WM_NCCALCSIZE,
+            WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+            WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SYSCOMMAND,
         },
     },
 };
@@ -61,8 +74,8 @@ use windows::core::w;
 use super::{native_color, style};
 use crate::{
     frame::{
-        self, CaptionButton, FrameMode, Hit, backdrop_allowed, caption_buttons, frame_mode,
-        integrated_possible,
+        self, BandMode, CaptionButton, FrameMode, Hit, backdrop_allowed, band_margin, band_mode,
+        caption_buttons, frame_mode, integrated_possible,
     },
     layout::PixelRect,
     theme::{ColorSpec, EffectiveTheme, palette},
@@ -78,6 +91,15 @@ const GLYPH_SIZE: u32 = 10;
 /// `STATE_SYSTEM_INVISIBLE` and `STATE_SYSTEM_OFFSCREEN` (oleacc).
 const STATE_INVISIBLE: u32 = 0x8000;
 const STATE_OFFSCREEN: u32 = 0x0001_0000;
+/// Posted to the shell when the tab strip's composition surface was lost
+/// or made again: the band mode is decided again (UI-47).
+const WM_BAND_REFRESH: u32 = WM_APP + 0x70;
+/// `WM_DWMCOMPOSITIONCHANGED`, `WM_DWMCOLORIZATIONCOLORCHANGED` and
+/// `WM_DISPLAYCHANGE` (a remote session starts or ends): the band mode is
+/// decided again. None is consumed.
+const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
+const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -91,6 +113,10 @@ struct Frame {
     hot: Option<CaptionButton>,
     pressed: Option<CaptionButton>,
     active: bool,
+    /// The last high-contrast state given to `sync`.
+    high_contrast: bool,
+    /// How the band paints now (phase 6c).
+    band_mode: BandMode,
 }
 
 thread_local! {
@@ -104,6 +130,8 @@ thread_local! {
             hot: None,
             pressed: None,
             active: true,
+            high_contrast: false,
+            band_mode: BandMode::Opaque,
         })
     };
 }
@@ -136,13 +164,85 @@ pub(super) fn possible(setting: bool) -> bool {
 /// Reads the setting and the build and applies the frame for
 /// `high_contrast`. Called once from `chrome::install` with no shell
 /// state borrowed: the frame change sends `WM_NCCALCSIZE` and `WM_SIZE`.
-pub(super) fn install(hwnd: HWND, setting: bool, high_contrast: bool) {
+pub(super) fn install(hwnd: HWND, setting: bool, high_contrast: bool, wordmark: HWND) {
     let build = super::update_native::os_build();
     update(|frame| {
         frame.setting = setting;
         frame.build = build;
     });
+    if frame::wants_composition(build, setting) {
+        // The wordmark paints with alpha on the Mica band (UI-45).
+        // SAFETY: subclasses this thread's own STATIC control; removed on
+        // WM_NCDESTROY.
+        let _ = unsafe { SetWindowSubclass(wordmark, Some(wordmark_proc), WORDMARK_SUBCLASS, 0) };
+    }
     let _ = sync(hwnd, high_contrast);
+}
+
+const WORDMARK_SUBCLASS: usize = 0x4D49_4341;
+
+/// The wordmark static (2041) on the Mica band: its text through
+/// Direct2D with alpha (GDI text on glass has none). It stays a plain
+/// STATIC with the same text, so UI Automation exposes it as before; with
+/// the opaque band it paints as before.
+unsafe extern "system" fn wordmark_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match message {
+        WM_ERASEBKGND if band_is_mica() => LRESULT(1),
+        WM_PAINT if band_is_mica() => {
+            paint_wordmark(window);
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            // SAFETY: removes the subclass installed above.
+            let _ = unsafe { RemoveWindowSubclass(window, Some(wordmark_proc), WORDMARK_SUBCLASS) };
+            // SAFETY: default processing of this message.
+            unsafe { DefSubclassProc(window, message, wparam, lparam) }
+        }
+        // SAFETY: default processing of every other message.
+        _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
+    }
+}
+
+fn paint_wordmark(window: HWND) {
+    let mut paint = PAINTSTRUCT::default();
+    // SAFETY: BeginPaint/EndPaint pair of this WM_PAINT; the parent sets
+    // the text colour on the paint DC as for the GDI paint.
+    unsafe {
+        let dc = BeginPaint(window, &mut paint);
+        let mut client = RECT::default();
+        let _ = GetClientRect(window, &mut client);
+        let parent = GetParent(window).unwrap_or_default();
+        SendMessageW(
+            parent,
+            WM_CTLCOLORSTATIC,
+            Some(WPARAM(dc.0 as usize)),
+            Some(LPARAM(window.0 as isize)),
+        );
+        let color = GetTextColor(dc);
+        let mut units = [0_u16; 64];
+        let length = usize::try_from(GetWindowTextW(window, &mut units)).unwrap_or(0);
+        let text = String::from_utf16_lossy(&units[..length.min(units.len())]);
+        let dpi = get().dpi;
+        let _ = super::render2d::paint_glass(dc, &client, dpi, |canvas| {
+            canvas.text(
+                &text,
+                &client,
+                color,
+                super::render2d::Font::new(
+                    crate::theme::type_scale::WORDMARK,
+                    super::render2d::Align::Leading,
+                ),
+            );
+        });
+        let _ = EndPaint(window, &paint);
+    }
 }
 
 /// Applies the frame mode for `high_contrast` (a live `WM_SETTINGCHANGE`
@@ -154,6 +254,7 @@ pub(super) fn sync(hwnd: HWND, high_contrast: bool) -> bool {
     let mode = frame_mode(previous.build, high_contrast, previous.setting);
     update(|frame| {
         frame.mode = mode;
+        frame.high_contrast = high_contrast;
         if mode == FrameMode::Classic {
             frame.band = PixelRect::default();
             frame.hot = None;
@@ -167,6 +268,7 @@ pub(super) fn sync(hwnd: HWND, high_contrast: bool) -> bool {
         return false;
     }
     apply_dwm(hwnd, mode, high_contrast, previous.build);
+    refresh_band(hwnd);
     if mode == previous.mode {
         return false;
     }
@@ -219,9 +321,121 @@ fn apply_dwm(hwnd: HWND, mode: FrameMode, high_contrast: bool, build: u32) {
                 std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
             );
         }
-        let margins = MARGINS::default();
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
+}
+
+/// The band mode for the conditions now: transparency effects, high
+/// contrast, a remote session and the tab strip's composition surface.
+fn decide_band(frame: Frame) -> BandMode {
+    if frame.mode != FrameMode::Integrated {
+        return BandMode::Opaque;
+    }
+    // SAFETY: a plain query.
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    band_mode(
+        frame.mode,
+        transparency_enabled(),
+        frame.high_contrast,
+        frame.build,
+        remote,
+        super::composition::healthy(),
+    )
+}
+
+/// Decides the band mode again (a setting, DWM, display or composition
+/// change) and applies it: the extended frame, a repaint of the band, its
+/// children and the tab strip, and the `MarknexiaBandMode` window
+/// property (1 opaque, 2 Mica) and `MarknexiaBandSurface` (1 no
+/// composition surface, 2 hardware, 3 WARP) that the native gates read. Nothing at all
+/// happens while the integrated frame is impossible (setting off).
+pub(super) fn refresh_band(hwnd: HWND) {
+    let frame = get();
+    if !integrated_possible(frame.build, frame.setting) {
+        return;
+    }
+    let mode = decide_band(frame);
+    update(|frame| frame.band_mode = mode);
+    apply_margins(hwnd);
+    let value = match mode {
+        BandMode::Opaque => 1_usize,
+        BandMode::Mica => 2,
+    };
+    // SAFETY: a property of this thread's window; the value is a number,
+    // not a handle (removed with the window).
+    let _ = unsafe {
+        SetPropW(
+            hwnd,
+            w!("MarknexiaBandMode"),
+            Some(HANDLE(value as *mut c_void)),
+        )
+    };
+    // `MarknexiaBandSurface`: 1 no composition surface, 2 hardware, 3
+    // WARP (never 0: a zero property reads as absent).
+    let surface = match (super::composition::healthy(), super::composition::on_warp()) {
+        (false, _) => 1_usize,
+        (true, false) => 2,
+        (true, true) => 3,
+    };
+    // SAFETY: as above.
+    let _ = unsafe {
+        SetPropW(
+            hwnd,
+            w!("MarknexiaBandSurface"),
+            Some(HANDLE(surface as *mut c_void)),
+        )
+    };
+    if mode != frame.band_mode {
+        redraw_band(hwnd);
+    }
+}
+
+/// Posts a band-mode refresh to the shell `hwnd` (the tab strip's
+/// composition surface changed health while painting).
+pub(super) fn request_refresh(hwnd: HWND) {
+    // SAFETY: posts to this thread's own live window.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_BAND_REFRESH, WPARAM(0), LPARAM(0)) };
+}
+
+/// The extended frame: the band with Mica, none otherwise (phase 6b).
+fn apply_margins(hwnd: HWND) {
+    let frame = get();
+    let margins = MARGINS {
+        cyTopHeight: band_margin(frame.band_mode, frame.band),
+        ..MARGINS::default()
+    };
+    // SAFETY: a live local for this thread's window.
+    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) };
+}
+
+/// Repaints the band with its children (the wordmark, the tab strip).
+fn redraw_band(hwnd: HWND) {
+    let frame = get();
+    if frame.band.height == 0 {
+        return;
+    }
+    let area = to_rect(frame.band);
+    // SAFETY: repaint request for this thread's window and its children.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(hwnd),
+            Some(&area),
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        )
+    };
+}
+
+/// Whether the band shows Mica now (the erase, the brand, the wordmark
+/// and the tab strip paint transparent).
+pub(super) fn band_is_mica() -> bool {
+    get().band_mode == BandMode::Mica
+}
+
+/// The band (client pixels; zero height in the classic frame) and the
+/// DPI it was laid out at.
+pub(super) fn band() -> (PixelRect, u32) {
+    let frame = get();
+    (frame.band, frame.dpi)
 }
 
 /// Windows "Transparency effects" (`EnableTransparency`, on when absent).
@@ -253,6 +467,11 @@ pub(super) fn set_band(hwnd: HWND, band: PixelRect, dpi: u32) {
     });
     if previous.band != band || previous.dpi != dpi {
         invalidate_buttons(hwnd);
+        if previous.band_mode == BandMode::Mica {
+            // The frame follows the band's height (DPI, zoom).
+            apply_margins(hwnd);
+            redraw_band(hwnd);
+        }
     }
 }
 
@@ -261,15 +480,50 @@ fn invalidate_buttons(hwnd: HWND) {
     if frame.band.height == 0 {
         return;
     }
+    let area = button_block(hwnd, frame);
+    // SAFETY: repaint request for this thread's window (the deck is
+    // erased first).
+    let _ = unsafe { InvalidateRect(Some(hwnd), Some(&area), true) };
+}
+
+/// The caption-button group to repaint: the three painted buttons and,
+/// with Mica, the caption buttons DWM draws in the extended frame
+/// (`DWMWA_CAPTION_BUTTON_BOUNDS`), which the group's opaque face covers
+/// (UI-48). Client pixels, inside the band.
+fn button_block(hwnd: HWND, frame: Frame) -> RECT {
     let buttons = caption_buttons(frame.band, frame.dpi);
-    let area = to_rect(PixelRect {
+    let mut block = to_rect(PixelRect {
         x: buttons[0].1.x,
         width: frame.band.right().saturating_sub(buttons[0].1.x),
         ..frame.band
     });
-    // SAFETY: repaint request for this thread's window (the deck is
-    // erased first).
-    let _ = unsafe { InvalidateRect(Some(hwnd), Some(&area), true) };
+    if frame.band_mode != BandMode::Mica {
+        return block;
+    }
+    let mut bounds = RECT::default();
+    let mut window = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: reads into live locals for this thread's window.
+    let known = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_BUTTON_BOUNDS,
+            (&mut bounds as *mut RECT).cast::<c_void>(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok()
+            && GetWindowRect(hwnd, &mut window).is_ok()
+            && ClientToScreen(hwnd, &mut origin).as_bool()
+    };
+    if known && bounds.right > bounds.left && bounds.bottom > bounds.top {
+        // The bounds are relative to the window's top-left corner.
+        let dx = origin.x - window.left;
+        let dy = origin.y - window.top;
+        block.left = block.left.min(bounds.left - dx).max(0);
+        let bottom = (bounds.bottom - dy).min(block.bottom);
+        block.bottom = block.bottom.max(bottom);
+    }
+    block
 }
 
 fn to_rect(rect: PixelRect) -> RECT {
@@ -328,6 +582,16 @@ pub(super) fn handle_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    match message {
+        WM_BAND_REFRESH => {
+            refresh_band(hwnd);
+            return Some(LRESULT(0));
+        }
+        WM_DWMCOMPOSITIONCHANGED | WM_DWMCOLORIZATIONCOLORCHANGED | WM_DISPLAYCHANGE => {
+            refresh_band(hwnd);
+        }
+        _ => {}
+    }
     if !integrated() {
         return None;
     }
@@ -532,6 +796,9 @@ pub(super) fn paint(hwnd: HWND, dc: HDC, theme: Option<EffectiveTheme>) {
     }
     let colors = palette(theme);
     let zoomed = maximized(hwnd);
+    if frame.band_mode == BandMode::Mica && paint_glass(hwnd, dc, frame, colors, zoomed) {
+        return;
+    }
     let font = style::font(style::icon_face(), GLYPH_SIZE, FW_NORMAL, frame.dpi);
     // SAFETY: GDI calls on the paint DC of this WM_PAINT; the font is
     // selected, restored and deleted here.
@@ -573,4 +840,55 @@ pub(super) fn paint(hwnd: HWND, dc: HDC, theme: Option<EffectiveTheme>) {
         SelectObject(dc, previous);
         let _ = DeleteObject(HGDIOBJ(font.0));
     }
+}
+
+/// The fill and glyph colours of `button` (spec 5.1 item 7).
+fn button_colors(
+    frame: Frame,
+    button: CaptionButton,
+    colors: &crate::theme::Palette,
+) -> (Option<ColorSpec>, ColorSpec) {
+    let hot = frame.hot == Some(button);
+    let pressed = hot && frame.pressed == Some(button);
+    let close = button == CaptionButton::Close;
+    let fill = match (close, hot, pressed) {
+        (true, true, true) => Some(ColorSpec::Rgb(CLOSE_PRESSED)),
+        (true, true, false) => Some(ColorSpec::Rgb(CLOSE_HOVER)),
+        (false, true, true) => Some(colors.deck_pressed),
+        (false, true, false) => Some(colors.deck_hover),
+        _ => None,
+    };
+    let glyph = if close && hot {
+        ColorSpec::Rgb(CLOSE_GLYPH)
+    } else if frame.active {
+        colors.text
+    } else {
+        colors.text_tertiary
+    };
+    (fill, glyph)
+}
+
+/// The caption buttons on the Mica band (UI-45, UI-48): the group's
+/// opaque deck face (it hides the buttons DWM draws in the extended
+/// frame), the hover fills and the glyphs, with alpha, through Direct2D.
+/// Returns false when nothing was drawn (the GDI path then paints).
+fn paint_glass(
+    hwnd: HWND,
+    dc: HDC,
+    frame: Frame,
+    colors: crate::theme::Palette,
+    zoomed: bool,
+) -> bool {
+    let block = button_block(hwnd, frame);
+    super::render2d::paint_glass(dc, &block, frame.dpi, |canvas| {
+        canvas.fill(&block, native_color(colors.deck));
+        for (button, rect) in caption_buttons(frame.band, frame.dpi) {
+            let area = to_rect(rect);
+            let (fill, glyph) = button_colors(frame, button, &colors);
+            if let Some(fill) = fill {
+                canvas.fill(&area, native_color(fill));
+            }
+            canvas.glyph(button.glyph(zoomed), &area, native_color(glyph), GLYPH_SIZE);
+        }
+    })
 }
