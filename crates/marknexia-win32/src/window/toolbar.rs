@@ -912,6 +912,13 @@ pub(super) fn paint_brand(window: HWND, theme: Option<EffectiveTheme>) {
             paint_symbol_high_contrast(dc, &symbol);
             return;
         }
+        // The Mica band (phase 6c, UI-45): the symbol with alpha on glass.
+        if theme.is_some_and(render2d::enabled)
+            && super::caption::band_is_mica()
+            && render2d::paint_glass(dc, &symbol, brand.dpi, |canvas| canvas.symbol(&symbol))
+        {
+            return;
+        }
         if let (Some(theme), Some(colors)) = (theme, colors)
             && render2d::enabled(theme)
             && render2d::paint(dc, &symbol, brand.dpi, |canvas| {

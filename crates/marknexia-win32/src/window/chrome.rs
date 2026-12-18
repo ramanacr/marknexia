@@ -1162,6 +1162,10 @@ pub(super) fn install(
         None => (None, None),
     };
     let settings = settings_bridge::current(store.as_ref());
+    // frame: with `UseIntegratedFrame` on a build that can show Mica, the
+    // tab strip becomes a DirectComposition window (phase 6c, UI-46),
+    // before anything else holds its handle.
+    super::adopt_composited_tab_strip(hwnd, instance, state, settings.use_integrated_frame);
     // The library and the interface zoom (Rust edition only): the zoom is
     // known before the first fonts and layout.
     let shell_notice = state
@@ -1203,6 +1207,7 @@ pub(super) fn install(
         menu,
         tooltip,
     };
+    let wordmark = controls.toolbar.brand_name;
     if let Some(shell) = shell {
         apply_fonts(&controls, shell, None, fonts.handles());
         order_controls(&controls, shell, false);
@@ -1260,6 +1265,7 @@ pub(super) fn install(
         hwnd,
         settings.use_integrated_frame,
         theme_now == EffectiveTheme::HighContrast,
+        wordmark,
     );
     if caption::integrated() {
         reorder_controls(hwnd);

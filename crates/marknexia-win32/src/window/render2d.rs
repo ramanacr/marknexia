@@ -29,15 +29,17 @@ use windows::{
         Graphics::{
             Direct2D::{
                 Common::{
-                    D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-                    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+                    D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+                    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
                 },
                 D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
                 D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
                 D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
                 D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-                D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory, ID2D1DCRenderTarget,
-                ID2D1Factory, ID2D1SolidColorBrush,
+                D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Factory1,
+                ID2D1RenderTarget, ID2D1SolidColorBrush,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -50,8 +52,12 @@ use windows::{
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Gdi::HDC,
         },
+        UI::Controls::{
+            BP_PAINTPARAMS, BPBF_TOPDOWNDIB, BPPF_ERASE, BeginBufferedPaint, BufferedPaintInit,
+            BufferedPaintUnInit, EndBufferedPaint,
+        },
     },
-    core::{PCWSTR, w},
+    core::{HRESULT, Interface, PCWSTR, w},
 };
 use windows_numerics::Vector2;
 
@@ -264,10 +270,18 @@ pub(super) fn rgb_f(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
 // ---------------------------------------------------------------------------
 
 struct Engine {
+    /// The DirectComposition tab strip (`composition`) makes its Direct2D
+    /// device from this factory (as `ID2D1Factory1`), so geometries and
+    /// text formats are shared.
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     /// Made on first use; dropped on device loss.
     target: Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)>,
+    /// The premultiplied-alpha target of [`paint_glass`] (phase 6c), made
+    /// on first use.
+    glass: Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)>,
+    /// Whether `BufferedPaintInit` succeeded on this thread.
+    buffered: bool,
     formats: Vec<(FormatKey, IDWriteTextFormat)>,
 }
 
@@ -296,19 +310,38 @@ impl Engine {
             d2d,
             dwrite,
             target: None,
+            glass: None,
+            buffered: false,
             formats: Vec::new(),
         })
     }
 
     fn target(&mut self) -> Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
         if self.target.is_none() {
+            // Opaque: every item paints its own background first, and an
+            // opaque target keeps ClearType text, as GDI draws it.
+            self.target = Some(self.make_target(D2D1_ALPHA_MODE_IGNORE)?);
+        }
+        self.target.clone()
+    }
+
+    fn glass_target(&mut self) -> Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
+        if self.glass.is_none() {
+            self.glass = Some(self.make_target(D2D1_ALPHA_MODE_PREMULTIPLIED)?);
+        }
+        self.glass.clone()
+    }
+
+    fn make_target(
+        &self,
+        alpha: windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE,
+    ) -> Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
+        {
             let properties = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                // Opaque: every item paints its own background first, and
-                // an opaque target keeps ClearType text, as GDI draws it.
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    alphaMode: alpha,
                 },
                 // Physical pixels: 1 unit is 1 pixel (module comment).
                 dpiX: 96.0,
@@ -327,9 +360,8 @@ impl Engine {
             // SAFETY: the colour is a live local; the brush belongs to
             // the target and is dropped with it.
             let brush = unsafe { target.CreateSolidColorBrush(&black, None) }.ok()?;
-            self.target = Some((target, brush));
+            Some((target, brush))
         }
-        self.target.clone()
     }
 
     fn format(&mut self, key: FormatKey) -> Option<IDWriteTextFormat> {
@@ -394,7 +426,80 @@ pub(super) fn release() {
             .map(|mut slot| std::mem::replace(&mut *slot, Slot::Untried))
             .ok()
     });
+    if let Some(Slot::Ready(engine)) = &previous
+        && engine.buffered
+    {
+        // SAFETY: pairs the BufferedPaintInit of this thread.
+        let _ = unsafe { BufferedPaintUnInit() };
+    }
     drop(previous);
+}
+
+/// Runs `f` with this thread's engine (made on first use). `None` when
+/// Direct2D is not available or the engine is in use (a nested paint).
+fn with_engine<T>(f: impl FnOnce(&mut Engine) -> Option<T>) -> Option<T> {
+    ENGINE.with(|slot| {
+        let mut slot = slot.try_borrow_mut().ok()?;
+        if matches!(*slot, Slot::Untried) {
+            *slot = Engine::create().map_or(Slot::Unavailable, Slot::Ready);
+        }
+        let Slot::Ready(engine) = &mut *slot else {
+            return None;
+        };
+        f(engine)
+    })
+}
+
+/// This thread's Direct2D factory: the composition tab strip makes its
+/// Direct2D device from it (phase 6c).
+pub(super) fn factory() -> Option<ID2D1Factory1> {
+    with_engine(|engine| engine.d2d.cast::<ID2D1Factory1>().ok())
+}
+
+/// One BeginDraw/EndDraw pass on `target`: `draw` gets a [`Canvas`] whose
+/// origin is `origin`. `Ok(complete)` when presented; `Err` with the
+/// `EndDraw` failure (`D2DERR_RECREATE_TARGET` on device loss).
+#[allow(clippy::too_many_arguments)]
+fn draw_pass(
+    engine: &mut Engine,
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    origin: (i32, i32),
+    dpi: u32,
+    clear: Option<D2D1_COLOR_F>,
+    grayscale: bool,
+    draw: impl FnOnce(&mut Canvas),
+) -> Result<bool, HRESULT> {
+    // SAFETY: drawing calls on this thread's target between BeginDraw and
+    // EndDraw; the clear colour is a live local.
+    unsafe {
+        target.BeginDraw();
+        // Text on transparent pixels must be greyscale: ClearType needs an
+        // opaque background to blend against.
+        target.SetTextAntialiasMode(if grayscale {
+            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+        } else {
+            D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+        });
+        if let Some(color) = clear {
+            target.Clear(Some(&color));
+        }
+    }
+    let mut canvas = Canvas {
+        engine,
+        target,
+        brush,
+        origin,
+        dpi,
+        complete: true,
+    };
+    draw(&mut canvas);
+    let complete = canvas.complete;
+    // SAFETY: ends the BeginDraw above.
+    match unsafe { target.EndDraw(None, None) } {
+        Ok(()) => Ok(complete),
+        Err(error) => Err(error.code()),
+    }
 }
 
 /// Paints `bounds` of `dc` through Direct2D: `draw` gets a [`Canvas`] in
@@ -404,64 +509,120 @@ pub(super) fn paint(dc: HDC, bounds: &RECT, dpi: u32, draw: impl FnOnce(&mut Can
     if bounds.right <= bounds.left || bounds.bottom <= bounds.top || dc.is_invalid() {
         return false;
     }
-    ENGINE.with(|slot| {
-        // A nested paint (never expected) falls back to GDI.
-        let Ok(mut slot) = slot.try_borrow_mut() else {
-            return false;
-        };
-        if matches!(*slot, Slot::Untried) {
-            *slot = Engine::create().map_or(Slot::Unavailable, Slot::Ready);
-        }
-        let Slot::Ready(engine) = &mut *slot else {
-            return false;
-        };
-        let Some((target, brush)) = engine.target() else {
-            return false;
-        };
+    // A nested paint (never expected) falls back to GDI.
+    with_engine(|engine| {
+        let (target, brush) = engine.target()?;
         // SAFETY: the DC belongs to the caller's paint and outlives the
         // BeginDraw/EndDraw pair below; the rectangle is a live local.
         if unsafe { target.BindDC(dc, bounds) }.is_err() {
             engine.target = None;
-            return false;
+            return None;
         }
-        // SAFETY: drawing calls on this thread's target between
-        // BeginDraw and EndDraw.
-        unsafe {
-            target.BeginDraw();
-            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-        }
-        let mut canvas = Canvas {
-            engine,
-            target: &target,
-            brush: &brush,
-            origin: (bounds.left, bounds.top),
-            dpi,
-            complete: true,
-        };
-        draw(&mut canvas);
-        let complete = canvas.complete;
-        // SAFETY: ends the BeginDraw above.
-        match unsafe { target.EndDraw(None, None) } {
-            Ok(()) => complete,
-            Err(error) => {
+        let origin = (bounds.left, bounds.top);
+        match draw_pass(engine, &target, &brush, origin, dpi, None, false, draw) {
+            Ok(complete) => Some(complete),
+            Err(code) => {
                 // Device loss (D2DERR_RECREATE_TARGET): make the target
                 // and its brush again on the next paint. Any other failure
                 // renews the text formats too.
                 engine.target = None;
-                if error.code() != D2DERR_RECREATE_TARGET {
+                if code != D2DERR_RECREATE_TARGET {
                     engine.formats.clear();
                 }
-                false
+                None
             }
         }
     })
+    .unwrap_or(false)
+}
+
+/// Paints `bounds` of `dc` on glass (phase 6c, UI-45): a 32-bpp buffered
+/// paint that starts fully transparent (`BPPF_ERASE`), a premultiplied
+/// Direct2D target bound to the buffer, `draw`, then the buffer with its
+/// alpha is copied to `dc`. Over the extended frame, pixels left
+/// transparent show the backdrop and drawn pixels keep their exact alpha
+/// (GDI text would have none). Text is greyscale. Returns `false` when
+/// nothing was presented; the caller then paints the opaque look.
+pub(super) fn paint_glass(
+    dc: HDC,
+    bounds: &RECT,
+    dpi: u32,
+    draw: impl FnOnce(&mut Canvas),
+) -> bool {
+    if bounds.right <= bounds.left || bounds.bottom <= bounds.top || dc.is_invalid() {
+        return false;
+    }
+    with_engine(|engine| {
+        if !engine.buffered {
+            // SAFETY: per-thread initialisation, undone in `release`.
+            engine.buffered = unsafe { BufferedPaintInit() }.is_ok();
+        }
+        let (target, brush) = engine.glass_target()?;
+        let params = BP_PAINTPARAMS {
+            cbSize: std::mem::size_of::<BP_PAINTPARAMS>() as u32,
+            dwFlags: BPPF_ERASE,
+            prcExclude: std::ptr::null(),
+            pBlendFunction: std::ptr::null(),
+        };
+        let mut buffer_dc = HDC::default();
+        // SAFETY: the target DC and the rectangle outlive the buffered
+        // paint, which is ended below on every path.
+        let buffer = unsafe {
+            BeginBufferedPaint(dc, bounds, BPBF_TOPDOWNDIB, Some(&params), &mut buffer_dc)
+        };
+        if buffer == 0 || buffer_dc.is_invalid() {
+            return None;
+        }
+        // SAFETY: the buffer DC lives until EndBufferedPaint below.
+        let result = if unsafe { target.BindDC(buffer_dc, bounds) }.is_ok() {
+            let origin = (bounds.left, bounds.top);
+            draw_pass(engine, &target, &brush, origin, dpi, None, true, draw)
+        } else {
+            Err(D2DERR_RECREATE_TARGET)
+        };
+        let presented = matches!(result, Ok(true));
+        if result.is_err() {
+            engine.glass = None;
+        }
+        // SAFETY: ends the buffered paint above; the buffer is copied to
+        // the target DC only when the drawing completed.
+        let _ = unsafe { EndBufferedPaint(buffer, presented) };
+        Some(presented)
+    })
+    .unwrap_or(false)
+}
+
+/// One pass on a composition device context (`composition`): the target
+/// is cleared to `clear` first; `grayscale` for text on transparent
+/// pixels. `Err` carries the `EndDraw` failure.
+pub(super) fn paint_target(
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    dpi: u32,
+    clear: D2D1_COLOR_F,
+    grayscale: bool,
+    draw: impl FnOnce(&mut Canvas),
+) -> Result<bool, HRESULT> {
+    with_engine(|engine| {
+        Some(draw_pass(
+            engine,
+            target,
+            brush,
+            (0, 0),
+            dpi,
+            Some(clear),
+            grayscale,
+            draw,
+        ))
+    })
+    .unwrap_or(Ok(false))
 }
 
 /// Drawing helpers for one [`paint`]. Rectangles are DC pixels, as for
 /// GDI; colours are `COLORREF`s (`native_color`).
 pub(super) struct Canvas<'a> {
     engine: &'a mut Engine,
-    target: &'a ID2D1DCRenderTarget,
+    target: &'a ID2D1RenderTarget,
     brush: &'a ID2D1SolidColorBrush,
     origin: (i32, i32),
     dpi: u32,
@@ -491,6 +652,34 @@ impl Canvas<'_> {
         self.set_color(color);
         // SAFETY: drawing between BeginDraw and EndDraw (`paint`).
         unsafe { self.target.FillRectangle(&area, self.brush) };
+    }
+
+    /// Fills `rect` with `color` at `alpha` (0 to 1), corners rounded by
+    /// `radius` pixels: a tint over a transparent surface (phase 6c).
+    pub(super) fn fill_round_alpha(
+        &mut self,
+        rect: &RECT,
+        color: COLORREF,
+        radius: i32,
+        alpha: f32,
+    ) {
+        let area = local_rect(rect, self.origin);
+        if !has_area(area) || alpha <= 0.0 {
+            return;
+        }
+        let mut tint = color_f(color);
+        tint.a = alpha.min(1.0);
+        let radius = clamp_radius(area, radius as f32);
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: area,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: as `fill`; the colour is a live local.
+        unsafe {
+            self.brush.SetColor(&tint);
+            self.target.FillRoundedRectangle(&rounded, self.brush);
+        }
     }
 
     /// Fills `rect` with `color`, corners rounded by `radius` pixels

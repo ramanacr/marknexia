@@ -92,6 +92,8 @@ mod breadcrumb;
 // revamp phase 6b). Hooks into this file are marked "frame:".
 mod caption;
 mod chrome;
+// The DirectComposition surface of the tab strip (phase 6c).
+mod composition;
 mod details;
 mod diagnostics;
 // The handbook tab and the per-screen help (Rust edition only, HELP-1 to
@@ -558,6 +560,8 @@ fn initialize(
     };
     // chrome: controls, menu and saved settings, before startup renders.
     chrome::install(hwnd, instance, &state)?;
+    // frame: the install may have replaced the tab strip (phase 6c).
+    let controls = state.borrow().controls.unwrap_or(controls);
     let close_callback = input::initialize(hwnd, instance, &state, controls.find)?;
     // Placeholder tabs only without documents. Document renders start before
     // the window is shown and overlap WebView2 startup.
@@ -1596,6 +1600,7 @@ unsafe extern "system" fn tab_proc(
         }
         WM_DESTROY => {
             anim::forget(hwnd);
+            composition::forget(hwnd);
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         // The focus rectangle follows real keyboard focus, and UIA clients
@@ -1806,6 +1811,7 @@ fn paint_tabs(hwnd: HWND) {
                     active,
                     hot: body_hot,
                     face,
+                    amount: if high_contrast { 0.0 } else { amount },
                     close_hot,
                     title: title.as_str(),
                 })
@@ -1829,66 +1835,44 @@ fn paint_tabs(hwnd: HWND) {
         let hairline = native_color(colors.hairline);
         // The E2 lower stroke: 8 % of the text colour over `raised`.
         let lower_stroke = tab_look::mix(native_color(raised), native_color(colors.text), 0.08);
+        let tab_paint = TabPaint {
+            client,
+            thread,
+            strip: strip_color,
+            line: if high_contrast {
+                native_color(ColorSpec::System(SystemColorRole::WindowText))
+            } else {
+                hairline
+            },
+            lower_stroke,
+            thread_color,
+            hover: hover_color,
+            focus_color: native_color(if high_contrast {
+                ColorSpec::System(SystemColorRole::WindowText)
+            } else {
+                colors.primary
+            }),
+            close_hover: native_color(colors.deck_pressed),
+            theme,
+            colors,
+            focus: focus_visible && has_focus,
+            dpi,
+            mica: false,
+        };
+        // frame: the composited strip (phase 6c, UI-46) has no GDI
+        // surface: every paint presents through its swap chain, cleared
+        // transparent on the Mica band and opaque otherwise.
+        if composition::is_composited(hwnd) {
+            let _ = unsafe { EndPaint(hwnd, &paint) };
+            paint_composited_tabs(hwnd, parent, &faces, tab_paint);
+            return;
+        }
         // Direct2D (UI-7, UI-10): antialiased pills, DirectWrite titles, the
         // close glyph from the icon font and a `primary` focus ring. Falls
         // back to the GDI path below.
         let drawn = render2d::enabled(theme)
             && render2d::paint(dc, &client, dpi, |canvas| {
-                let radius = canvas.px(crate::theme::radius::BUTTON);
-                canvas.fill(&client, strip_color);
-                canvas.fill(
-                    &RECT {
-                        top: client.bottom - 1,
-                        ..client
-                    },
-                    hairline,
-                );
-                for face in &faces {
-                    if let Some(fill) = face.face {
-                        canvas.fill_round(&face.pill, fill, radius);
-                    }
-                    if face.active {
-                        canvas.stroke_round(&face.pill, hairline, radius, 1);
-                        canvas.fill(
-                            &RECT {
-                                left: face.pill.left + radius,
-                                right: face.pill.right - radius,
-                                top: face.pill.bottom - 1,
-                                bottom: face.pill.bottom,
-                            },
-                            lower_stroke,
-                        );
-                    }
-                    let text =
-                        native_color(input::tab_text_color(theme, colors, face.active, face.hot));
-                    input::paint_tab_content_2d(
-                        canvas,
-                        &face.slot,
-                        face.title,
-                        text,
-                        face.active,
-                        face.active || face.hot,
-                        face.close_hot.then_some(native_color(colors.deck_pressed)),
-                        dpi,
-                    );
-                    if face.active && focus_visible && has_focus {
-                        // 2 DIPs wide, 1 DIP outside the pill.
-                        let outset = px(1) + px(crate::theme::metrics::FOCUS_RING);
-                        canvas.focus_ring(
-                            &style::inset(&face.pill, -outset, -outset),
-                            native_color(colors.primary),
-                            radius + outset,
-                        );
-                    }
-                }
-                if let Some((line, start, end)) = thread {
-                    let round = (line.bottom - line.top) / 2;
-                    canvas.fill_round(&line, thread_color, round.max(1));
-                    for node in [start, end] {
-                        let size = node.right - node.left;
-                        canvas.fill_round(&node, thread_color, size / 2 + 1);
-                    }
-                }
+                draw_tabs_2d(canvas, &faces, &tab_paint);
             });
         if drawn {
             let _ = unsafe { EndPaint(hwnd, &paint) };
@@ -1950,6 +1934,99 @@ fn paint_tabs(hwnd: HWND) {
     let _ = unsafe { EndPaint(hwnd, &paint) };
 }
 
+/// One frame of the composited tab strip. A lost surface is made again
+/// on the next paint; when the surface's health changes the shell decides
+/// the band mode again (UI-47).
+fn paint_composited_tabs(hwnd: HWND, parent: HWND, faces: &[TabFace], mut p: TabPaint) {
+    let before = composition::healthy();
+    let mica = caption::band_is_mica();
+    p.mica = mica;
+    let clear = if mica {
+        windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }
+    } else {
+        render2d::color_f(p.strip)
+    };
+    let width = u32::try_from(p.client.right - p.client.left).unwrap_or(0);
+    let height = u32::try_from(p.client.bottom - p.client.top).unwrap_or(0);
+    let painted = composition::paint(hwnd, width, height, p.dpi, clear, mica, |canvas| {
+        draw_tabs_2d(canvas, faces, &p);
+    });
+    let after = composition::healthy();
+    if after != before {
+        caption::request_refresh(parent);
+    }
+    // Lost now: one more paint makes the surface again (a surface that
+    // could not be made again waits for the next repaint, no loop).
+    if painted == composition::Painted::Lost && before {
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    }
+}
+
+/// frame: with `UseIntegratedFrame` on a build that can show Mica
+/// (`frame::wants_composition`), replaces the tab strip by one made with
+/// `WS_EX_NOREDIRECTIONBITMAP` that presents through DirectComposition
+/// (phase 6c, UI-46). Runs from `chrome::install`, before the strip's
+/// handle is used anywhere else. When Direct3D, Direct2D or
+/// DirectComposition cannot be made, the ordinary strip stays (and the
+/// band stays opaque). With the setting off nothing is called.
+fn adopt_composited_tab_strip(
+    hwnd: HWND,
+    instance: HINSTANCE,
+    state: &Rc<RefCell<AppState>>,
+    setting: bool,
+) {
+    if !crate::frame::wants_composition(update_native::os_build(), setting) {
+        return;
+    }
+    let Some(old) = state
+        .try_borrow()
+        .ok()
+        .and_then(|state| state.controls)
+        .map(|c| c.tabs)
+    else {
+        return;
+    };
+    let Some(device) = composition::Device::create() else {
+        return;
+    };
+    let Ok(strip) = (unsafe {
+        CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP,
+            TAB_CLASS_NAME,
+            w!(""),
+            child_style(0),
+            0,
+            0,
+            0,
+            0,
+            Some(hwnd),
+            Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
+                1002_isize as *mut c_void,
+            )),
+            Some(instance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    if !composition::attach(strip, device) {
+        let _ = unsafe { DestroyWindow(strip) };
+        return;
+    }
+    let adopted = state.try_borrow_mut().is_ok_and(|mut state| {
+        state.controls.as_mut().is_some_and(|controls| {
+            controls.tabs = strip;
+            true
+        })
+    });
+    let _ = unsafe { DestroyWindow(if adopted { old } else { strip }) };
+}
+
 /// The thread span (pixels) to paint under the selected `pill`: a change
 /// of the selected tab starts a slide from the span last painted (spec
 /// 3.9 `normal`, decelerate); without `motion` the thread jumps.
@@ -2000,8 +2077,113 @@ struct TabFace<'a> {
     active: bool,
     hot: bool,
     face: Option<COLORREF>,
+    /// The hover amount (0 to 1): the tint of a hovered pill on Mica.
+    amount: f32,
     close_hot: bool,
     title: &'a str,
+}
+
+/// What `draw_tabs_2d` needs besides the faces (phase 6c: shared by the
+/// Direct2D paint of the redirected strip and the composition surface).
+struct TabPaint {
+    client: RECT,
+    thread: Option<(RECT, RECT, RECT)>,
+    strip: COLORREF,
+    line: COLORREF,
+    lower_stroke: COLORREF,
+    thread_color: COLORREF,
+    hover: COLORREF,
+    focus_color: COLORREF,
+    close_hover: COLORREF,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    /// The selected pill shows the keyboard focus ring.
+    focus: bool,
+    dpi: u32,
+    /// The surface is cleared transparent (the band shows Mica): no strip
+    /// fill and no rule, hovered pills tinted with alpha.
+    mica: bool,
+}
+
+/// The tabs through Direct2D (UI-7, UI-10): antialiased pills, DirectWrite
+/// titles, the close glyph and the focus ring. High contrast (only on the
+/// composition surface, which has no GDI path) uses system colours: the
+/// selected pill framed in WindowText, a hovered one in Highlight.
+fn draw_tabs_2d(canvas: &mut render2d::Canvas, faces: &[TabFace], p: &TabPaint) {
+    let high_contrast = p.theme == EffectiveTheme::HighContrast;
+    let radius = canvas.px(crate::theme::radius::BUTTON);
+    let one_dip = canvas.px(1);
+    if !p.mica {
+        canvas.fill(&p.client, p.strip);
+        canvas.fill(
+            &RECT {
+                top: p.client.bottom - 1,
+                ..p.client
+            },
+            p.line,
+        );
+    }
+    for face in faces {
+        if p.mica && !face.active {
+            canvas.fill_round_alpha(&face.pill, p.hover, radius, face.amount);
+        } else if let Some(fill) = face.face {
+            canvas.fill_round(&face.pill, fill, radius);
+        }
+        if face.active {
+            canvas.stroke_round(&face.pill, p.line, radius, 1);
+            if !high_contrast {
+                canvas.fill(
+                    &RECT {
+                        left: face.pill.left + radius,
+                        right: face.pill.right - radius,
+                        top: face.pill.bottom - 1,
+                        bottom: face.pill.bottom,
+                    },
+                    p.lower_stroke,
+                );
+            }
+        } else if high_contrast && face.hot {
+            canvas.stroke_round(
+                &face.pill,
+                native_color(ColorSpec::System(SystemColorRole::Highlight)),
+                radius,
+                1,
+            );
+        }
+        let text = native_color(input::tab_text_color(
+            p.theme,
+            p.colors,
+            face.active,
+            face.hot,
+        ));
+        input::paint_tab_content_2d(
+            canvas,
+            &face.slot,
+            face.title,
+            text,
+            face.active,
+            face.active || face.hot,
+            (face.close_hot && !high_contrast).then_some(p.close_hover),
+            p.dpi,
+        );
+        if face.active && p.focus {
+            // 2 DIPs wide, 1 DIP outside the pill.
+            let outset = one_dip + canvas.px(crate::theme::metrics::FOCUS_RING);
+            canvas.focus_ring(
+                &style::inset(&face.pill, -outset, -outset),
+                p.focus_color,
+                radius + outset,
+            );
+        }
+    }
+    if let Some((line, start, end)) = p.thread {
+        let round = (line.bottom - line.top) / 2;
+        canvas.fill_round(&line, p.thread_color, round.max(1));
+        for node in [start, end] {
+            let size = node.right - node.left;
+            canvas.fill_round(&node, p.thread_color, size / 2 + 1);
+        }
+    }
 }
 
 /// The thread's slide state: the selected tab it marks, where the running
@@ -3107,6 +3289,14 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     let bands = BANDS.with(Cell::get);
     let marks = MARKS.with(Cell::get);
     fill(dc, &client, native_color(page));
+    // frame: on the Mica band the band is black, alpha 0: the backdrop
+    // shows through the extended frame (phase 6c, UI-45).
+    if caption::band_is_mica() {
+        let (band, _) = caption::band();
+        if band.height > 0 {
+            fill(dc, &to_rect(band), COLORREF(0));
+        }
+    }
     // The command bar has no rule below it (UI-8): it is one deck with
     // the tab strip under it.
     if bands.command.height > 0 {
