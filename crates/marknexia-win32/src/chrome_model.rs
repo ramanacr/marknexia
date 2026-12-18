@@ -238,6 +238,13 @@ pub enum ChromeCommand {
     BookmarkSection,
     /// File > Collections (Ctrl+L; Rust edition only, COL-5).
     ShowLibrary,
+    /// View > Search documents (Ctrl+Shift+F, Rust edition only, FTS-7):
+    /// full-text search across the library folders and open documents.
+    SearchDocuments,
+    /// View > Side by side (Ctrl+\; Rust edition only, SBS-1).
+    ToggleSideBySide,
+    /// View > Show this tab in the right pane (Ctrl+Shift+\; SBS-2).
+    OpenInRightPane,
     /// Help > Handbook (Rust edition only, HELP-1): the contents page.
     ShowHandbook,
     /// Help > Help for this screen (F1; Rust edition only, HELP-2): the
@@ -248,6 +255,7 @@ pub enum ChromeCommand {
 const VK_LEFT: u16 = 0x25;
 const VK_RIGHT: u16 = 0x27;
 const VK_D: u16 = 0x44;
+const VK_F: u16 = 0x46;
 const VK_I: u16 = 0x49;
 const VK_L: u16 = 0x4C;
 const VK_O: u16 = 0x4F;
@@ -261,6 +269,8 @@ const VK_ADD: u16 = 0x6B;
 const VK_SUBTRACT: u16 = 0x6D;
 const VK_OEM_PLUS: u16 = 0xBB;
 const VK_OEM_MINUS: u16 = 0xBD;
+/// The key left of Enter on most layouts (`\` on US English).
+const VK_OEM_5: u16 = 0xDC;
 
 /// The .NET accelerators: Ctrl+O and Ctrl+T open a file, Ctrl+Shift+O opens
 /// a folder, F5 and Ctrl+R reload, Alt+Left and Alt+Right go back and
@@ -293,6 +303,12 @@ pub fn route_chrome_key(
         (VK_OEM_PLUS | VK_ADD, true, true, false) => Some(ChromeCommand::ZoomIn),
         (VK_OEM_MINUS | VK_SUBTRACT, true, true, false) => Some(ChromeCommand::ZoomOut),
         (VK_0 | VK_NUMPAD0, true, true, false) => Some(ChromeCommand::ZoomReset),
+        // Full-text search (Rust edition only). Ctrl+F without Shift stays
+        // the find bar of the document.
+        (VK_F, true, true, false) => Some(ChromeCommand::SearchDocuments),
+        // Side-by-side reading (Rust edition only, SBS-1, SBS-2).
+        (VK_OEM_5, true, false, false) => Some(ChromeCommand::ToggleSideBySide),
+        (VK_OEM_5, true, true, false) => Some(ChromeCommand::OpenInRightPane),
         _ => None,
     }
 }
@@ -438,6 +454,7 @@ pub fn help_text() -> String {
         "Ctrl+Shift+O  Open repository",
         "Ctrl+T  Open a file picker for a new tab",
         "Ctrl+F  Find",
+        "Ctrl+Shift+F  Search documents in the library",
         "Enter / Shift+Enter  Next / previous match",
         "Alt+Left / Alt+Right  Back / forward",
         "Ctrl+Tab / Ctrl+Shift+Tab  Next / previous tab",
@@ -446,6 +463,8 @@ pub fn help_text() -> String {
         "Ctrl+D  Add or remove a favorite",
         "Ctrl+Shift+D  Bookmark the current section",
         "Ctrl+L  Collections",
+        "Ctrl+\\  Side by side",
+        "Ctrl+Shift+\\  Show this tab in the right pane",
         "F5 / Ctrl+R  Reload",
         "Ctrl+Shift+Plus / Ctrl+Shift+Minus / Ctrl+Shift+0  Interface zoom in / out / reset",
         "Esc  Close search",
@@ -672,6 +691,14 @@ impl TabLocation {
             scroll_top: 0,
             history: NavigationHistory::new(),
         }
+    }
+
+    /// A new location that opens at `fragment` (a search result's heading,
+    /// FTS-8) without a history entry for the top of the document.
+    #[must_use]
+    pub fn with_fragment(mut self, fragment: Option<&str>) -> Self {
+        self.fragment = fragment.map(str::to_owned);
+        self
     }
 
     #[must_use]
@@ -1199,23 +1226,60 @@ fn relative_to(path: &Path, root: &Path) -> Option<String> {
 }
 
 /// The link a navigation that bypassed the link adapter asked for, from its
-/// absolute URI (LNK-7). The page's `<base href>` is the virtual origin's
-/// root, so a URI on the document's origin is read as relative to the
-/// current document; any other URI is followed as it is (external links).
+/// absolute URI (LNK-7). `base_uri` is the page's `<base href>`: the
+/// virtual origin's root followed by the document's folder below its asset
+/// root (`{origin}/` or `{origin}/docs/sub/`; an origin alone means the
+/// root). A URI on the document's origin is turned back into a link
+/// relative to the current document's folder (the base itself, with or
+/// without a fragment, is the current document); any other URI is followed
+/// as it is (external links).
 #[must_use]
-pub fn fallback_link_href(document_origin: &str, uri: &str) -> String {
-    match uri
-        .strip_prefix(document_origin)
+pub fn fallback_link_href(base_uri: &str, uri: &str) -> String {
+    let origin_end = base_uri
+        .find("://")
+        .map(|scheme| scheme + 3)
+        .and_then(|after| base_uri[after..].find('/').map(|path| after + path))
+        .unwrap_or(base_uri.len());
+    let (origin, base_path) = base_uri.split_at(origin_end);
+    let Some(rest) = uri
+        .strip_prefix(origin)
         .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return uri.to_owned();
+    };
+    let directory: Vec<&str> = base_path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let (path, suffix) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+    let target: Vec<&str> = path.split('/').collect();
+    let (folders, file) = target.split_at(target.len() - 1);
+    let file = file.first().copied().unwrap_or_default();
+    let common = directory
+        .iter()
+        .zip(folders)
+        .take_while(|(base, target)| base == target)
+        .count();
+    if common == directory.len()
+        && folders.len() == common
+        && file.is_empty()
+        && !suffix.starts_with('?')
     {
-        Some(rest) if rest.is_empty() || rest.starts_with('#') => {
-            if rest.is_empty() {
-                "#".to_owned()
-            } else {
-                rest.to_owned()
-            }
-        }
-        Some(rest) => format!("./{rest}"),
-        None => uri.to_owned(),
+        return if suffix.is_empty() {
+            "#".to_owned()
+        } else {
+            suffix.to_owned()
+        };
     }
+    let mut href = "../".repeat(directory.len() - common);
+    if href.is_empty() {
+        href.push_str("./");
+    }
+    for folder in &folders[common..] {
+        href.push_str(folder);
+        href.push('/');
+    }
+    href.push_str(file);
+    href.push_str(suffix);
+    href
 }

@@ -20,8 +20,9 @@ use marknexia_core::reading::ReadingPreferences;
 use marknexia_files::{
     bounded_read::{BoundedReadError, BoundedReader},
     path::GatedPath,
+    repository::detect_repository_root,
 };
-use marknexia_rendering::{PageIdentity, RenderContext, RenderError, Renderer};
+use marknexia_rendering::{PageIdentity, PageKind, RenderContext, RenderError, Renderer};
 use marknexia_webview::policy::HostDocument;
 
 use crate::{chrome_model::OutlineEntry, doc_details::DocumentDetails, tabs::TabId};
@@ -537,6 +538,17 @@ pub fn build_document_full(
         }
     };
     let mut context = RenderContext::new(job.theme, identity);
+    // .NET `DocumentAssetContext`: the page's `<base href>` names the
+    // document's folder below its asset root, and relative images are read
+    // from disk below that root. A shell page has no folder and no images.
+    let asset_context = job
+        .builtin
+        .is_none()
+        .then(|| document_asset_context(&job.path, job.asset_root_hint.as_deref()))
+        .flatten();
+    if let Some((_, directory)) = &asset_context {
+        context.document_directory.clone_from(directory);
+    }
     // The .NET `AllowRemoteAssets` setting selects the sanitizer's
     // `RemoteImagePolicy` (`AllowHttps` or `Blank`).
     context.allow_remote_assets = job.allow_remote_assets;
@@ -544,6 +556,9 @@ pub fn build_document_full(
     context.enable_text_diagrams = job.render_text_diagrams;
     // Rust edition only: the reading preferences (RP-2 to RP-6).
     context.reading = job.reading;
+    // Rust edition only (UI revamp P5): the shell's own pages get their
+    // `data-page` attribute; a document page is unchanged.
+    context.page = job.page;
     // Closing the tab or starting a newer render for it sets the job's flag;
     // the render then stops at its next poll (between stages, inside the
     // sanitizer and inside highlighting) instead of finishing for nothing.
@@ -573,12 +588,60 @@ pub fn build_document_full(
         &identity,
         job.allow_remote_assets,
     )
+    .map(|document| match asset_context {
+        Some((root, _)) => document.with_local_images(root),
+        None => document,
+    })
     .map(|document| BuiltDocument {
         document,
         outline,
         details,
     })
     .map_err(|error| OpenError::Display(format!("{error:?}")))
+}
+
+/// .NET `DocumentAssetContext.Create` with `ResolveRepositoryRootForDocument`:
+/// the asset root is the open library folder or repository (`hint`) when
+/// it holds the document, else the detected repository root, else the
+/// document folder's parent (so a sibling folder reached with one `../`
+/// loads). Returns the root and the document folder relative to it, `/`-
+/// separated (empty at the root). `None` when the folder is not inside the
+/// root or cannot be named in a URL path; the page then has no local
+/// images. Runs on the render worker (repository detection reads the disk).
+#[must_use]
+pub fn document_asset_context(path: &Path, hint: Option<&Path>) -> Option<(PathBuf, String)> {
+    let directory = path.parent().filter(|directory| directory.is_absolute())?;
+    let root = hint
+        .filter(|root| crate::chrome_model::reveal_allowed(path, Some(root)))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            path.to_str()
+                .and_then(|text| detect_repository_root(text).ok().flatten())
+        })
+        .unwrap_or_else(|| directory.parent().unwrap_or(directory).to_path_buf());
+    let directory_text = directory.to_str()?.replace('/', "\\");
+    let root_text = root.to_str()?.replace('/', "\\");
+    let directory_text = directory_text.trim_end_matches('\\');
+    let root_text = root_text.trim_end_matches('\\');
+    let relative = if directory_text.eq_ignore_ascii_case(root_text) {
+        String::new()
+    } else {
+        let head = directory_text.get(..root_text.len())?;
+        let rest = directory_text.get(root_text.len()..)?.strip_prefix('\\')?;
+        if !head.eq_ignore_ascii_case(root_text) {
+            return None;
+        }
+        rest.replace('\\', "/")
+    };
+    // `RenderContext::document_directory` refuses these segments.
+    if !relative.is_empty()
+        && relative.split('/').any(|segment| {
+            segment.is_empty() || segment == "." || segment == ".." || segment.contains(':')
+        })
+    {
+        return None;
+    }
+    Some((root, relative))
 }
 
 /// The start page (.NET `WelcomePanel`, shown while no document is open):
@@ -695,19 +758,27 @@ pub fn document_label(path: &str) -> String {
 /// the favorites. At most [`HOME_LIST_LIMIT`] of each are listed; link
 /// `n` of a list is entry `n`. Paths are escaped ([`markdown_text`]).
 ///
-/// The page has one heading, like the start page before it, so the outline
-/// stays the same; the parts are bold paragraphs.
+/// The structure (UI revamp P5, spec section 7): an `h1` "Marknexia" and
+/// the tagline in a hero block, an `h2` "Start" with a list of the four
+/// actions (each with its shortcut in `kbd`), then the "Recent documents"
+/// and "Favorites" sections (an `h2` and a list, or the empty-state
+/// paragraph), and a closing paragraph for drag and drop. The few HTML
+/// wrappers (`div`, `section`, `span` with `mx-home-*` classes, `kbd`)
+/// are elements and attributes the sanitizer keeps; the bundled
+/// stylesheet lays them out under `[data-page="home"]`.
 #[must_use]
 pub fn home_markdown(recent: &[(String, Option<u8>)], favorites: &[String]) -> String {
     let mut page = String::from(
         "\
+<div class=\"mx-home-hero\">
+
 # Marknexia
 
-**Read. Explore. Understand.**
+Read. Explore. Understand.
 
-GitHub-style Markdown. Native on Windows.
+</div>
 
-**Start**
+## Start
 
 ",
     );
@@ -717,19 +788,32 @@ GitHub-style Markdown. Native on Windows.
         (HomeLink::Library, "Open collections", "Ctrl+L"),
         (HomeLink::Handbook, "Read the handbook", "F1"),
     ] {
-        page.push_str(&format!("- [{text}](#{}) ({hint})\n", link.fragment()));
+        page.push_str(&format!(
+            "- [{text}](#{}) <kbd>{hint}</kbd>\n",
+            link.fragment()
+        ));
     }
-    page.push_str("- Drop a Markdown file or a folder on the window.\n\n**Recent documents**\n\n");
+    page.push_str(
+        "\n<div class=\"mx-home-lists\">\n<section class=\"mx-home-recent\">\n\n## Recent documents\n\n",
+    );
     if recent.is_empty() {
         page.push_str("The documents you open appear here.\n\n");
     } else {
         for (index, (path, progress)) in recent.iter().take(HOME_LIST_LIMIT).enumerate() {
-            let read = progress.map_or_else(String::new, |percent| format!(", {percent}% read"));
+            let read = progress.map_or_else(String::new, |percent| {
+                let text = if percent >= 100 {
+                    "Finished".to_owned()
+                } else {
+                    format!("{percent}% read")
+                };
+                format!(
+                    " <span class=\"mx-home-read\">{}</span>",
+                    markdown_text(&text)
+                )
+            });
             page.push_str(&format!(
-                "- [{}](#{}){}\n",
-                markdown_text(&document_label(path)),
-                HomeLink::Recent(index).fragment(),
-                markdown_text(&read),
+                "- {}{read}\n",
+                home_entry_link(path, HomeLink::Recent(index))
             ));
         }
         page.push_str(&format!(
@@ -737,23 +821,67 @@ GitHub-style Markdown. Native on Windows.
             HomeLink::Library.fragment()
         ));
     }
-    page.push_str("**Favorites**\n\n");
+    page.push_str("</section>\n<section class=\"mx-home-favorites\">\n\n## Favorites\n\n");
     if favorites.is_empty() {
-        page.push_str("Press Ctrl+D in a document to add it to your favorites.\n");
+        // The shortcut as a keycap (UI-34); the sentence's text is unchanged.
+        page.push_str("Press <kbd>Ctrl+D</kbd> in a document to add it to your favorites.\n\n");
     } else {
         for (index, path) in favorites.iter().take(HOME_LIST_LIMIT).enumerate() {
             page.push_str(&format!(
-                "- [{}](#{})\n",
-                markdown_text(&document_label(path)),
-                HomeLink::Favorite(index).fragment(),
+                "- {}\n",
+                home_entry_link(path, HomeLink::Favorite(index))
             ));
         }
         page.push_str(&format!(
-            "\n[All favorites and bookmarks](#{})\n",
+            "\n[All favorites and bookmarks](#{})\n\n",
             HomeLink::Favorites.fragment()
         ));
     }
+    page.push_str("</section>\n</div>\n\nDrop a Markdown file or a folder on the window.\n");
     page
+}
+
+/// The link of a home page list entry: the file name, then its folder in
+/// a `mx-home-folder` span (the second line of the row), both escaped as
+/// Markdown text. The link's accessible name stays [`document_label`]
+/// ("name (folder)", HTML-escaped in `aria-label`), as before the layout.
+fn home_entry_link(path: &str, link: HomeLink) -> String {
+    let file = Path::new(path);
+    let name = markdown_text(&tab_title(file));
+    let text = match file
+        .parent()
+        .map(Path::as_os_str)
+        .filter(|parent| !parent.is_empty())
+    {
+        Some(parent) => format!(
+            "{name} <span class=\"mx-home-folder\">{}</span>",
+            markdown_text(&parent.to_string_lossy())
+        ),
+        None => name,
+    };
+    format!(
+        "<a href=\"#{}\" aria-label=\"{}\">{text}</a>",
+        link.fragment(),
+        attribute_text(&document_label(path))
+    )
+}
+
+/// `text` for a double-quoted HTML attribute value: `&`, `<`, `>`, `"` and
+/// `'` as character references, line breaks as spaces.
+fn attribute_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            '\r' | '\n' => escaped.push(' '),
+            character => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 /// The tab title of the start page (.NET has no tab for it; CHROME-27).
@@ -802,6 +930,19 @@ pub fn build_shell_page(
     theme: AppTheme,
     identity: impl FnOnce() -> Result<PageIdentity, String>,
 ) -> Result<HostDocument, OpenError> {
+    build_shell_page_as(PageKind::Document, tab_id, title, markdown, theme, identity)
+}
+
+/// [`build_shell_page`] for a page of the `page` kind: the home page and
+/// the handbook carry their `data-page` attribute (UI revamp P5).
+pub fn build_shell_page_as(
+    page: PageKind,
+    tab_id: u64,
+    title: &str,
+    markdown: &str,
+    theme: AppTheme,
+    identity: impl FnOnce() -> Result<PageIdentity, String>,
+) -> Result<HostDocument, OpenError> {
     let job = RenderJob {
         tab_id,
         ticket: 0,
@@ -812,6 +953,8 @@ pub fn build_shell_page(
         render_text_diagrams: false,
         reading: ReadingPreferences::default(),
         builtin: Some(markdown.to_owned()),
+        page,
+        asset_root_hint: None,
         cancelled: Arc::new(AtomicBool::new(false)),
     };
     build_document(&job, identity)
@@ -977,6 +1120,12 @@ pub struct RenderJob {
     /// Shell-generated Markdown (the start page) rendered instead of the
     /// file at `path`, through the same renderer, template and theme.
     pub builtin: Option<String>,
+    /// The page kind (UI revamp P5): [`PageKind::Document`] for a file and
+    /// for error pages, `Home` for the start page, `Handbook` for help.
+    pub page: PageKind,
+    /// The open library folder or repository, used as the document's asset
+    /// root when it holds the document ([`document_asset_context`]).
+    pub asset_root_hint: Option<PathBuf>,
     pub cancelled: Arc<AtomicBool>,
 }
 

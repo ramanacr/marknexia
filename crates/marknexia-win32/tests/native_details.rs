@@ -58,7 +58,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const MENU_DETAILS: usize = 2104;
 /// The status text control.
 const STATUS_ID: &str = "1005";
-const TARGET_DIP: f64 = 44.0;
+/// Dialog buttons and list rows: 36 DIPs (owner decision D-3, UI-50; was
+/// 44 before the UI revamp P7).
+const TARGET_DIP: f64 = 36.0;
 
 const DOCUMENT: &str =
     "---\ntitle: Plan\nstatus: draft\n---\n# Heading\n\nOne two three four five.\n";
@@ -214,9 +216,11 @@ fn the_status_bar_shows_the_facts_and_the_dialog_lists_them() {
     // heading and five words count; the front matter does not.
     let status = until_ready("the document facts in the status bar", || {
         let status = shell.status();
-        (status.starts_with("6 words \u{b7} 1 min read \u{b7} ")
+        // UI-32: facts parted by spacing; the control's text (its UIA
+        // name) keeps the percent read that the bar paints by the meter.
+        (status.starts_with("6 words   1 min read   ")
             && status.contains("% read")
-            && status.contains(" \u{b7} Modified "))
+            && status.contains("   Modified "))
         .then_some(status)
     });
     eprintln!("status: {status}");
@@ -301,6 +305,13 @@ fn the_status_bar_shows_the_facts_and_the_dialog_lists_them() {
     assert!(
         f64::from(rect.bottom - rect.top) >= minimum,
         "Close is {} px high; minimum {minimum}",
+        rect.bottom - rect.top
+    );
+    // The shared dialog look sizes it to the 36-DIP hit height (UI-50).
+    let maximum = TARGET_DIP * dpi / 96.0 + 2.0;
+    assert!(
+        f64::from(rect.bottom - rect.top) <= maximum,
+        "Close is {} px high; the 36-DIP button is at most {maximum}",
         rect.bottom - rect.top
     );
 

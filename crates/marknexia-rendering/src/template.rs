@@ -105,6 +105,34 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Which page the template wraps (Rust edition only, UI revamp phase P5).
+/// A document page is the .NET page byte for byte; the shell's own pages
+/// carry a `data-page` attribute on `<html>` so the bundled stylesheet can
+/// give them their own layout.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum PageKind {
+    /// A Markdown file: no attribute, so parity with .NET is unchanged.
+    #[default]
+    Document,
+    /// The start page (COL-6): `data-page="home"`.
+    Home,
+    /// A handbook page: `data-page="handbook"`.
+    Handbook,
+}
+
+impl PageKind {
+    /// The attribute text written after the `data-theme` attribute: empty
+    /// for a document. The host accepts exactly these texts.
+    #[must_use]
+    pub const fn attribute(self) -> &'static str {
+        match self {
+            Self::Document => "",
+            Self::Home => " data-page=\"home\"",
+            Self::Handbook => " data-page=\"handbook\"",
+        }
+    }
+}
+
 /// Where page bytes go: a string, or a byte counter used to enforce the
 /// output limit before any page is built.
 pub(crate) trait Sink {
@@ -138,6 +166,8 @@ pub(crate) struct PageHead {
     /// The reading style sheet (Rust edition, RP-2 to RP-6); empty for the
     /// defaults, which leaves the .NET page unchanged.
     reading_css: String,
+    /// The `data-page` attribute ([`PageKind::attribute`]).
+    page: PageKind,
 }
 
 impl PageHead {
@@ -196,13 +226,23 @@ impl PageHead {
             mermaid_script,
             text_diagram_css,
             reading_css: crate::reading::reading_css(reading),
+            page: PageKind::Document,
         }
+    }
+
+    /// The same head for a page of `kind`.
+    #[must_use]
+    pub(crate) fn with_page(mut self, kind: PageKind) -> Self {
+        self.page = kind;
+        self
     }
 
     pub(crate) fn write(&self, body: &str, sink: &mut impl Sink) {
         sink.put("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"");
         sink.put(self.theme);
-        sink.put("\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <base href=\"");
+        sink.put("\"");
+        sink.put(self.page.attribute());
+        sink.put(">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <base href=\"");
         sink.put(&self.base_href);
         sink.put("\" />\n  <meta http-equiv=\"Content-Security-Policy\" content=\"");
         sink.put(&self.content_security_policy);
@@ -329,5 +369,48 @@ mod tests {
             let end = page.find("\n  </style>\n</head>\n<body>\n").unwrap();
             assert!(end > page.find(style).unwrap());
         }
+    }
+
+    #[test]
+    fn only_shell_pages_carry_a_page_attribute() {
+        let identity = PageIdentity::new([1; 16], [2; 16]).unwrap();
+        for (kind, opening) in [
+            (
+                PageKind::Document,
+                "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n",
+            ),
+            (
+                PageKind::Home,
+                "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"light\" data-page=\"home\">\n<head>\n",
+            ),
+            (
+                PageKind::Handbook,
+                "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"light\" data-page=\"handbook\">\n<head>\n",
+            ),
+        ] {
+            let head = PageHead::new(
+                AppTheme::Light,
+                false,
+                &[],
+                &identity,
+                false,
+                false,
+                &ReadingPreferences::default(),
+            )
+            .with_page(kind);
+            let mut page = String::new();
+            head.write("<p>x</p>", &mut page);
+            assert!(page.starts_with(opening), "{kind:?}: {page}");
+            // The attribute is on `<html>` only; the stylesheet's
+            // `[data-page="…"]` selectors are not attributes.
+            assert_eq!(
+                page.matches("\" data-page=").count(),
+                usize::from(kind != PageKind::Document)
+            );
+            let mut counter = Counter(0);
+            head.write("<p>x</p>", &mut counter);
+            assert_eq!(page.len(), counter.0);
+        }
+        assert_eq!(PageKind::default(), PageKind::Document);
     }
 }

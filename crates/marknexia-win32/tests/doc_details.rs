@@ -14,8 +14,8 @@ use marknexia_rendering::PageIdentity;
 use marknexia_win32::{
     chrome_model::{ChromeCommand, route_chrome_key},
     doc_details::{
-        DocumentDetails, ReadProgress, detail_lines, detail_text, format_count, reading_time_text,
-        size_text, status_text, words_text,
+        DocumentDetails, ReadProgress, detail_lines, detail_text, format_count, meter_label,
+        reading_time_text, size_text, status_text, status_visible_text, words_text,
     },
     documents::{RenderJob, build_document_full, read_source_with_facts},
 };
@@ -87,29 +87,41 @@ fn percent_read_follows_the_scroll_range() {
 
 #[test]
 fn the_status_text_lists_the_facts_in_order() {
+    // UI-32: the facts are parted by spacing, not by a middle dot.
     // 330 words: 330 / 220 = 1.5, which rounds to 2 minutes.
     let source = "word ".repeat(330);
     let details = details_for(&source);
+    assert_eq!(status_text(&details, None, None), "330 words   2 min read");
+    let progress = Some(ReadProgress {
+        top: 250,
+        max_top: 1000,
+    });
+    // The control's text (its accessible name) keeps the percent read.
     assert_eq!(
-        status_text(&details, None, None),
-        "330 words \u{b7} 2 min read"
+        status_text(&details, progress, Some("12 Dec 2026")),
+        "330 words   2 min read   25% read   Modified 12 Dec 2026"
     );
+    // The painted text leaves it out: the bar draws it next to the meter.
     assert_eq!(
-        status_text(
-            &details,
-            Some(ReadProgress {
-                top: 250,
-                max_top: 1000
-            }),
-            Some("12/1/2026")
-        ),
-        "330 words \u{b7} 2 min read \u{b7} 25% read \u{b7} Modified 12/1/2026"
+        status_visible_text(&details, Some("12 Dec 2026")),
+        "330 words   2 min read   Modified 12 Dec 2026"
     );
+    assert!(!status_visible_text(&details, None).contains('\u{b7}'));
     // An empty date text is left out; one short document reads 1 minute.
     assert_eq!(
         status_text(&details_for("hello"), None, Some("")),
-        "1 word \u{b7} 1 min read"
+        "1 word   1 min read"
     );
+}
+
+/// UI-32: thousands separators in the word count, and the meter label.
+#[test]
+fn the_word_count_is_grouped_and_the_meter_label_is_a_percent() {
+    let details = details_for(&"word ".repeat(2101));
+    assert!(status_visible_text(&details, None).starts_with("2,101 words   10 min read"));
+    assert_eq!(meter_label(18), "18%");
+    assert_eq!(meter_label(0), "0%");
+    assert_eq!(meter_label(250), "100%");
 }
 
 #[test]
@@ -205,6 +217,8 @@ fn job_for(path: PathBuf, builtin: Option<String>) -> RenderJob {
         render_text_diagrams: false,
         reading: marknexia_core::reading::ReadingPreferences::default(),
         builtin,
+        page: marknexia_rendering::PageKind::Document,
+        asset_root_hint: None,
         cancelled: Arc::new(AtomicBool::new(false)),
     }
 }

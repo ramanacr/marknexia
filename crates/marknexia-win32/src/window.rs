@@ -10,12 +10,9 @@ use std::{
 };
 
 use marknexia_core::contracts::AppTheme;
-use marknexia_rendering::PageIdentity;
+use marknexia_rendering::{PageIdentity, PageKind};
 use marknexia_webview::{
-    environment::StaApartment,
-    host::{HostColor, ViewportBounds},
-    policy::HostDocument,
-    protocol::PageToHost,
+    environment::StaApartment, host::HostColor, policy::HostDocument, protocol::PageToHost,
     session::WebViewSession,
 };
 use windows::{
@@ -29,10 +26,10 @@ use windows::{
             Gdi::{
                 BeginPaint, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
                 COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, CreateSolidBrush, DT_CENTER,
-                DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, EndPaint, FillRect,
-                FrameRect, GetSysColor, GetSysColorBrush, HBRUSH, HDC, HGDIOBJ, InvalidateRect,
-                PAINTSTRUCT, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
-                UpdateWindow,
+                DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, EndPaint,
+                FillRect, FrameRect, GetSysColor, GetSysColorBrush, HBRUSH, HDC, HGDIOBJ,
+                InvalidateRect, PAINTSTRUCT, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+                TRANSPARENT, UpdateWindow,
             },
         },
         Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
@@ -56,16 +53,16 @@ use windows::{
             WindowsAndMessaging::{
                 BS_OWNERDRAW, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
                 DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
-                GetWindowLongPtrW, GetWindowTextW, IDC_ARROW, IsWindowVisible, LoadCursorW, MSG,
-                PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED,
-                WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-                WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND,
-                WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-                WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE,
-                WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSW, WS_CHILD,
-                WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+                GetParent, GetWindowLongPtrW, GetWindowTextW, IDC_ARROW, IsWindowVisible,
+                LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW,
+                SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+                ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+                WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+                WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+                WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+                WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+                WM_TIMER, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
             },
         },
     },
@@ -76,7 +73,7 @@ use crate::{
     accessibility::{
         self, TabHit,
         native::{NativeAccessibility, SelectTab, is_uia_root_request},
-        tab_slot, tabs_extent,
+        tab_slot,
     },
     app::{AppState as PortableAppState, FocusSurface},
     documents::{
@@ -85,27 +82,38 @@ use crate::{
     keyboard::{KeyChord, ShellCommand, route_key},
     layout::{Dip, PixelRect, ShellLayout, ShellLayoutRequest},
     tabs::TabId,
-    theme::{ColorSpec, EffectiveTheme, SystemColorRole, palette, resolve_theme},
+    theme::{ColorSpec, EffectiveTheme, SystemColorRole, motion, palette, resolve_theme},
 };
 
 // Shell chrome ported from the .NET MainWindow (toolbar, menu, sidebar,
 // diagnostics bar, settings). Hooks into this file are marked "chrome:".
 mod breadcrumb;
+// The integrated frame: title band hit testing and caption buttons (UI
+// revamp phase 6b). Hooks into this file are marked "frame:".
+mod caption;
 mod chrome;
+// The DirectComposition surface of the tab strip (phase 6c).
+mod composition;
 mod details;
 mod diagnostics;
 // The handbook tab and the per-screen help (Rust edition only, HELP-1 to
 // HELP-8). Hooks into this file are marked "handbook:".
+mod dialog_look;
 mod dialogs;
 mod handbook;
+mod menu_strip;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
+mod anim;
 mod library_page;
 mod preferences;
+mod render2d;
 mod settings_bridge;
 mod shell_ops;
 mod sidebar;
+mod status_paint;
 mod style;
+mod tab_look;
 mod toolbar;
 // Find in page, drag and drop, single instance, tab close and reorder.
 mod input;
@@ -118,6 +126,9 @@ mod update_native;
 // Reading progress per document and session restore (Rust edition only,
 // RS-1 to RS-9). Hooks into this file are marked "reading:".
 mod reading_state;
+// Side-by-side reading (Rust edition only, SBS-1 to SBS-9). Hooks into
+// this file are marked "split:".
+mod split;
 
 const CLASS_NAME: PCWSTR = w!("MarknexiaRustWindow");
 const TAB_CLASS_NAME: PCWSTR = w!("MarknexiaRustTabStrip");
@@ -214,6 +225,8 @@ struct AppState {
     handbook: Option<(u64, crate::help::HelpPage)>,
     /// Document statistics and scroll progress per tab (`details`).
     details: details::DetailsState,
+    /// split: the second document pane, its windows and the divider.
+    split: split::SplitUi,
 }
 
 impl AppState {
@@ -233,6 +246,7 @@ impl AppState {
             welcome_tab: None,
             handbook: None,
             details: details::DetailsState::default(),
+            split: split::SplitUi::new(),
             portable: Rc::new(RefCell::new(PortableAppState::new())),
             controls: None,
             webview: None,
@@ -360,7 +374,10 @@ pub fn run() -> Result<(), WindowError> {
         }
         // chrome: Escape, Enter and Down in the tree filter box come first,
         // because Escape would otherwise close the find bar.
-        let handled = chrome::translate_filter_key(hwnd, &msg)
+        // menu strip: Alt, F10, Alt+F/V/S/H and the strip's own keys,
+        // only while it replaces the menu bar.
+        let handled = menu_strip::translate(hwnd, &msg)
+            || chrome::translate_filter_key(hwnd, &msg)
             || (msg.message == WM_KEYDOWN
                 && (input::route_key(hwnd, msg.hwnd, msg.wParam.0 as u16)
                     || route_native_key(hwnd, msg.wParam.0 as u16)));
@@ -513,8 +530,9 @@ fn initialize(
             instance,
             w!("EDIT"),
             w!("Find"),
-            // ES_AUTOHSCROLL and a one-pixel border (themed).
-            child_style(0x80 | 0x0080_0000),
+            // ES_AUTOHSCROLL; no border of its own: the shell window
+            // paints the find field's frame around it (spec 5.7, UI-16).
+            child_style(0x80),
             1004,
         )?,
         status: create_child(
@@ -529,6 +547,8 @@ fn initialize(
             1005,
         )?,
     };
+    // The status text paints its facts without the percent read (UI-32).
+    status_paint::install(controls.status);
     let state = unsafe { app_state_handle(hwnd) }.ok_or(WindowError::State)?;
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let portable = {
@@ -541,6 +561,8 @@ fn initialize(
     };
     // chrome: controls, menu and saved settings, before startup renders.
     chrome::install(hwnd, instance, &state)?;
+    // frame: the install may have replaced the tab strip (phase 6c).
+    let controls = state.borrow().controls.unwrap_or(controls);
     let close_callback = input::initialize(hwnd, instance, &state, controls.find)?;
     // Placeholder tabs only without documents. Document renders start before
     // the window is shown and overlap WebView2 startup.
@@ -735,15 +757,15 @@ fn start_session(hwnd: HWND, state: &Rc<RefCell<AppState>>, apartment: Rc<StaApa
             .handbook
             .filter(|(tab, _)| *tab == tab_id.get())
             .map(|(_, page)| page);
-        let markdown = if state.borrow().welcome_tab == Some(tab_id.get()) {
-            chrome::home_page()
+        let (kind, markdown) = if state.borrow().welcome_tab == Some(tab_id.get()) {
+            (PageKind::Home, chrome::home_page())
         } else if let Some(page) = handbook {
-            page.markdown()
+            (PageKind::Handbook, page.markdown())
         } else {
-            documents::markdown_text(&title)
+            (PageKind::Document, documents::markdown_text(&title))
         };
         let theme = app_theme(state);
-        let document = text_document(tab_id.get(), &title, &markdown, theme);
+        let document = text_document(kind, tab_id.get(), &title, &markdown, theme);
         let added = document.and_then(|document| {
             session
                 .add_document(document)
@@ -802,12 +824,13 @@ fn start_session(hwnd: HWND, state: &Rc<RefCell<AppState>>, apartment: Rc<StaApa
 /// renders unstyled. Text from elsewhere must be escaped with
 /// `documents::markdown_text` first.
 fn text_document(
+    kind: PageKind,
     tab_id: u64,
     title: &str,
     markdown: &str,
     theme: AppTheme,
 ) -> Result<HostDocument, String> {
-    documents::build_shell_page(tab_id, title, markdown, theme, page_identity)
+    documents::build_shell_page_as(kind, tab_id, title, markdown, theme, page_identity)
         .map_err(|error| format!("{error}"))
 }
 
@@ -900,15 +923,15 @@ fn queue_render(
     let theme = app_theme(state);
     let mut guard = state.borrow_mut();
     let state_ref = &mut *guard;
-    let title = if builtin.is_some() {
+    let (title, page) = if builtin.is_some() {
         // handbook: the handbook tab has its own title.
         if state_ref.handbook.is_some_and(|(tab, _)| tab == tab_id) {
-            crate::help::HANDBOOK_TITLE.to_owned()
+            (crate::help::HANDBOOK_TITLE.to_owned(), PageKind::Handbook)
         } else {
-            documents::WELCOME_TITLE.to_owned()
+            (documents::WELCOME_TITLE.to_owned(), PageKind::Home)
         }
     } else {
-        documents::tab_title(&path)
+        (documents::tab_title(&path), PageKind::Document)
     };
     let (ticket, cancelled) = state_ref.renders.begin(tab_id);
     state_ref.tab_errors.remove(&tab_id);
@@ -919,6 +942,12 @@ fn queue_render(
     let allow_remote_assets = state_ref.chrome.allow_remote_assets();
     let render_text_diagrams = state_ref.chrome.render_text_diagrams();
     let reading = state_ref.chrome.reading();
+    // The document's asset root (.NET `ResolveRepositoryRootForDocument`);
+    // the worker falls back to detection.
+    let asset_root_hint = builtin
+        .is_none()
+        .then(|| state_ref.chrome.asset_root_hint(&path))
+        .flatten();
     let pool = state_ref.render_pool.get_or_insert_with(|| {
         let window = hwnd.0 as isize;
         let notify: documents::Notify = Arc::new(move || {
@@ -951,6 +980,8 @@ fn queue_render(
         render_text_diagrams,
         reading,
         builtin,
+        page,
+        asset_root_hint,
         cancelled,
     });
     if let Err(error) = submitted {
@@ -1020,7 +1051,9 @@ fn apply_render_outcome(state: &Rc<RefCell<AppState>>, outcome: RenderOutcome) {
         .tabs()
         .iter()
         .find(|tab| tab.id().get() == tab_id)
-        .map(|tab| tab.title().to_owned());
+        .map(|tab| tab.title().to_owned())
+        // split: the right pane's document has no tab.
+        .or_else(|| split::pane_title(state, tab_id));
     let accepted = state.borrow_mut().renders.complete(tab_id, ticket);
     let (Some(title), true) = (title, accepted) else {
         // The tab closed (or re-rendered) while this render was in flight.
@@ -1040,7 +1073,13 @@ fn apply_render_outcome(state: &Rc<RefCell<AppState>>, outcome: RenderOutcome) {
             .borrow_mut()
             .tab_errors
             .insert(tab_id, message.clone());
-        text_document(tab_id, &title, &documents::markdown_text(&message), theme)
+        text_document(
+            PageKind::Document,
+            tab_id,
+            &title,
+            &documents::markdown_text(&message),
+            theme,
+        )
     });
     let mut displayed = true;
     input::document_replaced(state, tab_id);
@@ -1242,7 +1281,7 @@ fn show_open_dialog(owner: HWND) -> Result<Vec<PathBuf>, Error> {
 /// usable without WebView2; the status then explains why documents are not
 /// displayed.
 fn refresh_status(state: &Rc<RefCell<AppState>>) {
-    let (status, text) = {
+    let (status, text, marks) = {
         // Reentrant callers (UIA, nested pumps) skip the refresh while an
         // outer frame holds the state; the next refresh shows it.
         let Ok(state) = state.try_borrow() else {
@@ -1261,29 +1300,50 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
         });
         let tab_error = active.and_then(|tab| state.tab_errors.get(&tab.get()));
         let pending = active.is_some_and(|tab| state.renders.is_pending(tab.get()));
-        let text = if let Some(link) = state.link_hover.as_deref() {
-            link.to_owned()
+        // The meter and the header hairline: the document the reader works
+        // in (split: the focused pane); hidden while rendering or failed.
+        let progress = state
+            .split
+            .focused_pane_tab()
+            .or(active.map(TabId::get))
+            .and_then(|tab| state.details.progress(tab))
+            .filter(|_| !pending && tab_error.is_none());
+        let marks = SheetMarks {
+            meter: progress.map(crate::doc_details::ReadProgress::percent),
+            scrolled: progress.is_some_and(|progress| progress.top > 0),
+        };
+        // (the control's text and accessible name, the text it paints):
+        // they differ only for the idle facts, whose percent read is
+        // painted next to the meter instead (UI-32).
+        let same = |text: String| (text.clone(), text);
+        let (text, painted) = if let Some(link) = state.link_hover.as_deref() {
+            same(link.to_owned())
         } else if let Some(error) = tab_error {
-            error.clone()
+            same(error.clone())
         } else if let (true, Some(title)) = (pending, title) {
-            format!("Rendering {title}\u{2026}")
+            same(format!("Rendering {title}\u{2026}"))
         } else if let Some(notice) = state.notice.as_deref() {
-            notice.to_owned()
+            same(notice.to_owned())
         } else {
             match state.shell_error.as_deref() {
                 // Idle: the active document's facts (words, reading time,
                 // percent read, date modified), else "Ready".
-                None => active
-                    .and_then(|tab| state.details.status_text(tab.get()))
-                    .unwrap_or_else(|| "Ready".to_owned()),
-                Some(error) if error.starts_with("WebView2 unavailable") => {
+                // split: the facts of the pane the reader works in.
+                None => state
+                    .split
+                    .focused_pane_tab()
+                    .or(active.map(TabId::get))
+                    .and_then(|tab| state.details.status_text(tab))
+                    .unwrap_or_else(|| same("Ready".to_owned())),
+                Some(error) if error.starts_with("WebView2 unavailable") => same(
                     "Microsoft Edge WebView2 Runtime is not available; documents cannot be displayed."
-                        .to_owned()
-                }
-                Some(error) => error.to_owned(),
+                        .to_owned(),
+                ),
+                Some(error) => same(error.to_owned()),
             }
         };
-        (state.controls.map(|c| c.status), text)
+        status_paint::set_painted(&text, &painted);
+        (state.controls.map(|c| c.status), text, marks)
     };
     if let Some(status) = status {
         let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1291,6 +1351,9 @@ fn refresh_status(state: &Rc<RefCell<AppState>>) {
         // control belongs to this thread and no AppState borrow is held.
         let _ = unsafe { SetWindowTextW(status, PCWSTR::from_raw(text.as_ptr())) };
     }
+    // SAFETY: a plain query of this thread's own window.
+    let shell = status.and_then(|status| unsafe { GetParent(status) }.ok());
+    update_sheet_marks(shell, marks);
 }
 
 unsafe extern "system" fn window_proc(
@@ -1299,9 +1362,22 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // frame: the integrated frame's non-client area (nothing in the
+    // classic frame).
+    if message != WM_NCCREATE
+        && let Some(result) = caption::handle_message(hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
     // reading: its menu item, wake-ups and the end of the Windows session.
     if message != WM_NCCREATE
         && let Some(result) = reading_state::handle_message(hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
+    // split: the View menu's side-by-side items.
+    if message != WM_NCCREATE
+        && let Some(result) = split::handle_message(hwnd, message, wparam, lparam)
     {
         return result;
     }
@@ -1316,6 +1392,22 @@ unsafe extern "system" fn window_proc(
         && let Some(result) = runtime::handle_message(hwnd, message, wparam, lparam)
     {
         return result;
+    }
+    // The find field frame shows the focus (spec 5.7): EN_SETFOCUS and
+    // EN_KILLFOCUS from the find box repaint it (not consumed).
+    if message == WM_COMMAND
+        && wparam.0 & 0xffff == 1004
+        && matches!((wparam.0 >> 16) & 0xffff, 0x0100 | 0x0200)
+    {
+        redraw_band(hwnd, BANDS.with(Cell::get).find);
+    }
+    // The sidebar's filter field shows the focus the same way (UI-22).
+    if message == WM_COMMAND
+        && wparam.0 & 0xffff == 2050
+        && matches!((wparam.0 >> 16) & 0xffff, 0x0100 | 0x0200)
+        && let Some(field) = sidebar::filter_field()
+    {
+        redraw_band(hwnd, field);
     }
     match message {
         WM_NCCREATE => {
@@ -1349,6 +1441,13 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_SIZE => {
+            reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
+            LRESULT(0)
+        }
+        // The shell's layout transitions (find bar reveal, sidebar show
+        // and hide; UI-58): each tick lays the shell out again.
+        WM_TIMER if wparam.0 == anim::TIMER_ID => {
+            anim::on_timer(hwnd);
             reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
             LRESULT(0)
         }
@@ -1415,6 +1514,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            anim::forget(hwnd);
             if let Some(state) = unsafe { app_state_handle(hwnd) } {
                 close_state(&state);
             }
@@ -1464,6 +1564,13 @@ unsafe extern "system" fn tab_proc(
                 provider.return_provider(wparam, lparam)
             })
         }
+        // frame: in the title band, the points right of the last tab and
+        // the top resize border belong to the band (drag, resize).
+        windows::Win32::UI::WindowsAndMessaging::WM_NCHITTEST
+            if caption::integrated() && tab_strip_passes_through(hwnd, lparam) =>
+        {
+            LRESULT(windows::Win32::UI::WindowsAndMessaging::HTTRANSPARENT as isize)
+        }
         // Select, close-button press, drag reorder (`input`).
         WM_LBUTTONDOWN => {
             input::on_tab_button_down(hwnd, (lparam.0 as i16) as i32);
@@ -1495,9 +1602,24 @@ unsafe extern "system" fn tab_proc(
             paint_tabs(hwnd);
             LRESULT(0)
         }
+        // The animation clock (thread slide, hover fades; UI-12).
+        WM_TIMER if wparam.0 == anim::TIMER_ID => {
+            anim::on_timer(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            anim::forget(hwnd);
+            composition::forget(hwnd);
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         // The focus rectangle follows real keyboard focus, and UIA clients
         // hear focus land on the selected tab.
         WM_SETFOCUS | WM_KILLFOCUS => {
+            if message == WM_KILLFOCUS {
+                // Focus comes back to the tabs, not the new-tab button
+                // (D-4), unless Shift+Tab brings it back (`chrome`).
+                accessibility::native::set_new_tab_focused(false);
+            }
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             if message == WM_SETFOCUS
                 && let Ok(parent) =
@@ -1515,6 +1637,48 @@ unsafe extern "system" fn tab_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+/// frame: whether the screen point of `WM_NCHITTEST` (`lparam`) on the
+/// tab strip in the title band goes to the band instead of the tabs.
+fn tab_strip_passes_through(hwnd: HWND, lparam: LPARAM) -> bool {
+    let Ok(parent) = (unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) }) else {
+        return false;
+    };
+    let Some(state) = (unsafe { app_state_handle(parent) }) else {
+        return false;
+    };
+    // Sent synchronously, also while an outer frame holds the state: the
+    // tabs then keep the point.
+    let Some((count, dpi)) = state.try_borrow().ok().and_then(|state| {
+        let count = state.portable.try_borrow().ok()?.tabs().tabs().len();
+        Some((count, state.dpi))
+    }) else {
+        return false;
+    };
+    let mut point = windows::Win32::Foundation::POINT {
+        x: i32::from(lparam.0 as u16 as i16),
+        y: i32::from((lparam.0 >> 16) as u16 as i16),
+    };
+    let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) };
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
+        return false;
+    }
+    let max_tab = i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX);
+    let button = i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44);
+    // The tabs and the new-tab button after them (D-4) keep their points.
+    let extent = accessibility::new_tab_slot(client.right, count, max_tab, button).map_or_else(
+        || accessibility::tab_row_extent(client.right, count, max_tab, button),
+        |(_, right)| right,
+    );
+    crate::frame::tab_strip_passes_through(
+        point.x,
+        point.y,
+        extent,
+        caption::window_dpi(parent),
+        caption::is_maximized(parent),
+    )
 }
 
 fn paint_tabs(hwnd: HWND) {
@@ -1538,7 +1702,7 @@ fn paint_tabs(hwnd: HWND) {
         input::defer_repaint();
         return;
     }
-    let (tabs, selected, focus_visible, colors, dpi, theme, font) = {
+    let (tabs, selected, focus_visible, colors, dpi, theme, font, motion) = {
         let state = state.borrow();
         let app = state.portable.borrow();
         (
@@ -1553,10 +1717,18 @@ fn paint_tabs(hwnd: HWND) {
             state.dpi,
             state.theme,
             state.chrome.text_fonts().map(|fonts| fonts.0),
+            // Windows animations on and Reduce motion off (spec 3.9).
+            !state.chrome.reading().reduce_motion,
         )
     };
-    // The focus rectangle shows only while the strip owns keyboard focus,
-    // so focus elsewhere never leaves a second focus indicator here.
+    // The other animated chrome reads the setting from the clock.
+    anim::set_allowed(motion);
+    if !motion {
+        // Motion turned off: every running transition ends at once.
+        anim::stop(hwnd);
+    }
+    // The focus ring shows only while the strip owns keyboard focus, so
+    // focus elsewhere never leaves a second focus indicator here.
     let has_focus = unsafe { GetFocus() } == hwnd;
     let count = tabs.len();
     // The order a queued click is pinned against (`input`).
@@ -1567,101 +1739,219 @@ fn paint_tabs(hwnd: HWND) {
     let dc = unsafe { BeginPaint(hwnd, &mut paint) };
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) }.is_ok() {
+        // The strip: on the deck, a one-pixel hairline below; tabs are
+        // pills (UI-10): the selected one `raised` with E2 strokes and the
+        // thread, a hovered one `deck_hover`, the others no fill. High
+        // contrast keeps ButtonFace for the strip and every tab, a
+        // WindowText frame on the selected pill and a Highlight frame on a
+        // hovered one.
+        let high_contrast = theme == EffectiveTheme::HighContrast;
+        let (strip, raised) = if high_contrast {
+            let face = ColorSpec::System(SystemColorRole::ButtonFace);
+            (face, face)
+        } else {
+            (colors.deck, colors.raised)
+        };
+        let width = client.right - client.left;
+        let minimum = i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44);
+        let max_tab = i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX);
+        // D-4: the tabs leave room for the "Open file in new tab" button.
+        let extent = accessibility::tab_row_extent(width, count, max_tab, minimum);
+        let new_tab_slot = accessibility::new_tab_slot(width, count, max_tab, minimum);
+        let hot_hit =
+            hot.and_then(|x| accessibility::hit_test_tab(extent, client.bottom, minimum, count, x));
+        let hot_index = match hot_hit {
+            Some(TabHit::Body(index) | TabHit::Close(index)) => Some(index),
+            None => None,
+        };
+        // Hover fades (spec 3.9 `fast`; out at 0.6 times, accelerate).
+        let hot_tab = hot_index
+            .and_then(|index| tabs.get(index))
+            .map(|(id, _)| *id);
+        let previous_hot = TAB_HOVER_SHOWN.with(|shown| shown.replace(hot_tab));
+        if previous_hot != hot_tab {
+            if let Some(id) = hot_tab {
+                anim::start(
+                    hwnd,
+                    hover_key(id),
+                    0.0,
+                    1.0,
+                    motion::FAST,
+                    motion::DECELERATE,
+                    motion,
+                );
+            }
+            if let Some(id) = previous_hot {
+                anim::start(
+                    hwnd,
+                    hover_key(id),
+                    1.0,
+                    0.0,
+                    motion::exit(motion::FAST),
+                    motion::ACCELERATE,
+                    motion,
+                );
+            }
+        }
+        let strip_color = native_color(strip);
+        let hover_color = native_color(colors.deck_hover);
+        // Each tab: its slot, its pill, whether it is selected or hot, its
+        // fill (the hover amount blended in) and the close-hover face.
+        let faces = tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (tab_id, title))| {
+                let (left, right) = tab_slot(extent, count, index)?;
+                let slot = RECT {
+                    left,
+                    top: 0,
+                    right,
+                    bottom: client.bottom,
+                };
+                let pill = tab_look::pill(&slot, dpi);
+                let active = selected == Some(*tab_id);
+                let body_hot = hot_index == Some(index);
+                let amount = anim::value(hwnd, hover_key(*tab_id))
+                    .filter(|_| motion)
+                    .unwrap_or(if body_hot { 1.0 } else { 0.0 });
+                let face = if active {
+                    Some(native_color(raised))
+                } else if high_contrast || amount <= 0.0 {
+                    None
+                } else {
+                    Some(tab_look::mix(strip_color, hover_color, amount))
+                };
+                let close_hot = matches!(hot_hit, Some(TabHit::Close(i)) if i == index);
+                Some(TabFace {
+                    slot,
+                    pill,
+                    active,
+                    hot: body_hot,
+                    face,
+                    amount: if high_contrast { 0.0 } else { amount },
+                    close_hot,
+                    title: title.as_str(),
+                })
+            })
+            .collect::<Vec<_>>();
+        // The thread under the selected pill: it slides from the previous
+        // selected tab (spec 3.9 `normal`), or jumps without motion.
+        let thread = faces.iter().find(|face| face.active).map(|face| {
+            let span = thread_span(hwnd, selected, &face.pill, dpi, motion);
+            let line = tab_look::thread_line(&face.pill, span, dpi);
+            (
+                line,
+                tab_look::thread_node(&line, span.0, dpi),
+                tab_look::thread_node(&line, span.1, dpi),
+            )
+        });
+        if thread.is_none() {
+            TAB_THREAD.with(|slide| slide.set(None));
+        }
+        let new_tab = new_tab_face(hwnd, new_tab_slot, client.bottom, hot, dpi, motion);
+        if let Some(button) = &new_tab {
+            update_new_tab_tool(hwnd, &button.slot);
+        }
+        let thread_color = native_color(style::indicator(theme, colors));
+        let hairline = native_color(colors.hairline);
+        // The E2 lower stroke: 8 % of the text colour over `raised`.
+        let lower_stroke = tab_look::mix(native_color(raised), native_color(colors.text), 0.08);
+        let tab_paint = TabPaint {
+            client,
+            thread,
+            strip: strip_color,
+            line: if high_contrast {
+                native_color(ColorSpec::System(SystemColorRole::WindowText))
+            } else {
+                hairline
+            },
+            lower_stroke,
+            thread_color,
+            hover: hover_color,
+            focus_color: native_color(if high_contrast {
+                ColorSpec::System(SystemColorRole::WindowText)
+            } else {
+                colors.primary
+            }),
+            close_hover: native_color(colors.deck_pressed),
+            theme,
+            colors,
+            focus: focus_visible && has_focus && !accessibility::native::new_tab_focused(),
+            new_tab_focus: focus_visible && has_focus && accessibility::native::new_tab_focused(),
+            new_tab,
+            dpi,
+            mica: false,
+        };
+        // frame: the composited strip (phase 6c, UI-46) has no GDI
+        // surface: every paint presents through its swap chain, cleared
+        // transparent on the Mica band and opaque otherwise.
+        if composition::is_composited(hwnd) {
+            let _ = unsafe { EndPaint(hwnd, &paint) };
+            paint_composited_tabs(hwnd, parent, &faces, tab_paint);
+            return;
+        }
+        // Direct2D (UI-7, UI-10): antialiased pills, DirectWrite titles, the
+        // close glyph from the icon font and a `primary` focus ring. Falls
+        // back to the GDI path below.
+        let drawn = render2d::enabled(theme)
+            && render2d::paint(dc, &client, dpi, |canvas| {
+                draw_tabs_2d(canvas, &faces, &tab_paint);
+            });
+        if drawn {
+            let _ = unsafe { EndPaint(hwnd, &paint) };
+            return;
+        }
         let previous_font = font.map(|font| unsafe { SelectObject(dc, HGDIOBJ(font.0)) });
-        // The strip: the command bar's surface, a one-pixel line below.
-        fill(dc, &client, native_color(colors.surface));
+        fill(dc, &client, strip_color);
+        let line_color = if high_contrast {
+            native_color(ColorSpec::System(SystemColorRole::WindowText))
+        } else {
+            hairline
+        };
         fill(
             dc,
             &RECT {
                 top: client.bottom - 1,
                 ..client
             },
-            native_color(colors.border),
+            line_color,
         );
-        let width = client.right - client.left;
-        let extent = tabs_extent(
-            width,
-            count,
-            i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
-        );
-        let minimum = i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44);
-        let hot_hit =
-            hot.and_then(|x| accessibility::hit_test_tab(extent, client.bottom, minimum, count, x));
-        for (index, (tab_id, title)) in tabs.iter().enumerate() {
-            let Some((left, right)) = tab_slot(extent, count, index) else {
-                continue;
-            };
-            let slot = RECT {
-                left,
-                top: 0,
-                right,
-                bottom: client.bottom,
-            };
-            let active = selected == Some(*tab_id);
-            // The visible tab: 2 DIPs apart, top corners rounded by 6 DIPs
-            // (the round rectangle runs below the strip, so only the top
-            // corners show).
-            let tab = RECT {
-                left: slot.left + px(2),
-                top: slot.top + px(4),
-                right: slot.right - px(2),
-                bottom: slot.bottom,
-            };
-            let body_hot =
-                matches!(hot_hit, Some(TabHit::Body(i) | TabHit::Close(i)) if i == index);
-            let face = if active {
-                Some(colors.elevated)
-            } else if body_hot && theme != EffectiveTheme::HighContrast {
-                Some(colors.hover)
-            } else {
-                None
-            };
-            if let Some(face) = face {
-                style::fill_round(
+        for face in &faces {
+            if let Some(fill_color) = face.face {
+                style::fill_round(dc, &face.pill, fill_color, px(6));
+            }
+            if face.active {
+                style::frame_round(dc, &face.pill, line_color, px(6));
+            } else if high_contrast && face.hot {
+                style::frame_round(
                     dc,
-                    &RECT {
-                        bottom: tab.bottom + px(6),
-                        ..tab
-                    },
-                    native_color(face),
+                    &face.pill,
+                    native_color(ColorSpec::System(SystemColorRole::Highlight)),
                     px(6),
                 );
-                // The strip line stays under inactive tabs only.
-                fill(
-                    dc,
-                    &RECT {
-                        top: client.bottom - 1,
-                        ..tab
-                    },
-                    native_color(face),
-                );
             }
-            if active {
-                // The selected-tab indicator: a 3-DIP accent line.
-                fill(
-                    dc,
-                    &RECT {
-                        left: tab.left + px(8),
-                        right: tab.right - px(8),
-                        top: tab.bottom - px(3),
-                        bottom: tab.bottom,
-                    },
-                    native_color(style::indicator(theme, colors)),
-                );
-            }
-            let close_hot = matches!(hot_hit, Some(TabHit::Close(i)) if i == index);
             input::paint_tab_content(
                 dc,
-                &slot,
-                title,
-                native_color(input::tab_text_color(theme, colors, active)),
-                (close_hot && theme != EffectiveTheme::HighContrast)
-                    .then(|| native_color(colors.hover)),
+                &face.slot,
+                face.title,
+                native_color(input::tab_text_color(theme, colors, face.active, face.hot)),
+                face.active || face.hot,
+                (face.close_hot && !high_contrast).then(|| native_color(colors.deck_pressed)),
                 dpi,
             );
-            if active && focus_visible && has_focus {
-                let _ = unsafe { DrawFocusRect(dc, &style::inset(&tab, px(2), px(2))) };
+            if face.active && focus_visible && has_focus {
+                let _ = unsafe { DrawFocusRect(dc, &style::inset(&face.pill, -px(1), -px(1))) };
             }
+        }
+        if let Some((line, start, end)) = thread {
+            fill(dc, &line, thread_color);
+            for node in [start, end] {
+                let size = node.right - node.left;
+                style::fill_round(dc, &node, thread_color, size);
+            }
+        }
+        if let Some(button) = &tab_paint.new_tab {
+            draw_new_tab_gdi(dc, button, &tab_paint);
         }
         if let Some(previous) = previous_font {
             unsafe { SelectObject(dc, previous) };
@@ -1670,9 +1960,456 @@ fn paint_tabs(hwnd: HWND) {
     let _ = unsafe { EndPaint(hwnd, &paint) };
 }
 
+/// One frame of the composited tab strip. A lost surface is made again
+/// on the next paint; when the surface's health changes the shell decides
+/// the band mode again (UI-47).
+fn paint_composited_tabs(hwnd: HWND, parent: HWND, faces: &[TabFace], mut p: TabPaint) {
+    let before = composition::healthy();
+    let mica = caption::band_is_mica();
+    p.mica = mica;
+    let clear = if mica {
+        windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }
+    } else {
+        render2d::color_f(p.strip)
+    };
+    let width = u32::try_from(p.client.right - p.client.left).unwrap_or(0);
+    let height = u32::try_from(p.client.bottom - p.client.top).unwrap_or(0);
+    let painted = composition::paint(hwnd, width, height, p.dpi, clear, mica, |canvas| {
+        draw_tabs_2d(canvas, faces, &p);
+    });
+    let after = composition::healthy();
+    if after != before {
+        caption::request_refresh(parent);
+    }
+    // Lost now: one more paint makes the surface again (a surface that
+    // could not be made again waits for the next repaint, no loop).
+    if painted == composition::Painted::Lost && before {
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    }
+}
+
+/// frame: with `UseIntegratedFrame` on a build that can show Mica
+/// (`frame::wants_composition`), replaces the tab strip by one made with
+/// `WS_EX_NOREDIRECTIONBITMAP` that presents through DirectComposition
+/// (phase 6c, UI-46). Runs from `chrome::install`, before the strip's
+/// handle is used anywhere else. When Direct3D, Direct2D or
+/// DirectComposition cannot be made, the ordinary strip stays (and the
+/// band stays opaque). With the setting off nothing is called.
+fn adopt_composited_tab_strip(
+    hwnd: HWND,
+    instance: HINSTANCE,
+    state: &Rc<RefCell<AppState>>,
+    setting: bool,
+) {
+    if !crate::frame::wants_composition(update_native::os_build(), setting) {
+        return;
+    }
+    let Some(old) = state
+        .try_borrow()
+        .ok()
+        .and_then(|state| state.controls)
+        .map(|c| c.tabs)
+    else {
+        return;
+    };
+    let Some(device) = composition::Device::create() else {
+        return;
+    };
+    let Ok(strip) = (unsafe {
+        CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP,
+            TAB_CLASS_NAME,
+            w!(""),
+            child_style(0),
+            0,
+            0,
+            0,
+            0,
+            Some(hwnd),
+            Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
+                1002_isize as *mut c_void,
+            )),
+            Some(instance),
+            None,
+        )
+    }) else {
+        return;
+    };
+    if !composition::attach(strip, device) {
+        let _ = unsafe { DestroyWindow(strip) };
+        return;
+    }
+    let adopted = state.try_borrow_mut().is_ok_and(|mut state| {
+        state.controls.as_mut().is_some_and(|controls| {
+            controls.tabs = strip;
+            true
+        })
+    });
+    let _ = unsafe { DestroyWindow(if adopted { old } else { strip }) };
+}
+
+/// The thread span (pixels) to paint under the selected `pill`: a change
+/// of the selected tab starts a slide from the span last painted (spec
+/// 3.9 `normal`, decelerate); without `motion` the thread jumps.
+fn thread_span(
+    hwnd: HWND,
+    selected: Option<TabId>,
+    pill: &RECT,
+    dpi: u32,
+    motion: bool,
+) -> (i32, i32) {
+    let target = tab_look::thread_span(pill, dpi);
+    let tab = selected.map(TabId::get);
+    let previous = TAB_THREAD.with(Cell::get);
+    let from = match previous {
+        // The selection moved: slide from what was on screen.
+        Some(previous) if previous.tab != tab => {
+            anim::start(
+                hwnd,
+                THREAD_KEY,
+                0.0,
+                1.0,
+                motion::NORMAL,
+                motion::DECELERATE,
+                motion,
+            );
+            previous.shown
+        }
+        Some(previous) => previous.from,
+        None => target,
+    };
+    let span = anim::value(hwnd, THREAD_KEY)
+        .filter(|_| motion)
+        .map_or(target, |progress| tab_look::slide(from, target, progress));
+    TAB_THREAD.with(|slide| {
+        slide.set(Some(ThreadSlide {
+            tab,
+            from,
+            shown: span,
+        }));
+    });
+    span
+}
+
+/// One tab as `paint_tabs` draws it.
+struct TabFace<'a> {
+    slot: RECT,
+    pill: RECT,
+    active: bool,
+    hot: bool,
+    face: Option<COLORREF>,
+    /// The hover amount (0 to 1): the tint of a hovered pill on Mica.
+    amount: f32,
+    close_hot: bool,
+    title: &'a str,
+}
+
+/// What `draw_tabs_2d` needs besides the faces (phase 6c: shared by the
+/// Direct2D paint of the redirected strip and the composition surface).
+struct TabPaint {
+    client: RECT,
+    thread: Option<(RECT, RECT, RECT)>,
+    strip: COLORREF,
+    line: COLORREF,
+    lower_stroke: COLORREF,
+    thread_color: COLORREF,
+    hover: COLORREF,
+    focus_color: COLORREF,
+    close_hover: COLORREF,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    /// The selected pill shows the keyboard focus ring.
+    focus: bool,
+    /// The new-tab button shows the keyboard focus ring (D-4).
+    new_tab_focus: bool,
+    /// The "Open file in new tab" button after the last tab (D-4).
+    new_tab: Option<NewTabFace>,
+    dpi: u32,
+    /// The surface is cleared transparent (the band shows Mica): no strip
+    /// fill and no rule, hovered pills tinted with alpha.
+    mica: bool,
+}
+
+/// The tabs through Direct2D (UI-7, UI-10): antialiased pills, DirectWrite
+/// titles, the close glyph and the focus ring. High contrast (only on the
+/// composition surface, which has no GDI path) uses system colours: the
+/// selected pill framed in WindowText, a hovered one in Highlight.
+fn draw_tabs_2d(canvas: &mut render2d::Canvas, faces: &[TabFace], p: &TabPaint) {
+    let high_contrast = p.theme == EffectiveTheme::HighContrast;
+    let radius = canvas.px(crate::theme::radius::BUTTON);
+    let one_dip = canvas.px(1);
+    if !p.mica {
+        canvas.fill(&p.client, p.strip);
+        canvas.fill(
+            &RECT {
+                top: p.client.bottom - 1,
+                ..p.client
+            },
+            p.line,
+        );
+    }
+    for face in faces {
+        if p.mica && !face.active {
+            canvas.fill_round_alpha(&face.pill, p.hover, radius, face.amount);
+        } else if let Some(fill) = face.face {
+            canvas.fill_round(&face.pill, fill, radius);
+        }
+        if face.active {
+            canvas.stroke_round(&face.pill, p.line, radius, 1);
+            if !high_contrast {
+                canvas.fill(
+                    &RECT {
+                        left: face.pill.left + radius,
+                        right: face.pill.right - radius,
+                        top: face.pill.bottom - 1,
+                        bottom: face.pill.bottom,
+                    },
+                    p.lower_stroke,
+                );
+            }
+        } else if high_contrast && face.hot {
+            canvas.stroke_round(
+                &face.pill,
+                native_color(ColorSpec::System(SystemColorRole::Highlight)),
+                radius,
+                1,
+            );
+        }
+        let text = native_color(input::tab_text_color(
+            p.theme,
+            p.colors,
+            face.active,
+            face.hot,
+        ));
+        input::paint_tab_content_2d(
+            canvas,
+            &face.slot,
+            face.title,
+            text,
+            face.active,
+            face.active || face.hot,
+            (face.close_hot && !high_contrast).then_some(p.close_hover),
+            p.dpi,
+        );
+        if face.active && p.focus {
+            // 2 DIPs wide, 1 DIP outside the pill.
+            let outset = one_dip + canvas.px(crate::theme::metrics::FOCUS_RING);
+            canvas.focus_ring(
+                &style::inset(&face.pill, -outset, -outset),
+                p.focus_color,
+                radius + outset,
+            );
+        }
+    }
+    if let Some((line, start, end)) = p.thread {
+        let round = (line.bottom - line.top) / 2;
+        canvas.fill_round(&line, p.thread_color, round.max(1));
+        for node in [start, end] {
+            let size = node.right - node.left;
+            canvas.fill_round(&node, p.thread_color, size / 2 + 1);
+        }
+    }
+    if let Some(button) = &p.new_tab {
+        draw_new_tab_2d(canvas, button, p);
+    }
+}
+
+/// The "Open file in new tab" button (D-4, UI-56) as `paint_tabs` draws
+/// it: the 44-DIP target after the last tab and its 32-DIP face.
+#[derive(Clone, Copy)]
+struct NewTabFace {
+    slot: RECT,
+    face: RECT,
+    /// The hover amount (0 to 1, the `fast` fade).
+    amount: f32,
+    hot: bool,
+    pressed: bool,
+}
+
+/// The animation clock key of the new-tab button's hover fade.
+const NEW_TAB_HOVER_KEY: u64 = 2;
+
+/// The new-tab button for this paint, with its hover fade (spec 3.9
+/// `fast`; out at 0.6 times, accelerate). `None` when it does not fit.
+fn new_tab_face(
+    hwnd: HWND,
+    slot: Option<(i32, i32)>,
+    height: i32,
+    hot_x: Option<i32>,
+    dpi: u32,
+    motion: bool,
+) -> Option<NewTabFace> {
+    let Some((left, right)) = slot else {
+        NEW_TAB_HOVER_SHOWN.with(|shown| shown.set(false));
+        return None;
+    };
+    let slot = RECT {
+        left,
+        top: 0,
+        right,
+        bottom: height,
+    };
+    let hot = hot_x.is_some_and(|x| x >= left && x < right);
+    if NEW_TAB_HOVER_SHOWN.with(|shown| shown.replace(hot)) != hot {
+        let (from, to, duration, curve) = if hot {
+            (0.0, 1.0, motion::FAST, motion::DECELERATE)
+        } else {
+            (1.0, 0.0, motion::exit(motion::FAST), motion::ACCELERATE)
+        };
+        anim::start(hwnd, NEW_TAB_HOVER_KEY, from, to, duration, curve, motion);
+    }
+    let amount = anim::value(hwnd, NEW_TAB_HOVER_KEY)
+        .filter(|_| motion)
+        .unwrap_or(if hot { 1.0 } else { 0.0 });
+    Some(NewTabFace {
+        slot,
+        face: tab_look::new_tab_face(&slot, dpi),
+        amount,
+        hot,
+        pressed: input::new_tab_pressed() && hot,
+    })
+}
+
+/// The new-tab button through Direct2D: a `deck_hover` face faded in on
+/// hover (`deck_pressed` pressed; alpha on Mica), the `E710` glyph in
+/// `text`, and the 2-DIP `primary` focus ring. High contrast: a Highlight
+/// frame on hover, the glyph in ButtonText.
+fn draw_new_tab_2d(canvas: &mut render2d::Canvas, button: &NewTabFace, p: &TabPaint) {
+    let high_contrast = p.theme == EffectiveTheme::HighContrast;
+    let radius = canvas.px(crate::theme::radius::BUTTON);
+    if high_contrast {
+        if button.hot || button.pressed {
+            canvas.stroke_round(
+                &button.face,
+                native_color(ColorSpec::System(SystemColorRole::Highlight)),
+                radius,
+                1,
+            );
+        }
+    } else if button.pressed {
+        canvas.fill_round(&button.face, p.close_hover, radius);
+    } else if p.mica {
+        canvas.fill_round_alpha(&button.face, p.hover, radius, button.amount);
+    } else if button.amount > 0.0 {
+        canvas.fill_round(
+            &button.face,
+            tab_look::mix(p.strip, p.hover, button.amount),
+            radius,
+        );
+    }
+    canvas.glyph(
+        '\u{E710}',
+        &button.face,
+        native_color(p.colors.text),
+        crate::theme::type_scale::ICON.size,
+    );
+    if p.new_tab_focus {
+        let outset = canvas.px(1);
+        canvas.focus_ring(
+            &style::inset(&button.face, -outset, -outset),
+            p.focus_color,
+            radius + outset,
+        );
+    }
+}
+
+/// The new-tab button without Direct2D: the face, a plus drawn with two
+/// bars, and a dotted focus rectangle.
+fn draw_new_tab_gdi(dc: HDC, button: &NewTabFace, p: &TabPaint) {
+    let high_contrast = p.theme == EffectiveTheme::HighContrast;
+    let px = |value: u32| i32::try_from(chrome::dip(value, p.dpi)).unwrap_or(0);
+    if high_contrast {
+        if button.hot || button.pressed {
+            style::frame_round(
+                dc,
+                &button.face,
+                native_color(ColorSpec::System(SystemColorRole::Highlight)),
+                px(6),
+            );
+        }
+    } else if button.pressed {
+        style::fill_round(dc, &button.face, p.close_hover, px(6));
+    } else if button.amount > 0.0 {
+        style::fill_round(
+            dc,
+            &button.face,
+            tab_look::mix(p.strip, p.hover, button.amount),
+            px(6),
+        );
+    }
+    let glyph = native_color(p.colors.text);
+    let cx = (button.face.left + button.face.right) / 2;
+    let cy = (button.face.top + button.face.bottom) / 2;
+    let arm = px(6);
+    let half = (px(1) / 2).max(0);
+    let bar = px(1).max(1);
+    fill(
+        dc,
+        &RECT {
+            left: cx - arm,
+            top: cy - half,
+            right: cx + arm,
+            bottom: cy - half + bar,
+        },
+        glyph,
+    );
+    fill(
+        dc,
+        &RECT {
+            left: cx - half,
+            top: cy - arm,
+            right: cx - half + bar,
+            bottom: cy + arm,
+        },
+        glyph,
+    );
+    if p.new_tab_focus {
+        let _ = unsafe { DrawFocusRect(dc, &style::inset(&button.face, -px(1), -px(1))) };
+    }
+}
+
+/// Keeps the new-tab button's tooltip on its slot (the strip's own tool,
+/// `toolbar::add_new_tab_tool`).
+fn update_new_tab_tool(strip: HWND, slot: &RECT) {
+    let previous = NEW_TAB_TOOL_RECT.with(|shown| shown.replace(Some(*slot)));
+    if previous != Some(*slot) {
+        toolbar::move_new_tab_tool(strip, slot);
+    }
+}
+
+/// The thread's slide state: the selected tab it marks, where the running
+/// slide started and the span last painted.
+#[derive(Clone, Copy)]
+struct ThreadSlide {
+    tab: Option<u64>,
+    from: (i32, i32),
+    shown: (i32, i32),
+}
+
+/// The animation clock key of the thread slide.
+const THREAD_KEY: u64 = 1;
+
+/// The animation clock key of a tab's hover fade.
+fn hover_key(tab: TabId) -> u64 {
+    (1 << 40) | tab.get()
+}
+
 thread_local! {
     /// The pointer's x in the tab strip while it is over it (hover).
     static TAB_HOT: Cell<Option<i32>> = const { Cell::new(None) };
+    /// The tab painted as hovered last time (for the hover fades).
+    static TAB_HOVER_SHOWN: Cell<Option<TabId>> = const { Cell::new(None) };
+    /// The thread's slide between selected tabs.
+    static TAB_THREAD: Cell<Option<ThreadSlide>> = const { Cell::new(None) };
+    /// The new-tab button was painted as hovered last time (D-4).
+    static NEW_TAB_HOVER_SHOWN: Cell<bool> = const { Cell::new(false) };
+    /// The new-tab button's tooltip rectangle last set (D-4).
+    static NEW_TAB_TOOL_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
 }
 
 /// Tracks the pointer over the tab strip for the hover look. Reads no
@@ -1764,6 +2501,11 @@ fn execute_command(hwnd: HWND, command: ShellCommand) -> bool {
         let active = portable.borrow().active_tab();
         return active.is_some_and(|active| input::close_tab(hwnd, active));
     }
+    // split: F6 from the left document goes to the right document first.
+    if command == ShellCommand::CycleFocus && split::cycle_into_right_pane(&state) {
+        refresh_tabs(&state, None);
+        return true;
+    }
     let previous = portable.borrow().active_tab();
     let applied = portable.borrow_mut().apply_command(command);
     if !applied {
@@ -1785,6 +2527,10 @@ fn execute_command(hwnd: HWND, command: ShellCommand) -> bool {
         if focus == FocusSurface::Document {
             // Logical Document focus lives inside the active WebView.
             let moved = focus_document(&state);
+            // split: the left document is entered first.
+            if moved {
+                split::entered_documents(&state);
+            }
             if !moved && let Some(controls) = controls {
                 let _ = unsafe { SetFocus(Some(controls.tabs)) };
             }
@@ -1860,10 +2606,11 @@ fn select_tab_at(hwnd: HWND, x: i32) {
     if count == 0 {
         return;
     }
-    let width = tabs_extent(
+    let width = accessibility::tab_row_extent(
         i32::try_from(width).unwrap_or(i32::MAX),
         count,
         i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
+        i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44),
     );
     let index = (0..count)
         .find(|index| tab_slot(width, count, *index).is_some_and(|(_, right)| x < right))
@@ -1965,6 +2712,8 @@ fn refresh_tabs(state: &Rc<RefCell<AppState>>, newly_selected: Option<TabId>) {
         a11y.notify_selected(id);
     }
     if newly_selected.is_some() {
+        // split: the selected tab shows in the left pane.
+        split::entered_documents(state);
         // A notice concerned the previous view.
         let _ = crate::reentry::write(state, |state| {
             state.notice = None;
@@ -2023,7 +2772,10 @@ fn poll_webview(hwnd: HWND) {
         active.filter(|_| active_loaded).into_iter().collect()
     };
     let accelerators = session.drain_accelerators();
+    // split: which pane the reader clicked or tabbed into.
+    let focused_tabs = session.drain_focused_tabs();
     restore_session(&state, session);
+    split::focus_gained(&state, &focused_tabs);
     {
         let mut state = state.borrow_mut();
         for (tab_id, failure) in &tab_failures {
@@ -2199,6 +2951,88 @@ fn signal_once(slot: &mut Option<HANDLE>, signaled: &mut bool) {
     }
 }
 
+/// The keys of the shell window's layout transitions (UI-58).
+const FIND_REVEAL_KEY: u64 = 1;
+const SIDEBAR_REVEAL_KEY: u64 = 2;
+
+thread_local! {
+    /// The find bar and sidebar visibility of the last layout.
+    static LAYOUT_SHOWN: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
+}
+
+/// The layout's share of the find bar and the sidebar while they move.
+struct LayoutMotion {
+    find_bar_reveal: u8,
+    sidebar_visible: bool,
+    sidebar_reveal: u8,
+}
+
+/// The find bar reveal (0 to 44 DIPs) and the sidebar show and hide
+/// (spec 3.9 `slow`, UI-58): a change of either starts a transition of the
+/// shell window's clock; each tick lays the shell out again. Without
+/// motion the final layout comes at once.
+fn layout_motion(hwnd: HWND, find_bar: bool, sidebar: bool) -> LayoutMotion {
+    let previous = LAYOUT_SHOWN.with(|shown| shown.replace(Some((find_bar, sidebar))));
+    let allowed = anim::allowed();
+    if let Some((was_find_bar, was_sidebar)) = previous {
+        if find_bar && !was_find_bar {
+            anim::start(
+                hwnd,
+                FIND_REVEAL_KEY,
+                0.0,
+                1.0,
+                motion::SLOW,
+                motion::DECELERATE,
+                allowed,
+            );
+        } else if !find_bar && was_find_bar {
+            // Hidden at once: no transition.
+            anim::start(
+                hwnd,
+                FIND_REVEAL_KEY,
+                1.0,
+                1.0,
+                motion::SLOW,
+                motion::DECELERATE,
+                false,
+            );
+        }
+        if sidebar != was_sidebar {
+            let target = if sidebar { 1.0 } else { 0.0 };
+            let from = anim::value(hwnd, SIDEBAR_REVEAL_KEY).unwrap_or(1.0 - target);
+            let (duration, curve) = if sidebar {
+                (motion::SLOW, motion::DECELERATE)
+            } else {
+                (motion::exit(motion::SLOW), motion::ACCELERATE)
+            };
+            anim::start(
+                hwnd,
+                SIDEBAR_REVEAL_KEY,
+                from,
+                target,
+                duration,
+                curve,
+                allowed,
+            );
+        }
+    }
+    let percent = |amount: f32| (amount.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let find_bar_reveal = anim::value(hwnd, FIND_REVEAL_KEY).map_or(100, percent);
+    match anim::value(hwnd, SIDEBAR_REVEAL_KEY) {
+        // Sliding in or out: the sidebar is laid out at its share.
+        Some(amount) => LayoutMotion {
+            find_bar_reveal,
+            sidebar_visible: true,
+            sidebar_reveal: percent(amount),
+        },
+        None => LayoutMotion {
+            find_bar_reveal,
+            sidebar_visible: sidebar,
+            sidebar_reveal: 100,
+        },
+    }
+}
+
 fn reflow(hwnd: HWND, dpi: u32) {
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
@@ -2231,27 +3065,45 @@ fn reflow(hwnd: HWND, dpi: u32) {
     let (sidebar_width, diagnostics_open) = state.borrow().chrome.layout_inputs();
     let breadcrumb_open = state.borrow().chrome.breadcrumb_visible();
     let app = portable.borrow();
+    let motion = layout_motion(hwnd, app.find_bar_visible(), app.sidebar_visible());
     let layout = ShellLayout::compute(
         ShellLayoutRequest::new(
             client.right.max(0) as u32,
             client.bottom.max(0) as u32,
             actual_dpi,
         )
-        .with_sidebar_visible(app.sidebar_visible())
+        .with_sidebar_visible(motion.sidebar_visible)
+        .with_sidebar_reveal(motion.sidebar_reveal)
         .with_find_bar_visible(app.find_bar_visible())
+        .with_find_bar_reveal(motion.find_bar_reveal)
         .with_sidebar_width(sidebar_width)
         .with_diagnostics_visible(diagnostics_open)
-        .with_breadcrumb_visible(breadcrumb_open),
+        .with_breadcrumb_visible(breadcrumb_open)
+        // frame: the title band holds the tabs in the integrated frame.
+        .with_title_band(caption::integrated()),
     );
     drop(app);
+    caption::set_band(hwnd, layout.title_band, actual_dpi);
+    let status_parts =
+        crate::layout::status_parts(layout.status_bar, actual_dpi, crate::zoom::percent() != 100);
+    // A narrow bar hides the meter and its "18%" label: the status text
+    // then paints the percent read itself.
+    let meter_changed = status_paint::set_meter_shown(
+        status_parts.meter.width > 0 && status_parts.meter.height > 0,
+    );
     BANDS.with(|bands| {
-        bands.set([
-            layout.command_bar,
-            layout.sidebar,
-            layout.find_bar,
-            layout.status_bar,
-            layout.breadcrumb,
-        ]);
+        bands.set(Bands {
+            command: layout.command_bar,
+            sidebar: layout.sidebar,
+            find: layout.find_bar,
+            status: layout.status_bar,
+            breadcrumb: layout.breadcrumb,
+            diagnostics: layout.diagnostics,
+            sheet: layout.sheet,
+            rows: layout.sheet_rows(),
+            status_parts,
+            dpi: actual_dpi,
+        });
     });
     // The shell window's own bands (command bar, pane, status) move too.
     let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
@@ -2261,9 +3113,12 @@ fn reflow(hwnd: HWND, dpi: u32) {
             (c.tabs, layout.tab_strip),
             (c.sidebar, layout.sidebar),
             (c.find, layout.find_bar),
-            (c.status, status_text_rect(layout.status_bar, actual_dpi)),
+            (c.status, status_parts.text),
         ] {
             move_child(window, rect);
+        }
+        if meter_changed {
+            let _ = unsafe { InvalidateRect(Some(c.status), None, true) };
         }
         let _ = unsafe {
             ShowWindow(
@@ -2287,14 +3142,14 @@ fn reflow(hwnd: HWND, dpi: u32) {
         };
     }
     input::layout_find_bar(&state, layout.find_bar, actual_dpi);
+    // split: one pane, or the two pane windows and the divider.
+    let placement = split::place(hwnd, &state, layout.webview, actual_dpi);
     if let Some(mut session) = take_session(&state) {
-        let b = layout.webview;
-        let _ = session.set_viewport(ViewportBounds {
-            left: b.x as i32,
-            top: b.y as i32,
-            right: b.right() as i32,
-            bottom: b.bottom() as i32,
-        });
+        let _ = session.set_placement(
+            placement.primary_parent,
+            placement.primary,
+            placement.secondary,
+        );
         restore_session(&state, session);
     }
     let a11y = state.borrow().accessibility.clone();
@@ -2305,19 +3160,6 @@ fn reflow(hwnd: HWND, dpi: u32) {
     chrome::layout_children(hwnd, &layout);
     // runtime: the missing-runtime state fills the document area.
     runtime::layout(&state, layout.webview, actual_dpi);
-}
-
-/// The status text inside the status bar: 12 DIPs in from each side, below
-/// the bar's one-pixel top line (painted by the shell window).
-fn status_text_rect(bar: PixelRect, dpi: u32) -> PixelRect {
-    let inset = chrome::dip(12, dpi).min(bar.width / 2);
-    let line = u32::from(bar.height > 0);
-    PixelRect {
-        x: bar.x.saturating_add(inset),
-        y: bar.y.saturating_add(line),
-        width: bar.width.saturating_sub(inset.saturating_mul(2)),
-        height: bar.height.saturating_sub(line),
-    }
 }
 
 fn move_child(hwnd: HWND, b: PixelRect) {
@@ -2348,10 +3190,16 @@ fn update_theme(hwnd: HWND) {
         (state.portable.borrow().theme(), state.controls)
     };
     let theme = resolve_theme(preference, system_prefers_dark(), high_contrast());
+    // frame: high contrast turns the integrated frame classic before the
+    // native menu bar returns; leaving it turns the frame integrated after
+    // the menu bar went (below).
+    let contrast = theme == EffectiveTheme::HighContrast;
+    let mut frame_changed = contrast && caption::sync(hwnd, true);
     let brushes = ThemeBrushes::for_theme(theme);
     let previous = {
         let mut state = state.borrow_mut();
         state.theme = theme;
+        dialog_look::set_theme(theme);
         std::mem::replace(&mut state.brushes, brushes)
     };
     // Controls may still hold the old brush until they repaint below; it is
@@ -2362,7 +3210,7 @@ fn update_theme(hwnd: HWND) {
         apply_control_themes(c, theme);
     }
     if let Some(mut session) = take_session(&state) {
-        let _ = session.set_background(webview_color(palette(theme).background));
+        let _ = session.set_background(webview_color(palette(theme).sheet));
         restore_session(&state, session);
     }
     if let Some(c) = controls {
@@ -2372,6 +3220,18 @@ fn update_theme(hwnd: HWND) {
     }
     // chrome: tree colors and control visual styles.
     chrome::theme_changed(&state);
+    // split: the pane bands and the divider.
+    split::theme_changed(&state);
+    if !contrast {
+        frame_changed = caption::sync(hwnd, false);
+    }
+    if frame_changed {
+        // The caption colours follow the frame now in use (the integrated
+        // frame resets them to the system defaults).
+        apply_window_theme(hwnd, theme);
+        chrome::reorder_controls(hwnd);
+        reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
+    }
 }
 
 /// GDI brushes for dark-theme standard controls, deleted on drop.
@@ -2388,8 +3248,8 @@ impl ThemeBrushes {
             return None;
         }
         let colors = palette(theme);
-        let control_color = native_color(colors.surface);
-        let background_color = native_color(colors.background);
+        let control_color = native_color(colors.sheet);
+        let background_color = native_color(colors.deck);
         let control = unsafe { CreateSolidBrush(control_color) };
         let background = unsafe { CreateSolidBrush(background_color) };
         if control.is_invalid() || background.is_invalid() {
@@ -2455,16 +3315,16 @@ fn draw_command_button(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
     let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
     let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
     let (face, text) = if pressed {
-        (colors.accent_pressed, colors.on_accent)
+        (colors.deck_pressed, colors.text)
     } else if disabled {
-        (colors.surface, colors.text_disabled)
+        (colors.sheet, colors.text_tertiary)
     } else {
-        (colors.elevated, colors.text)
+        (colors.sheet, colors.text)
     };
     let dc = item.hDC;
     let rect = item.rcItem;
     fill(dc, &rect, native_color(face));
-    let border = unsafe { CreateSolidBrush(native_color(colors.border)) };
+    let border = unsafe { CreateSolidBrush(native_color(colors.stroke_strong)) };
     if !border.is_invalid() {
         unsafe {
             FrameRect(dc, &rect, border);
@@ -2507,11 +3367,71 @@ fn themed_control_brush(hwnd: HWND, dc: HDC) -> Option<HBRUSH> {
     Some(brushes.control)
 }
 
+const NO_RECT: PixelRect = PixelRect {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+};
+
+/// The last layout's bands, for painting the shell window's own background
+/// (`WM_ERASEBKGND`): the deck, the sheet rows, the status bar parts.
+#[derive(Clone, Copy, Debug)]
+struct Bands {
+    command: PixelRect,
+    sidebar: PixelRect,
+    find: PixelRect,
+    status: PixelRect,
+    breadcrumb: PixelRect,
+    diagnostics: PixelRect,
+    sheet: PixelRect,
+    /// The rows above the WebView inside the sheet.
+    rows: PixelRect,
+    status_parts: crate::layout::StatusParts,
+    /// The chrome DPI of the layout.
+    dpi: u32,
+}
+
+impl Bands {
+    const EMPTY: Self = Self {
+        command: NO_RECT,
+        sidebar: NO_RECT,
+        find: NO_RECT,
+        status: NO_RECT,
+        breadcrumb: NO_RECT,
+        diagnostics: NO_RECT,
+        sheet: NO_RECT,
+        rows: NO_RECT,
+        status_parts: crate::layout::StatusParts {
+            text: NO_RECT,
+            meter: NO_RECT,
+            percent: NO_RECT,
+            zoom: NO_RECT,
+        },
+        dpi: 96,
+    };
+}
+
+/// What the shell window paints from the reading state: the status bar's
+/// reading-progress meter and the document header's scrolled hairline
+/// (spec 5.6, 5.9). Updated by `refresh_status`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct SheetMarks {
+    /// Percent read of the document the reader works in; `None` hides the
+    /// meter (no scroll report yet, rendering, a failed render).
+    meter: Option<u8>,
+    /// The document is scrolled: the header shows its bottom hairline.
+    scrolled: bool,
+}
+
 thread_local! {
-    /// The last layout's command bar, sidebar, find bar, status bar and
-    /// breadcrumb row, for painting the shell window's own background
-    /// (`WM_ERASEBKGND`).
-    static BANDS: Cell<[PixelRect; 5]> = const { Cell::new([PixelRect { x: 0, y: 0, width: 0, height: 0 }; 5]) };
+    static BANDS: Cell<Bands> = const { Cell::new(Bands::EMPTY) };
+    static MARKS: Cell<SheetMarks> = const {
+        Cell::new(SheetMarks {
+            meter: None,
+            scrolled: false,
+        })
+    };
 }
 
 fn to_rect(rect: PixelRect) -> RECT {
@@ -2523,16 +3443,117 @@ fn to_rect(rect: PixelRect) -> RECT {
     }
 }
 
-/// Paints the shell window's background in every theme: the page color,
-/// the command bar and the find bar on the surface color with a one-pixel
-/// line below (.NET command grid `BorderThickness="0,0,0,1"`), the sidebar
-/// on its pane color, and the status bar on the surface with a line above.
-/// High contrast uses system colors only.
+/// Repaints the sheet rows above the document (find field, document
+/// header, diagnostics card) and the controls on them.
+pub(super) fn invalidate_sheet_rows(hwnd: HWND) {
+    redraw_band(hwnd, BANDS.with(Cell::get).rows);
+}
+
+/// Repaints `band` of the shell window and the child controls over it
+/// (the shell window does not clip its children, so they repaint after it).
+fn redraw_band(hwnd: HWND, band: PixelRect) {
+    use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow};
+    if band.width == 0 || band.height == 0 {
+        return;
+    }
+    let rect = to_rect(band);
+    // SAFETY: a repaint request for this thread's own window; the rectangle
+    // is a live local.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(hwnd),
+            Some(&rect),
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        )
+    };
+}
+
+/// Repaints the reading-progress meter only: its track with the node's
+/// overhang, over the status bar's height. The status text control (1005)
+/// sits beside the meter, so it is neither erased nor redrawn and does not
+/// flicker while the reader scrolls. The shell window paints the meter in
+/// `WM_ERASEBKGND`, so the request keeps `RDW_ERASE` for that rectangle;
+/// `RDW_NOCHILDREN` keeps every child control out of it.
+fn redraw_meter(hwnd: HWND, bands: &Bands) {
+    use windows::Win32::Graphics::Gdi::{RDW_ERASE, RDW_INVALIDATE, RDW_NOCHILDREN, RedrawWindow};
+    let Some(rect) = meter_rect(bands) else {
+        return;
+    };
+    // SAFETY: a repaint request for this thread's own window; the rectangle
+    // is a live local.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(hwnd),
+            Some(&rect),
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_NOCHILDREN,
+        )
+    };
+}
+
+/// The pixels the meter can paint: its track widened by one node on each
+/// side (the node overhangs the track ends) and its percent label (UI-32),
+/// over the status bar's height. `None` when the bar has no meter.
+fn meter_rect(bands: &Bands) -> Option<RECT> {
+    let meter = bands.status_parts.meter;
+    if meter.width == 0 || meter.height == 0 || bands.status.height == 0 {
+        return None;
+    }
+    let node = render2d::px(Dip::METER_NODE.0, bands.dpi);
+    let track = to_rect(meter);
+    let status = to_rect(bands.status);
+    Some(RECT {
+        left: (track.left - node).max(status.left),
+        top: status.top,
+        right: (track.right + node)
+            .max(to_rect(bands.status_parts.percent).right)
+            .min(status.right),
+        bottom: status.bottom,
+    })
+}
+
+/// `refresh_status`: the meter and the header hairline follow the reading
+/// state; their bands repaint when they changed.
+fn update_sheet_marks(hwnd: Option<HWND>, marks: SheetMarks) {
+    let previous = MARKS.with(|cell| cell.replace(marks));
+    let Some(hwnd) = hwnd.filter(|_| previous != marks) else {
+        return;
+    };
+    let bands = BANDS.with(Cell::get);
+    if previous.meter != marks.meter {
+        redraw_meter(hwnd, &bands);
+    }
+    if previous.scrolled != marks.scrolled {
+        redraw_band(hwnd, bands.breadcrumb);
+    }
+}
+
+/// Paints the shell window's background in every theme (UI-1, UI-14): the
+/// deck behind everything (command bar, sidebar, status bar, the margin
+/// left of the sheet), the sheet rows (find bar with its hairline, the
+/// document header with a hairline only while the document is scrolled,
+/// the diagnostics card), the find field frame, the sheet's rounded
+/// top-left corner, and the status bar's reading-progress meter and zoom
+/// text. Direct2D draws the rounded parts and the text outside high
+/// contrast, with a GDI fallback; high contrast uses system colours only
+/// (GDI).
 fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     let Some(state) = (unsafe { app_state_handle(hwnd) }) else {
         return false;
     };
-    let Ok(theme) = state.try_borrow().map(|state| state.theme) else {
+    let Ok((theme, severity, sidebar_shown, fonts, find)) = state.try_borrow().map(|state| {
+        (
+            state.theme,
+            state.chrome.diagnostic_severity(),
+            state
+                .portable
+                .try_borrow()
+                .is_ok_and(|app| app.sidebar_visible()),
+            state.chrome.paint_fonts(),
+            state.controls.map(|c| c.find),
+        )
+    }) else {
         return false;
     };
     let mut client = RECT::default();
@@ -2541,22 +3562,41 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
     }
     let colors = palette(theme);
     let high_contrast = theme == EffectiveTheme::HighContrast;
-    let (page, bar, line) = if high_contrast {
+    let (page, bar, sheet, line) = if high_contrast {
         (
+            ColorSpec::System(SystemColorRole::Window),
             ColorSpec::System(SystemColorRole::Window),
             ColorSpec::System(SystemColorRole::Window),
             ColorSpec::System(SystemColorRole::WindowText),
         )
     } else {
-        (colors.background, colors.surface, colors.border)
+        (colors.deck, colors.deck, colors.sheet, colors.hairline)
     };
     let sidebar = style::sidebar_colors(theme, colors);
-    let [command, side, find, status, breadcrumb] = BANDS.with(Cell::get);
+    let bands = BANDS.with(Cell::get);
+    let marks = MARKS.with(Cell::get);
     fill(dc, &client, native_color(page));
-    for band in [command, find, breadcrumb] {
+    // frame: on the Mica band the band is black, alpha 0: the backdrop
+    // shows through the extended frame (phase 6c, UI-45).
+    if caption::band_is_mica() {
+        let (band, _) = caption::band();
         if band.height > 0 {
+            fill(dc, &to_rect(band), COLORREF(0));
+        }
+    }
+    // The command bar has no rule below it (UI-8): it is one deck with
+    // the tab strip under it.
+    if bands.command.height > 0 {
+        fill(dc, &to_rect(bands.command), native_color(bar));
+    }
+    if bands.rows.height > 0 {
+        fill(dc, &to_rect(bands.rows), native_color(sheet));
+    }
+    // The find bar always has a hairline under it; the document header
+    // only while the document is scrolled (spec 5.6, 5.7).
+    for (band, ruled) in [(bands.find, true), (bands.breadcrumb, marks.scrolled)] {
+        if band.height > 0 && ruled {
             let rect = to_rect(band);
-            fill(dc, &rect, native_color(bar));
             fill(
                 dc,
                 &RECT {
@@ -2567,22 +3607,341 @@ fn erase_themed_background(hwnd: HWND, dc: HDC) -> bool {
             );
         }
     }
-    if side.width > 0 {
-        fill(dc, &to_rect(side), native_color(sidebar.background));
-    }
-    if status.height > 0 {
-        let rect = to_rect(status);
-        fill(dc, &rect, native_color(bar));
+    if bands.sidebar.width > 0 {
         fill(
             dc,
-            &RECT {
-                bottom: rect.top + 1,
-                ..rect
-            },
-            native_color(line),
+            &to_rect(bands.sidebar),
+            native_color(sidebar.background),
         );
     }
+    // The status bar is on the deck, with no rule above it (spec 5.9).
+    if bands.status.height > 0 {
+        fill(dc, &to_rect(bands.status), native_color(bar));
+    }
+    let focused = find.is_some_and(|find| unsafe { GetFocus() } == find);
+    paint_find_field(dc, &bands, theme, colors, focused, fonts.glyph);
+    if bands.sidebar.width > 0 {
+        sidebar::paint_filter_field(dc, theme, colors, fonts.glyph);
+    }
+    diagnostics::paint_card(
+        dc,
+        bands.diagnostics,
+        theme,
+        diagnostics::card_colors(theme, colors, severity),
+        bands.dpi,
+    );
+    let left = if sidebar_shown {
+        sidebar.background
+    } else {
+        colors.deck
+    };
+    paint_sheet_corner(dc, &bands, theme, colors, left);
+    paint_status_marks(dc, &bands, marks, theme, colors, fonts.caption);
     true
+}
+
+/// The find field (spec 5.7): a 32-DIP frame with `radius::CONTROL`
+/// corners and a `stroke_strong` border (a 2-DIP `primary` ring while the
+/// box has the focus), and the search glyph `E721` before the box.
+fn paint_find_field(
+    dc: HDC,
+    bands: &Bands,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    focused: bool,
+    glyph_font: Option<windows::Win32::Graphics::Gdi::HFONT>,
+) {
+    use crate::theme::{radius, type_scale};
+    if bands.find.height == 0 {
+        return;
+    }
+    let dpi = bands.dpi;
+    let geometry = crate::find::FindBarGeometry::compute(bands.find, dpi);
+    if geometry.field.width == 0 || geometry.field.height == 0 {
+        return;
+    }
+    let field = to_rect(geometry.field);
+    let glyph_box = to_rect(geometry.glyph);
+    let radius = render2d::px(radius::CONTROL, dpi);
+    let ring = render2d::px(crate::theme::metrics::FOCUS_RING, dpi);
+    const SEARCH: char = '\u{E721}';
+    if theme == EffectiveTheme::HighContrast {
+        use SystemColorRole as S;
+        let window = native_color(ColorSpec::System(S::Window));
+        let (frame, width) = if focused {
+            (native_color(ColorSpec::System(S::Highlight)), ring)
+        } else {
+            (native_color(ColorSpec::System(S::WindowText)), 1)
+        };
+        fill(dc, &field, window);
+        for step in 0..width.max(1) {
+            style::frame_round(dc, &style::inset(&field, step, step), frame, radius);
+        }
+        paint_gdi_glyph(
+            dc,
+            SEARCH,
+            &glyph_box,
+            native_color(ColorSpec::System(S::WindowText)),
+            glyph_font,
+        );
+        return;
+    }
+    let (border, width) = if focused {
+        (colors.primary, ring)
+    } else {
+        (colors.stroke_strong, 1)
+    };
+    let painted = render2d::enabled(theme)
+        && render2d::paint(dc, &field, dpi, |canvas| {
+            canvas.fill(&field, native_color(colors.sheet));
+            canvas.stroke_round(&field, native_color(border), radius, width);
+            canvas.glyph(
+                SEARCH,
+                &glyph_box,
+                native_color(colors.text_secondary),
+                type_scale::ICON_SMALL.size + 2,
+            );
+        });
+    if !painted {
+        fill(dc, &field, native_color(colors.sheet));
+        for step in 0..width.max(1) {
+            style::frame_round(
+                dc,
+                &style::inset(&field, step, step),
+                native_color(border),
+                radius,
+            );
+        }
+        paint_gdi_glyph(
+            dc,
+            SEARCH,
+            &glyph_box,
+            native_color(colors.text_secondary),
+            glyph_font,
+        );
+    }
+}
+
+/// One centred icon glyph with GDI (the fallback and high-contrast paths).
+fn paint_gdi_glyph(
+    dc: HDC,
+    glyph: char,
+    rect: &RECT,
+    color: COLORREF,
+    font: Option<windows::Win32::Graphics::Gdi::HFONT>,
+) {
+    let Some(font) = font else {
+        return;
+    };
+    let mut text: Vec<u16> = glyph.to_string().encode_utf16().collect();
+    let mut area = *rect;
+    // SAFETY: the DC belongs to this WM_ERASEBKGND; the previous font is
+    // selected back.
+    unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        let previous = SelectObject(dc, HGDIOBJ(font.0));
+        style::draw_text(
+            dc,
+            &mut text,
+            &mut area,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        SelectObject(dc, previous);
+    }
+}
+
+/// The sheet's rounded top-left corner (spec 4.1, 3.8 E1): an 8-DIP
+/// quarter circle of the sheet over `left` (the deck or the sidebar) with a
+/// one-pixel `hairline` arc that meets the tab strip's bottom line. Drawn
+/// only when a sheet row (find bar, header or diagnostics) is the sheet's
+/// top: the WebView window is rectangular. Direct2D only: without it, and
+/// in high contrast (deck and sheet are both Window), the corner stays
+/// square.
+fn paint_sheet_corner(
+    dc: HDC,
+    bands: &Bands,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    left: ColorSpec,
+) {
+    if bands.rows.height == 0 || bands.sheet.width == 0 || !render2d::enabled(theme) {
+        return;
+    }
+    let dpi = bands.dpi;
+    let radius = i32::try_from(
+        Dip::SHEET_RADIUS
+            .to_pixels(dpi)
+            .min(bands.rows.height)
+            .min(bands.sheet.width),
+    )
+    .unwrap_or(0);
+    if radius <= 1 {
+        return;
+    }
+    let sheet = to_rect(bands.sheet);
+    let corner = RECT {
+        left: sheet.left,
+        top: sheet.top,
+        right: sheet.left + radius,
+        bottom: sheet.top + radius,
+    };
+    // The arc's shape starts one pixel above and left of the sheet, so the
+    // hairline runs into the tab strip's line; the corner box clips it.
+    let outer = RECT {
+        left: sheet.left - 1,
+        top: sheet.top - 1,
+        right: sheet.left - 1 + radius * 4,
+        bottom: sheet.top - 1 + radius * 4,
+    };
+    let inner = style::inset(&outer, 1, 1);
+    let _ = render2d::paint(dc, &corner, dpi, |canvas| {
+        canvas.fill(&corner, native_color(left));
+        canvas.fill_round(&outer, native_color(colors.hairline), radius);
+        canvas.fill_round(&inner, native_color(colors.sheet), radius - 1);
+    });
+}
+
+/// The status bar's reading-progress meter, its percent label and the
+/// interface zoom text (spec 5.9, UI-32): a 96 x 4-DIP pill track in
+/// `hairline`, the read share in `thread` with a 6-DIP node at its end;
+/// "18%" 8 DIPs right of it and "150%" (when the zoom is not 100 %) in
+/// `caption` `text_secondary`. High contrast: a one-pixel WindowText track with
+/// a Highlight fill, no node (spec 3.5).
+fn paint_status_marks(
+    dc: HDC,
+    bands: &Bands,
+    marks: SheetMarks,
+    theme: EffectiveTheme,
+    colors: crate::theme::Palette,
+    caption_font: Option<windows::Win32::Graphics::Gdi::HFONT>,
+) {
+    use crate::theme::type_scale;
+    let dpi = bands.dpi;
+    let parts = bands.status_parts;
+    let high_contrast = theme == EffectiveTheme::HighContrast;
+    let zoom = crate::zoom::percent();
+    let zoom_text = (parts.zoom.width > 0 && zoom != 100).then(|| format!("{zoom}%"));
+    let (deck, text) = if high_contrast {
+        (
+            ColorSpec::System(SystemColorRole::Window),
+            ColorSpec::System(SystemColorRole::WindowText),
+        )
+    } else {
+        (colors.deck, colors.text_secondary)
+    };
+    // A caption label on the deck: Direct2D, else GDI.
+    let label = |label: &str, rect: RECT, centre: bool| {
+        let (align, format) = if centre {
+            (render2d::Align::Center, DT_CENTER)
+        } else {
+            (render2d::Align::Leading, DT_LEFT)
+        };
+        let painted = render2d::enabled(theme)
+            && render2d::paint(dc, &rect, dpi, |canvas| {
+                canvas.fill(&rect, native_color(deck));
+                canvas.text(
+                    label,
+                    &rect,
+                    native_color(text),
+                    render2d::Font::new(type_scale::CAPTION, align),
+                );
+            });
+        if !painted && let Some(font) = caption_font {
+            fill(dc, &rect, native_color(deck));
+            let mut wide: Vec<u16> = label.encode_utf16().collect();
+            let mut area = rect;
+            // SAFETY: the DC belongs to this WM_ERASEBKGND; the previous
+            // font is selected back.
+            unsafe {
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, native_color(text));
+                let previous = SelectObject(dc, HGDIOBJ(font.0));
+                style::draw_text(
+                    dc,
+                    &mut wide,
+                    &mut area,
+                    format | DT_VCENTER | DT_SINGLELINE,
+                );
+                SelectObject(dc, previous);
+            }
+        }
+    };
+    if let Some(zoom_label) = zoom_text {
+        label(&zoom_label, to_rect(parts.zoom), true);
+    }
+    let Some(percent) = marks.meter else {
+        return;
+    };
+    if parts.meter.width == 0 || parts.meter.height == 0 {
+        return;
+    }
+    // UI-32: the percent read next to the meter ("18%"); the status
+    // control's text keeps it for UI Automation.
+    if parts.percent.width > 0 {
+        label(
+            &crate::doc_details::meter_label(percent),
+            to_rect(parts.percent),
+            false,
+        );
+    }
+    let track = to_rect(parts.meter);
+    let filled = i32::try_from(crate::layout::meter_fill(parts.meter.width, percent)).unwrap_or(0);
+    let fill_rect = RECT {
+        right: track.left + filled,
+        ..track
+    };
+    if high_contrast {
+        use SystemColorRole as S;
+        let frame = unsafe { CreateSolidBrush(native_color(ColorSpec::System(S::WindowText))) };
+        if !frame.is_invalid() {
+            // SAFETY: a brush made above, deleted after use.
+            unsafe {
+                FrameRect(dc, &track, frame);
+                let _ = DeleteObject(HGDIOBJ(frame.0));
+            }
+        }
+        // Inside the one-pixel track frame.
+        fill(
+            dc,
+            &style::inset(&fill_rect, 1, 1),
+            native_color(ColorSpec::System(S::Highlight)),
+        );
+        return;
+    }
+    let node = render2d::px(Dip::METER_NODE.0, dpi);
+    let centre_y = (track.top + track.bottom) / 2;
+    let node_x = track.left + filled;
+    let node_rect = RECT {
+        left: node_x - node / 2,
+        top: centre_y - node / 2,
+        right: node_x - node / 2 + node,
+        bottom: centre_y - node / 2 + node,
+    };
+    // The paint box holds the node where it overhangs the track.
+    let bounds = RECT {
+        left: track.left - node,
+        top: track.top.min(node_rect.top),
+        right: track.right + node,
+        bottom: track.bottom.max(node_rect.bottom),
+    };
+    let pill = (track.bottom - track.top) / 2;
+    let painted = render2d::enabled(theme)
+        && render2d::paint(dc, &bounds, dpi, |canvas| {
+            canvas.fill(&bounds, native_color(colors.deck));
+            canvas.fill_round(&track, native_color(colors.hairline), pill);
+            if filled > 0 {
+                canvas.fill_round(&fill_rect, native_color(colors.thread), pill);
+            }
+            canvas.fill_round(&node_rect, native_color(colors.thread), node / 2);
+        });
+    if !painted {
+        style::fill_round(dc, &track, native_color(colors.hairline), pill);
+        if filled > 0 {
+            style::fill_round(dc, &fill_rect, native_color(colors.thread), pill);
+        }
+        style::fill_round(dc, &node_rect, native_color(colors.thread), node / 2);
+    }
 }
 
 fn system_prefers_dark() -> bool {
@@ -2605,8 +3964,8 @@ fn system_prefers_dark() -> bool {
 /// The title bar follows the theme (Windows 11; Windows 10 ignores the
 /// color attributes, and every failure is ignored): immersive dark mode in
 /// the dark theme, and the caption, caption text and border colors of the
-/// palette (the caption on the command bar's surface color, so the two
-/// read as one band). High contrast restores the system colors
+/// palette (the caption on the deck, the command bar's color, so the two
+/// read as one band; the border is the hairline, UI-1). High contrast restores the system colors
 /// (`DWMWA_COLOR_DEFAULT`). The system caption buttons stay.
 fn apply_window_theme(hwnd: HWND, theme: EffectiveTheme) {
     use windows::Win32::Graphics::Dwm::{
@@ -2630,10 +3989,17 @@ fn apply_window_theme(hwnd: HWND, theme: EffectiveTheme) {
         (COLOR_DEFAULT, COLOR_DEFAULT, COLOR_DEFAULT)
     } else {
         (
-            native_color(colors.surface).0,
+            native_color(colors.deck).0,
             native_color(colors.text).0,
-            native_color(colors.border).0,
+            native_color(colors.hairline).0,
         )
+    };
+    // frame: the integrated frame has no system caption to colour (and a
+    // caption colour would cover a backdrop): the system defaults.
+    let (caption, text) = if caption::integrated() {
+        (COLOR_DEFAULT, COLOR_DEFAULT)
+    } else {
+        (caption, text)
     };
     set(DWMWA_CAPTION_COLOR, caption);
     set(DWMWA_TEXT_COLOR, text);
@@ -2974,6 +4340,7 @@ fn close_state(state: &Rc<RefCell<AppState>>) {
         .map(|error| format!("WebView2 close: {error:?}"));
     drop(session);
     drop(observer);
+    render2d::release();
     drop(apartment);
     style::clear_brushes();
     let mut state = state.borrow_mut();

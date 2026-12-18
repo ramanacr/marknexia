@@ -119,6 +119,35 @@ fn library_chords_route_to_chrome_commands() {
 }
 
 #[test]
+fn side_by_side_chords_route_to_chrome_commands() {
+    use marknexia_webview::host::ShellAccelerator;
+    // VK_OEM_5: the backslash key on US English layouts.
+    const BACKSLASH: u16 = 0xDC;
+    assert_eq!(
+        route_chrome_key(BACKSLASH, true, false, false),
+        Some(ChromeCommand::ToggleSideBySide)
+    );
+    assert_eq!(
+        route_chrome_key(BACKSLASH, true, true, false),
+        Some(ChromeCommand::OpenInRightPane)
+    );
+    assert!(ShellAccelerator::from_key(BACKSLASH, true, false, false).is_some());
+    assert!(ShellAccelerator::from_key(BACKSLASH, true, true, false).is_some());
+    // Without Ctrl, or with Alt (AltGr on some layouts), the key types.
+    assert_eq!(route_chrome_key(BACKSLASH, false, false, false), None);
+    assert_eq!(route_chrome_key(BACKSLASH, true, false, true), None);
+    assert!(ShellAccelerator::from_key(BACKSLASH, false, false, false).is_none());
+    assert!(ShellAccelerator::from_key(BACKSLASH, true, false, true).is_none());
+    let help = help_text();
+    for line in [
+        "Ctrl+\\  Side by side",
+        "Ctrl+Shift+\\  Show this tab in the right pane",
+    ] {
+        assert!(help.lines().any(|candidate| candidate == line), "{line}");
+    }
+}
+
+#[test]
 fn outline_indent_follows_the_heading_level() {
     let entry = |level| OutlineEntry {
         text: "Heading".to_owned(),
@@ -339,12 +368,20 @@ fn layout_uses_the_persisted_sidebar_width_and_carves_the_diagnostics_bar() {
     let target = Dip::INTERACTION_TARGET.to_pixels(144);
     assert_eq!(wide.sidebar.width, 600);
     assert_eq!(wide.webview.x, 600);
-    // The splitter is the sidebar's right edge, 6 DIPs wide.
+    // The splitter is the sidebar's right edge, 8 DIPs wide (UI-24).
     assert_eq!(wide.splitter.width, Dip::SPLITTER_WIDTH.to_pixels(144));
     assert_eq!(wide.splitter.right(), wide.sidebar.right());
     assert_eq!(wide.splitter.height, wide.sidebar.height);
-    // The diagnostics bar sits above the document and meets the target.
-    assert_eq!(wide.diagnostics.height, target);
+    // The diagnostics row sits above the document (UI-17): 64 DIPs, an
+    // inset card that holds the 44-DIP target.
+    assert_eq!(
+        wide.diagnostics.height,
+        Dip::DIAGNOSTICS_HEIGHT.to_pixels(144)
+    );
+    assert!(
+        marknexia_win32::layout::diagnostics_card(wide.diagnostics, 144).height > target,
+        "the card holds the Close target"
+    );
     assert_eq!(wide.diagnostics.y, wide.sidebar.y);
     assert_eq!(wide.diagnostics.x, wide.webview.x);
     assert_eq!(wide.webview.y, wide.diagnostics.bottom());
@@ -357,7 +394,9 @@ fn layout_uses_the_persisted_sidebar_width_and_carves_the_diagnostics_bar() {
     );
     assert_eq!(hidden.sidebar.width, 0);
     assert_eq!(hidden.splitter.width, 0);
-    assert_eq!(hidden.diagnostics.width, 1200);
+    // Without the sidebar the sheet keeps its 8-DIP deck margin (UI-14).
+    assert_eq!(hidden.diagnostics.x, 8);
+    assert_eq!(hidden.diagnostics.width, 1192);
 }
 
 #[test]

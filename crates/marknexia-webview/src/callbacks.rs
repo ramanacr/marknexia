@@ -5,6 +5,7 @@ use std::{
     collections::VecDeque,
     ffi::c_void,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use webview2_com::{
@@ -30,10 +31,33 @@ use windows::{
 use crate::{
     broker::{BrokerRequest, ResourceKind},
     host::HostError,
+    local_images::{ReadJob, ReadSlot},
     panic_flag::PanicFlag,
-    policy::{HostDocument, ResponseSpec},
+    policy::{HostDocument, LOCAL_IMAGE_CSP, ResponseSpec},
     protocol::PageToHost,
 };
+
+/// A document image request whose read runs off the UI thread. The deferral
+/// is completed on the STA by [`CallbackTokens::complete_local_reads`].
+struct PendingRead {
+    args: ICoreWebView2WebResourceRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    slot: ReadSlot,
+}
+
+impl PendingRead {
+    fn is_ready(&self) -> bool {
+        // A poisoned slot (never expected) is answered with a denial.
+        self.slot.lock().map_or(true, |slot| slot.is_some())
+    }
+}
+
+/// What completing a pending read needs, captured at registration.
+struct ReadCompletion {
+    environment: ICoreWebView2Environment,
+    deny_response: ICoreWebView2WebResourceResponse,
+    security_abort: Weak<dyn Fn() -> windows::core::Result<()>>,
+}
 
 /// The document a controller serves now. The host swaps it when the tab
 /// navigates in place; callbacks hold only a weak reference to it.
@@ -68,6 +92,10 @@ pub(crate) struct CallbackTokens {
     /// cancelled (a link followed without the link adapter), in order.
     navigation_requests: Rc<RefCell<VecDeque<String>>>,
     pending_deferrals: Rc<RefCell<Vec<ICoreWebView2Deferral>>>,
+    /// Document image reads in flight; their deferrals are held until the
+    /// response is installed, or until the controller is closed.
+    pending_reads: Rc<RefCell<Vec<PendingRead>>>,
+    read_completion: Option<ReadCompletion>,
 }
 
 impl CallbackTokens {
@@ -86,6 +114,8 @@ impl CallbackTokens {
             pinned_navigation: Rc::new(Cell::new(None)),
             navigation_requests: Rc::new(RefCell::new(VecDeque::new())),
             pending_deferrals: Rc::new(RefCell::new(Vec::new())),
+            pending_reads: Rc::new(RefCell::new(Vec::new())),
+            read_completion: None,
         }
     }
 
@@ -96,6 +126,7 @@ impl CallbackTokens {
         document: &DocumentSlot,
         messages: Weak<RefCell<VecDeque<PageToHost>>>,
         panics: &PanicFlag,
+        wake_window: isize,
     ) -> Result<(), HostError> {
         let settings = unsafe { self.core.Settings() }.map_err(HostError::from_com)?;
         for operation in [
@@ -134,8 +165,14 @@ impl CallbackTokens {
             },
         )
         .map_err(HostError::from_com)?;
+        self.read_completion = Some(ReadCompletion {
+            environment: environment.clone(),
+            deny_response: deny_response.clone(),
+            security_abort: security_abort.clone(),
+        });
         let resource_failed = Rc::clone(&self.resource_failed);
         let pending_deferrals = Rc::clone(&self.pending_deferrals);
+        let pending_reads = Rc::clone(&self.pending_reads);
         let resource_panics = panics.clone();
         let resource_handler =
             WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -169,6 +206,33 @@ impl CallbackTokens {
                                 }
                             };
                         }
+                    };
+                    // A document image: keep the deferral and read the file
+                    // off the UI thread; `complete_local_reads` answers it.
+                    let local = current_document(&weak_document)
+                        .and_then(|document| local_image_request(&args, &document).ok().flatten());
+                    let deferral = match local {
+                        Some((root, relative_path)) => match pending_reads.try_borrow_mut() {
+                            Ok(mut pending) => {
+                                let slot: ReadSlot = Arc::default();
+                                pending.push(PendingRead {
+                                    args: args.clone(),
+                                    deferral,
+                                    slot: Arc::clone(&slot),
+                                });
+                                drop(pending);
+                                crate::local_images::submit(ReadJob {
+                                    root,
+                                    relative_path,
+                                    slot,
+                                    wake_window,
+                                });
+                                return Ok(());
+                            }
+                            // Cannot hold it: answer now (a denial below).
+                            Err(_) => deferral,
+                        },
+                        None => deferral,
                     };
                     let gate = held.insert(ResourceGate::new(deferral));
                     // A panic while deciding the response is caught here and
@@ -452,6 +516,59 @@ impl CallbackTokens {
         }
     }
 
+    /// Installs the responses of finished document image reads and
+    /// completes their deferrals, on the STA. A response that cannot be
+    /// installed or completed fails closed like the resource callback: the
+    /// boundary is marked failed, the controller is closed, and the
+    /// deferral is kept until then.
+    pub(crate) fn complete_local_reads(&self) {
+        let Some(completion) = self.read_completion.as_ref() else {
+            return;
+        };
+        let ready: Vec<PendingRead> = {
+            let Ok(mut pending) = self.pending_reads.try_borrow_mut() else {
+                return;
+            };
+            let (ready, waiting) = std::mem::take(&mut *pending)
+                .into_iter()
+                .partition(PendingRead::is_ready);
+            *pending = waiting;
+            ready
+        };
+        for read in ready {
+            let response = read
+                .slot
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .unwrap_or_else(marknexia_files::local_asset::LocalAssetResponse::forbidden);
+            let spec = ResponseSpec {
+                status: i32::from(response.status),
+                reason: response.reason,
+                content_type: response.content_type,
+                content_security_policy: LOCAL_IMAGE_CSP,
+                body: &response.body,
+                shared_body: None,
+                static_body: None,
+            };
+            let installed = create_response(&completion.environment, spec)
+                .and_then(|built| unsafe { read.args.SetResponse(&built) })
+                .or_else(|_| unsafe { read.args.SetResponse(&completion.deny_response) });
+            let completed = installed.and_then(|()| unsafe { read.deferral.Complete() });
+            if completed.is_err() {
+                self.resource_failed.set(true);
+                if let Some(abort) = completion.security_abort.upgrade() {
+                    let _ = abort();
+                }
+                // Never released before the controller is closed.
+                match self.pending_deferrals.try_borrow_mut() {
+                    Ok(mut pending) => pending.push(read.deferral),
+                    Err(_) => std::mem::forget(read.deferral),
+                }
+            }
+        }
+    }
+
     /// User-initiated navigations cancelled since the last drain.
     pub(crate) fn drain_navigation_requests(&self) -> Vec<String> {
         self.navigation_requests
@@ -597,10 +714,41 @@ fn create_response_from(
     }
 }
 
+/// The asset root and relative path when the request is a document image
+/// to read from disk.
+fn local_image_request(
+    args: &ICoreWebView2WebResourceRequestedEventArgs,
+    document: &HostDocument,
+) -> windows::core::Result<Option<(std::path::PathBuf, String)>> {
+    if document.local_image_root().is_none() {
+        return Ok(None);
+    }
+    let (method, uri, kind) = request_parts(args)?;
+    Ok(document.local_image_request(&BrokerRequest {
+        method: &method,
+        uri: &uri,
+        controller_tab_id: document.tab_id(),
+        kind,
+    }))
+}
+
 fn resource_decision<'a>(
     args: &ICoreWebView2WebResourceRequestedEventArgs,
     document: &'a HostDocument,
 ) -> windows::core::Result<ResponseSpec<'a>> {
+    let (method, uri, kind) = request_parts(args)?;
+    Ok(document.resolve(&BrokerRequest {
+        method: &method,
+        uri: &uri,
+        controller_tab_id: document.tab_id(),
+        kind,
+    }))
+}
+
+/// The request's method, URI and resource kind.
+fn request_parts(
+    args: &ICoreWebView2WebResourceRequestedEventArgs,
+) -> windows::core::Result<(String, String, ResourceKind)> {
     let request = unsafe { args.Request() }?;
     let mut method = PWSTR::null();
     let method_result = unsafe { request.Method(&mut method) };
@@ -623,12 +771,7 @@ fn resource_decision<'a>(
     } else {
         ResourceKind::Other
     };
-    Ok(document.resolve(&BrokerRequest {
-        method: &method,
-        uri: &uri,
-        controller_tab_id: document.tab_id(),
-        kind,
-    }))
+    Ok((method, uri, kind))
 }
 
 fn wide(value: &str) -> Vec<u16> {

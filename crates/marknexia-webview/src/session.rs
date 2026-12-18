@@ -79,6 +79,32 @@ impl From<HostError> for SessionError {
     }
 }
 
+/// The second document pane of side-by-side reading: the tab whose
+/// controller shows there, the pane window it is a child of, and its
+/// bounds in that window's client coordinates. It stays visible next to
+/// the selected tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecondaryPane {
+    pub tab_id: u64,
+    pub parent: HWND,
+    pub bounds: ViewportBounds,
+}
+
+/// Where `tab_id`'s controller belongs: the secondary pane for its tab,
+/// else the primary parent with the primary viewport.
+#[must_use]
+pub fn placement_for(
+    tab_id: u64,
+    primary_parent: HWND,
+    primary: ViewportBounds,
+    secondary: Option<SecondaryPane>,
+) -> (HWND, ViewportBounds) {
+    match secondary {
+        Some(pane) if pane.tab_id == tab_id => (pane.parent, pane.bounds),
+        _ => (primary_parent, primary),
+    }
+}
+
 /// Own this value on the STA that owns `parent`. Call `poll` from the shell's
 /// message loop after dispatch; callbacks only enqueue and never borrow this
 /// session mutably across a COM call. `close` precedes destruction of `parent`.
@@ -113,6 +139,12 @@ pub struct WebViewSession {
     recovery_generation: Option<u64>,
     closed: bool,
     viewport: ViewportBounds,
+    /// The window every controller but the secondary pane's is a child of
+    /// (`parent`, or the left pane window during side-by-side reading).
+    /// Controllers are always created under `parent`, which outlives them,
+    /// and moved here once created.
+    primary_parent: HWND,
+    secondary: Option<SecondaryPane>,
     background: HostColor,
     /// Shared by every controller, browser-exit subscription and the page
     /// observer guard: a panic caught in any of them is reported by the next
@@ -170,6 +202,8 @@ impl WebViewSession {
                 right: 0,
                 bottom: 0,
             },
+            primary_parent: parent,
+            secondary: None,
             background: HostColor {
                 alpha: 255,
                 red: 255,
@@ -270,10 +304,73 @@ impl WebViewSession {
             return Err(SessionError::Closed);
         }
         self.viewport = bounds;
-        for host in self.hosts.values() {
-            host.set_bounds(bounds)?;
+        let secondary = self.secondary.map(|pane| pane.tab_id);
+        for (tab_id, host) in &self.hosts {
+            if Some(*tab_id) != secondary {
+                host.set_bounds(bounds)?;
+            }
         }
         Ok(())
+    }
+
+    /// Side-by-side reading: every controller but `secondary`'s moves under
+    /// `primary_parent` with `primary` bounds; `secondary`'s tab shows in
+    /// its own pane window, visible next to the selected tab. `None` (and
+    /// the session's own parent) is the single-pane layout.
+    pub fn set_placement(
+        &mut self,
+        primary_parent: HWND,
+        primary: ViewportBounds,
+        secondary: Option<SecondaryPane>,
+    ) -> Result<(), SessionError> {
+        if self.closed {
+            return Err(SessionError::Closed);
+        }
+        let pane_of = |pane: Option<SecondaryPane>| pane.map(|pane| (pane.tab_id, pane.parent));
+        let rearranged =
+            self.primary_parent != primary_parent || pane_of(self.secondary) != pane_of(secondary);
+        self.primary_parent = primary_parent;
+        self.viewport = primary;
+        self.secondary = secondary;
+        if !rearranged {
+            // A plain resize: only the bounds change. No parent or
+            // visibility call, so the keyboard focus never moves (the
+            // single-pane path stays what `set_viewport` did).
+            for (tab_id, host) in &self.hosts {
+                let (_, bounds) = placement_for(*tab_id, primary_parent, primary, secondary);
+                host.set_bounds(bounds)?;
+            }
+            return Ok(());
+        }
+        let mut first_error = None;
+        for (tab_id, host) in &self.hosts {
+            let (parent, bounds) = placement_for(*tab_id, primary_parent, primary, secondary);
+            if let Err(error) = place_host(host, parent, bounds) {
+                first_error.get_or_insert(error);
+            }
+        }
+        self.visibility_pending = true;
+        self.apply_selected_visibility()?;
+        match first_error {
+            Some(error) => Err(SessionError::Host(error)),
+            None => Ok(()),
+        }
+    }
+
+    /// The tab shown in the secondary pane, if any.
+    #[must_use]
+    pub fn secondary_tab(&self) -> Option<u64> {
+        self.secondary.map(|pane| pane.tab_id)
+    }
+
+    /// The tabs whose controller gained keyboard focus since the last
+    /// drain.
+    pub fn drain_focused_tabs(&self) -> Vec<u64> {
+        self.hosts
+            .iter()
+            .filter(|(_, host)| host.take_focus_gained())
+            .map(|(tab_id, _)| *tab_id)
+            .collect()
     }
 
     pub fn set_background(&mut self, color: HostColor) -> Result<(), SessionError> {
@@ -350,8 +447,8 @@ impl WebViewSession {
     }
 
     /// User-initiated navigations that a tab's page started without the
-    /// link adapter (and that were cancelled), as (tab, epoch, document
-    /// URI, requested URI).
+    /// link adapter (and that were cancelled), as (tab, epoch, the page's
+    /// base URI (`{origin}/` or `{origin}/docs/sub/`), requested URI).
     pub fn drain_navigation_requests(&self) -> Vec<(u64, u64, String, String)> {
         let mut requests = Vec::new();
         for (tab_id, host) in &self.hosts {
@@ -359,12 +456,7 @@ impl WebViewSession {
                 continue;
             };
             for uri in host.drain_navigation_requests() {
-                requests.push((
-                    *tab_id,
-                    document.document_epoch(),
-                    document.document_uri(),
-                    uri,
-                ));
+                requests.push((*tab_id, document.document_epoch(), document.base_uri(), uri));
             }
         }
         requests
@@ -459,6 +551,10 @@ impl WebViewSession {
     pub fn poll(&mut self) -> Result<(), SessionError> {
         if self.closed {
             return Err(SessionError::Closed);
+        }
+        // Document images read off the UI thread since the last poll.
+        for host in self.hosts.values() {
+            host.complete_local_reads();
         }
         self.abort_failed_resources()?;
         if self.security_failed {
@@ -597,8 +693,9 @@ impl WebViewSession {
                 };
                 // Before any callback is registered on this controller.
                 host.share_callback_panics(&self.callback_panics);
-                if let Err(error) = host
-                    .set_bounds(self.viewport)
+                let (parent, bounds) =
+                    placement_for(tab_id, self.primary_parent, self.viewport, self.secondary);
+                if let Err(error) = place_host(&host, parent, bounds)
                     .and_then(|()| host.set_default_background(self.background))
                 {
                     self.controller_generations.remove(&tab_id);
@@ -839,8 +936,9 @@ impl WebViewSession {
 
     fn apply_selected_visibility(&mut self) -> Result<(), SessionError> {
         let active = self.recovery.active_tab_id();
+        let secondary = self.secondary.map(|pane| pane.tab_id);
         for (tab_id, host) in &self.hosts {
-            host.set_visible(Some(*tab_id) == active)?;
+            host.set_visible(Some(*tab_id) == active || Some(*tab_id) == secondary)?;
         }
         self.visibility_pending = false;
         Ok(())
@@ -941,9 +1039,57 @@ impl WebViewSession {
     }
 }
 
+/// Moves `host` under `parent` when it is elsewhere, then sizes it.
+fn place_host(host: &WebViewHost, parent: HWND, bounds: ViewportBounds) -> Result<(), HostError> {
+    if host.parent_window()? != parent {
+        host.set_parent_window(parent)?;
+    }
+    host.set_bounds(bounds)
+}
+
 impl Drop for WebViewSession {
     fn drop(&mut self) {
         let _ = self.close();
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use windows::Win32::Foundation::HWND;
+
+    use super::{SecondaryPane, placement_for};
+    use crate::host::ViewportBounds;
+
+    fn bounds(right: i32) -> ViewportBounds {
+        ViewportBounds {
+            left: 0,
+            top: 0,
+            right,
+            bottom: 100,
+        }
+    }
+
+    #[test]
+    fn only_the_secondary_tab_leaves_the_primary_pane() {
+        let primary = HWND(10 as *mut _);
+        let right = HWND(20 as *mut _);
+        let pane = SecondaryPane {
+            tab_id: 7,
+            parent: right,
+            bounds: bounds(300),
+        };
+        assert_eq!(
+            placement_for(7, primary, bounds(500), Some(pane)),
+            (right, bounds(300))
+        );
+        assert_eq!(
+            placement_for(3, primary, bounds(500), Some(pane)),
+            (primary, bounds(500))
+        );
+        assert_eq!(
+            placement_for(7, primary, bounds(500), None),
+            (primary, bounds(500))
+        );
     }
 }
 
@@ -1847,5 +1993,137 @@ mod native_tests {
         );
         session.close().unwrap();
         unsafe { DestroyWindow(parent) }.unwrap();
+    }
+
+    /// A rendered page in a subfolder loads its relative PNG and SVG from
+    /// disk (read off the UI thread, completed on the next poll), while a
+    /// missing image and one clamped above the asset root show the bridge
+    /// fallback. Two tabs load at once, as the shell's side-by-side pane.
+    #[test]
+    #[ignore = "requires an interactive x64/ARM64 Windows host with Evergreen"]
+    fn native_relative_local_images_load_from_the_asset_root() {
+        use marknexia_core::contracts::AppTheme;
+        use marknexia_rendering::{DocumentRenderer, PageIdentity, RenderContext, Renderer};
+
+        use crate::policy::HostDocument;
+
+        /// A valid 1x1 RGBA PNG.
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47,
+            0xba, 0x92, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"3\"><script>window.parent.__svgRan = 1;</script><rect width=\"2\" height=\"3\" fill=\"red\"/></svg>";
+
+        let scratch = std::env::temp_dir().join(format!(
+            "marknexia-webview-local-images-{}",
+            std::process::id()
+        ));
+        let root = scratch.join("repo");
+        std::fs::create_dir_all(root.join("img")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("img").join("pic.png"), PNG).unwrap();
+        std::fs::write(root.join("img").join("badge.svg"), SVG).unwrap();
+        std::fs::write(scratch.join("outside.png"), PNG).unwrap();
+        // The reparse walk checks every folder from the volume root: use
+        // the final path of the temp folder.
+        let root = std::fs::canonicalize(&root).unwrap();
+        let root = std::path::PathBuf::from(
+            root.to_string_lossy()
+                .strip_prefix(r"\\?\")
+                .map(str::to_owned)
+                .unwrap_or_else(|| root.to_string_lossy().into_owned()),
+        );
+
+        let apartment = Rc::new(StaApartment::enter().unwrap());
+        let parent = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("Marknexia local images test"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                100,
+                100,
+                900,
+                700,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let observer: Rc<dyn Fn(PageToHost)> = Rc::new(|_| {});
+        let folder = std::env::temp_dir()
+            .join("marknexia-webview-native-tests")
+            .join(format!("images-{}", std::process::id()));
+        let mut session = WebViewSession::new(apartment, parent, folder, Rc::downgrade(&observer));
+        let source = "# Images\n\n![png](../img/pic.png)\n\n![svg](../img/badge.svg)\n\n\
+                      ![missing](../img/none.png)\n\n![escape](../../outside.png)\n";
+        for tab_id in [41_u64, 42] {
+            let seed = u8::try_from(tab_id).unwrap();
+            let identity = PageIdentity::new([seed; 16], [seed ^ 0x5A; 16]).unwrap();
+            let mut context = RenderContext::new(AppTheme::Light, identity);
+            context.document_directory = "docs".to_owned();
+            let rendered = Renderer::new().render(source, &context).unwrap();
+            let document =
+                HostDocument::from_rendered(tab_id, 1, "page.md", rendered, &identity, false)
+                    .unwrap()
+                    .with_local_images(root.clone());
+            session.add_document(document).unwrap();
+        }
+        session.select_tab(41).unwrap();
+        session.start().unwrap();
+
+        const PROBE: &str = r#"JSON.stringify((() => {
+  const result = { svgRan: window.__svgRan || null };
+  for (const alt of ['png', 'svg', 'missing', 'escape']) {
+    const image = document.querySelector('img[alt="' + alt + '"]');
+    result[alt] = image ? (image.complete ? image.naturalWidth : 'loading') : 'fallback';
+  }
+  return result;
+})())"#;
+        for tab_id in [41_u64, 42] {
+            session.select_tab(tab_id).unwrap();
+            pump_until(&mut session, Duration::from_secs(30), |session| {
+                session
+                    .host(tab_id)
+                    .is_some_and(crate::host::WebViewHost::document_loaded)
+            });
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let outcome = loop {
+                let result = Rc::new(RefCell::new(None));
+                session
+                    .host(tab_id)
+                    .unwrap()
+                    .evaluate_for_test(PROBE, Rc::clone(&result))
+                    .unwrap();
+                pump_until(&mut session, Duration::from_secs(10), |_| {
+                    result.borrow().is_some()
+                });
+                let json = result.borrow_mut().take().unwrap();
+                assert_ne!(json, "error", "ExecuteScript failed in tab {tab_id}");
+                let text: String = serde_json::from_str(&json).unwrap();
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let settled = ["png", "svg", "missing", "escape"]
+                    .iter()
+                    .all(|alt| value[alt] != "loading");
+                if settled || Instant::now() > deadline {
+                    break value;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            eprintln!("tab {tab_id}: {outcome}");
+            assert_eq!(outcome["png"], 1, "the relative PNG loaded");
+            assert_eq!(outcome["svg"], 2, "the relative SVG loaded");
+            assert_eq!(outcome["missing"], "fallback");
+            assert_eq!(outcome["escape"], "fallback", "nothing above the root");
+            assert_eq!(outcome["svgRan"], serde_json::Value::Null);
+        }
+        session.close().unwrap();
+        unsafe { DestroyWindow(parent) }.unwrap();
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

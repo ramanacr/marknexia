@@ -153,6 +153,29 @@ fn change<R>(state: &Rc<RefCell<AppState>>, work: impl FnOnce(&mut Library) -> R
     Some(result)
 }
 
+/// The shared search history, newest first (FTS-10: View > Search
+/// documents lists and records its queries here).
+pub(super) fn search_queries() -> Vec<String> {
+    with_store(|store| {
+        store
+            .library
+            .searches()
+            .iter()
+            .map(|entry| entry.query().to_owned())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Records a Search documents query in the shared history and saves it.
+pub(super) fn record_search(hwnd: HWND, query: &str) {
+    if let Some(state) = super::state_of(hwnd) {
+        change(&state, |library| {
+            library.record_search(query, now_seconds())
+        });
+    }
+}
+
 fn diagnostic(state: &Rc<RefCell<AppState>>, message: String, severity: DiagnosticSeverity) {
     if let Ok(mut state) = state.try_borrow_mut() {
         state.chrome.diagnostic(message, severity);
@@ -469,11 +492,17 @@ pub(super) fn run_home_link(hwnd: HWND, link: HomeLink) {
     }
 }
 
+/// Whether the document at `active` is a favorite (the menu check and the
+/// header toggle, D-5).
+pub(super) fn is_favorite(active: Option<&std::path::Path>) -> bool {
+    active.is_some_and(|path| {
+        with_store(|store| store.library.is_favorite(&path.to_string_lossy())).unwrap_or(false)
+    })
+}
+
 /// `sync_ui`: the menu items follow the active document.
 pub(super) fn sync_menu(menu: HMENU, active: Option<&std::path::Path>) {
-    let favorite = active.is_some_and(|path| {
-        with_store(|store| store.library.is_favorite(&path.to_string_lossy())).unwrap_or(false)
-    });
+    let favorite = is_favorite(active);
     let enabled = if active.is_some() {
         MF_ENABLED
     } else {

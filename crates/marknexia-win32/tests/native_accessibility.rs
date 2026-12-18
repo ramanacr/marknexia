@@ -125,6 +125,21 @@ fn children(
         .collect()
 }
 
+/// The TabItem children of the tab strip: the strip also holds the "Open
+/// file in new tab" button (UI revamp D-4, UI-56).
+fn tab_items(
+    automation: &IUIAutomation,
+    tab_control: &IUIAutomationElement,
+) -> Vec<IUIAutomationElement> {
+    children(automation, tab_control)
+        .into_iter()
+        .filter(|element| {
+            unsafe { element.CurrentControlType() }
+                .is_ok_and(|kind| kind == UIA_TabItemControlTypeId)
+        })
+        .collect()
+}
+
 fn name(element: &IUIAutomationElement) -> String {
     unsafe { element.CurrentName() }
         .map(|name| name.to_string())
@@ -184,10 +199,15 @@ struct Launched {
 /// per-monitor-v2 aware first, so UIA rectangles and Win32 metrics read here
 /// are physical pixels, the same unit the shell uses.
 fn launch_shell() -> Launched {
+    launch_shell_with(None)
+}
+
+/// [`launch_shell`] with a settings document written first.
+fn launch_shell_with(settings: Option<&[u8]>) -> Launched {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let executable = std::env::var_os("MARKNEXIA_SHELL_EXE").expect("MARKNEXIA_SHELL_EXE");
     let documents = shell_support::TwoDocuments::new();
-    let shell = ShellProcess::launch(&executable, &documents.args());
+    let shell = ShellProcess::launch_with_settings(&executable, &documents.args(), settings);
     let hwnd = wait_for("the launched shell HWND", || find_shell_window(shell.id()));
     let apartment = Apartment::enter();
     let automation: IUIAutomation =
@@ -200,7 +220,7 @@ fn launch_shell() -> Launched {
         })
     });
     wait_for("two TabItem children", || {
-        (children(&automation, &tab_control).len() == 2).then_some(())
+        (tab_items(&automation, &tab_control).len() == 2).then_some(())
     });
     Launched {
         tab_control,
@@ -215,7 +235,7 @@ fn launch_shell() -> Launched {
 
 impl Launched {
     fn tabs(&self) -> Vec<IUIAutomationElement> {
-        children(&self.automation, &self.tab_control)
+        tab_items(&self.automation, &self.tab_control)
     }
 }
 
@@ -417,10 +437,20 @@ fn closing_a_tab_raises_a_structure_event_and_leaves_no_stale_child() {
     let walker = unsafe { shell.automation.RawViewWalker() }.expect("RawViewWalker");
     let first = unsafe { walker.GetFirstChildElement(&shell.tab_control) }.expect("first child");
     assert_eq!(name(&first), names[1]);
-    assert!(
-        unsafe { walker.GetNextSiblingElement(&first) }.is_err(),
-        "no sibling after the only remaining tab"
-    );
+    // After the only remaining tab comes the "Open file in new tab"
+    // button (UI revamp D-4, UI-56), and nothing after it.
+    let next = unsafe { walker.GetNextSiblingElement(&first) };
+    if let Ok(button) = next {
+        assert_eq!(
+            name(&button),
+            "Open file in new tab",
+            "no stale tab sibling after the only remaining tab"
+        );
+        assert!(
+            unsafe { walker.GetNextSiblingElement(&button) }.is_err(),
+            "nothing after the new-tab button"
+        );
+    }
     // The closed tab's element is dead, not a stale live child.
     assert!(
         unsafe { tabs[0].CurrentName() }.is_err(),
@@ -461,9 +491,10 @@ fn colorref(spec: ColorSpec) -> u32 {
     }
 }
 
-/// (inactive tab fill, active tab fill) as the shell paints them.
+/// (inactive tab fill, active tab fill) as the shell paints them: an
+/// inactive tab shows the strip's deck, the active tab is `raised` (UI-1).
 fn tab_fills(colors: Palette) -> (u32, u32) {
-    (colorref(colors.surface), colorref(colors.elevated))
+    (colorref(colors.deck), colorref(colors.raised))
 }
 
 /// Samples the inactive and active tab fills from a DWM capture of the
@@ -500,9 +531,13 @@ fn sample_tab_fills(shell_hwnd: HWND, strip: HWND, dpi: u32) -> Option<(u32, u32
     let previous = unsafe { SelectObject(memory, HGDIOBJ(bitmap.0)) };
     let printed = unsafe { PrintWindow(shell_hwnd, memory, PRINT_CLIENT_FULL_CONTENT) }.as_bool();
 
-    // Away from the slot edges (focus rectangle) and the title text.
-    let inset = (6 * dpi / 96).max(4) as i32;
-    let y = origin[0].y + strip_rect.bottom - inset;
+    // Inside the tab pill (UI-10: 32 DIPs high, 4 DIPs above the strip
+    // bottom, 2 DIPs inside the slot): 8 DIPs inside the slot's right
+    // edge, 20 DIPs above the strip bottom, clear of the pill outline, the
+    // focus ring, the title, the close glyph and the thread.
+    let px = |dip: u32| Dip(dip).to_pixels(dpi) as i32;
+    let inset = px(8);
+    let y = origin[0].y + strip_rect.bottom - px(20);
     // Tabs are at most `Dip::TAB_MAX_WIDTH` wide (`tabs_extent`).
     let extent = tabs_extent(
         strip_rect.right,
@@ -571,6 +606,68 @@ fn palette_selection_follows_the_current_high_contrast_state() {
         assert_ne!(
             fills, contrast,
             "high-contrast palette used while high contrast is off"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. The integrated frame (UI revamp P6b, UI-39 to UI-41)
+// ---------------------------------------------------------------------------
+
+/// In the integrated frame the tab strip is in the title band: the TabItems
+/// keep their 44-DIP targets, lie in the band's 44 DIPs at the client's top,
+/// right of the brand, and left of the caption buttons.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn integrated_frame_tab_items_are_in_the_title_band() {
+    use windows::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let shell = launch_shell_with(Some(shell_support::INTEGRATED_FRAME_SETTINGS));
+    let dpi = unsafe { GetDpiForWindow(shell.hwnd) };
+    let px = |dip: i32| (f64::from(dip) * f64::from(dpi) / 96.0).ceil() as i32;
+    let client_origin = || {
+        let mut origin = POINT::default();
+        let _ = unsafe { ClientToScreen(shell.hwnd, &mut origin) };
+        origin
+    };
+    let mut client = windows::Win32::Foundation::RECT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(shell.hwnd, &mut client) }
+        .expect("client rectangle");
+    // The band is laid out once the frame changed (the tabs move up).
+    let tabs = wait_for("the TabItems in the title band", || {
+        let origin = client_origin();
+        let tabs = shell.tabs();
+        (tabs.len() == 2
+            && tabs.iter().all(|tab| {
+                unsafe { tab.CurrentBoundingRectangle() }
+                    .is_ok_and(|rect| rect.bottom <= origin.y + px(44) + 1)
+            }))
+        .then_some(tabs)
+    });
+    let origin = client_origin();
+    let minimum = TARGET_DIP * f64::from(dpi) / 96.0;
+    for tab in &tabs {
+        let rect = unsafe { tab.CurrentBoundingRectangle() }.expect("BoundingRectangle");
+        eprintln!("TabItem {:?} in the band: {rect:?}", name(tab));
+        assert!(rect.top >= origin.y - 1, "{rect:?} above the client area");
+        assert!(
+            rect.left >= origin.x + px(40),
+            "{rect:?} must be right of the brand"
+        );
+        assert!(
+            rect.right <= origin.x + client.right - 3 * px(46),
+            "{rect:?} must be left of the caption buttons"
+        );
+        let width = f64::from(rect.right - rect.left);
+        let height = f64::from(rect.bottom - rect.top);
+        assert!(
+            width >= minimum && height >= minimum - 1.0,
+            "TabItem {:?} is {width} x {height} px; 44 DIP is {minimum} px",
+            name(tab)
         );
     }
 }

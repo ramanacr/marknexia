@@ -18,6 +18,7 @@
 mod bookmarks;
 mod library;
 mod links;
+mod search;
 mod updater;
 
 pub(super) use bookmarks::{
@@ -86,7 +87,8 @@ use windows::{
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetTimer, SetWindowPos,
                 SetWindowTextW, ShowWindow, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT,
                 WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_INITMENUPOPUP, WM_KEYDOWN,
-                WM_MEASUREITEM, WM_MENUCHAR, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN, WM_TIMER,
+                WM_MEASUREITEM, WM_MENUCHAR, WM_MENUSELECT, WM_NOTIFY, WM_PAINT, WM_SYSKEYDOWN,
+                WM_TIMER,
             },
         },
     },
@@ -96,9 +98,10 @@ use windows::{
 use super::{
     AppState, ShellControls, WM_OPEN_DIALOG, WindowError, app_state_handle,
     breadcrumb::{self as crumbs, BreadcrumbControls},
+    caption,
     diagnostics::{self, DiagnosticsControls},
-    dialogs, execute_command, menu_theme, move_child, native_color, open_document, palette,
-    preferences, reflow, refresh_status, restore_session, select_tab_id, settings_bridge,
+    dialogs, execute_command, menu_strip, menu_theme, move_child, native_color, open_document,
+    palette, preferences, reflow, refresh_status, restore_session, select_tab_id, settings_bridge,
     shell_ops, sidebar, start_render, style, take_session,
     toolbar::{self, Toolbar},
     update_theme,
@@ -185,6 +188,8 @@ pub(super) const MENU_LIBRARY_REMOVE: usize = 2171;
 pub(super) const MENU_LIBRARY_UP: usize = 2172;
 pub(super) const MENU_LIBRARY_DOWN: usize = 2173;
 pub(super) const MENU_LIBRARY_RETRY: usize = 2174;
+/// View > Search documents (Rust edition only, FTS-7).
+pub(super) const MENU_SEARCH_DOCUMENTS: usize = 2190;
 /// The row buttons (CHROME-3): "Copy heading anchor" for the selected
 /// outline row, "Reveal in File Explorer" for the selected tree row.
 pub(super) const ID_COPY_ANCHOR: usize = 2018;
@@ -219,6 +224,7 @@ const TCN_SELCHANGE: u32 = 0xFFFF_FDD9;
 const TVN_ITEMEXPANDINGW: u32 = 0xFFFF_FE3A;
 const NM_CLICK: u32 = 0xFFFF_FFFE;
 const NM_RETURN: u32 = 0xFFFF_FFFC;
+const NM_CUSTOMDRAW: u32 = 0xFFFF_FFF4;
 const TVE_EXPAND: u32 = 0x2;
 const TVM_SETBKCOLOR: u32 = 0x111D;
 const TVM_SETTEXTCOLOR: u32 = 0x111E;
@@ -269,6 +275,8 @@ pub(super) struct Fonts {
     pub caption: HFONT,
     /// Section headings, 12 DIPs SemiBold ("Document Map").
     pub heading: HFONT,
+    /// `body_strong`, 14 DIPs SemiBold: the document name in the header.
+    pub strong: HFONT,
     /// Icons, 16 DIPs.
     pub glyph: HFONT,
     /// .NET `BrandDetails`: the name and the tagline.
@@ -284,6 +292,7 @@ impl Fonts {
             text: toolbar::text_font(dpi),
             caption: toolbar::caption_font(dpi),
             heading: toolbar::heading_font(dpi),
+            strong: toolbar::strong_font(dpi),
             glyph: toolbar::glyph_font(dpi),
             brand_name,
             brand_tagline,
@@ -295,6 +304,7 @@ impl Fonts {
             text: self.text,
             caption: self.caption,
             heading: self.heading,
+            strong: self.strong,
             brand_name: self.brand_name,
             brand_tagline: self.brand_tagline,
         }
@@ -307,6 +317,7 @@ impl Drop for Fonts {
             self.text,
             self.caption,
             self.heading,
+            self.strong,
             self.glyph,
             self.brand_name,
             self.brand_tagline,
@@ -320,12 +331,20 @@ impl Drop for Fonts {
     }
 }
 
+/// Font handles for the shell window's background paint.
+#[derive(Clone, Copy)]
+pub(super) struct PaintFonts {
+    pub glyph: Option<HFONT>,
+    pub caption: Option<HFONT>,
+}
+
 /// Font handles copied out of the state for `WM_SETFONT`.
 #[derive(Clone, Copy)]
 struct FontSet {
     text: HFONT,
     caption: HFONT,
     heading: HFONT,
+    strong: HFONT,
     brand_name: HFONT,
     brand_tagline: HFONT,
 }
@@ -397,9 +416,11 @@ enum WorkerResult {
         visible: Vec<String>,
     },
     /// A document to open from the sidebar, after its existence check.
+    /// `fragment` is the heading to show (a search result, FTS-8).
     OpenChecked {
         path: PathBuf,
         exists: bool,
+        fragment: Option<String>,
     },
     /// A folder to open as the repository, with its README if one exists.
     FolderChecked {
@@ -521,7 +542,7 @@ impl WorkerLink {
 pub(super) struct ChromeState {
     link: WorkerLink,
     worker_results: mpsc::Receiver<WorkerResult>,
-    controls: Option<ChromeControls>,
+    pub(super) controls: Option<ChromeControls>,
     store: Option<SettingsStore>,
     /// The Rust-only file next to the settings: library folders and zoom.
     shell: Option<ShellStore>,
@@ -558,6 +579,12 @@ pub(super) struct ChromeState {
     pending_top: BTreeMap<u64, u32>,
     /// The newest link resolution; older results are dropped.
     link_generation: u64,
+    /// A search result that is opening in a new tab: its path and heading
+    /// (FTS-8). `note_render` gives the new tab that location.
+    search_open: Option<(PathBuf, String)>,
+    /// Tabs opened from a search result whose first render has not
+    /// finished: they scroll to the heading, not to the saved position.
+    search_tabs: BTreeSet<u64>,
     repository_root: Option<PathBuf>,
     /// The saved root, restored after startup when no document was given.
     saved_root: Option<PathBuf>,
@@ -590,10 +617,7 @@ pub(super) struct ChromeState {
     names: Option<IAccPropServices>,
     /// The last layout was below the 720-DIP breakpoint (.NET
     /// `CompactWindow`); `None` before the first layout after `install`.
-    compact: Option<bool>,
-    /// The command bar width in pixels at the last layout (the theme
-    /// field's "Theme: " prefix depends on it).
-    bar_width: u32,
+    pub(super) compact: Option<bool>,
 }
 
 impl ChromeState {
@@ -630,6 +654,8 @@ impl ChromeState {
             navigating: BTreeMap::new(),
             pending_top: BTreeMap::new(),
             link_generation: 0,
+            search_open: None,
+            search_tabs: BTreeSet::new(),
             repository_root: None,
             saved_root: None,
             detecting_root: false,
@@ -652,7 +678,6 @@ impl ChromeState {
             fonts: None,
             names: None,
             compact: None,
-            bar_width: 0,
         }
     }
 
@@ -661,6 +686,8 @@ impl ChromeState {
     pub(super) fn tab_for_path(&self, path: &Path) -> Option<u64> {
         self.locations
             .iter()
+            // split: the right pane's document is not a tab.
+            .filter(|(tab, _)| **tab != crate::split::PANE_TAB_ID)
             .find(|(_, location)| same_document_path(location.path(), path))
             .map(|(tab, _)| *tab)
     }
@@ -671,8 +698,45 @@ impl ChromeState {
         self.fonts.as_ref().map(|fonts| (fonts.glyph, fonts.text))
     }
 
+    /// The fonts the shell window's own paint uses for its GDI fallback
+    /// (the find field glyph, the status bar zoom text).
+    pub(super) fn paint_fonts(&self) -> PaintFonts {
+        PaintFonts {
+            glyph: self.fonts.as_ref().map(|fonts| fonts.glyph),
+            caption: self.fonts.as_ref().map(|fonts| fonts.caption),
+        }
+    }
+
     pub(super) fn text_fonts(&self) -> Option<(HFONT, HFONT)> {
         self.fonts.as_ref().map(|fonts| (fonts.text, fonts.caption))
+    }
+
+    /// The GDI fonts of the sidebar rows' fallback paint.
+    pub(super) fn row_fonts(&self) -> Option<sidebar::RowFonts> {
+        self.fonts.as_ref().map(|fonts| sidebar::RowFonts {
+            text: fonts.text,
+            strong: fonts.strong,
+            caption: fonts.caption,
+            heading: fonts.heading,
+            glyph: fonts.glyph,
+        })
+    }
+
+    /// split: forgets everything about `tab` (the right pane closed).
+    pub(super) fn forget_tab(&mut self, tab: u64) {
+        self.locations.remove(&tab);
+        self.outlines.remove(&tab);
+        self.recent_pending.remove(&tab);
+        self.reloading.remove(&tab);
+        self.pending_scroll.remove(&tab);
+        self.navigating.remove(&tab);
+        self.pending_top.remove(&tab);
+    }
+
+    /// split: `tab` re-renders for a reload; its location is restored once
+    /// the new document has loaded.
+    pub(super) fn note_reloading(&mut self, tab: u64) {
+        self.reloading.insert(tab);
     }
 
     /// Whether `tab` shows a document (not a startup placeholder).
@@ -683,6 +747,13 @@ impl ChromeState {
     /// The shell window, once `install` ran.
     pub(super) fn window(&self) -> Option<HWND> {
         (self.link.window != 0).then_some(HWND(self.link.window as *mut c_void))
+    }
+
+    /// The library folder or repository that may hold `document` (the link
+    /// resolver's root): the render worker uses it as the document's asset
+    /// root when it holds the document.
+    pub(super) fn asset_root_hint(&self, document: &Path) -> Option<PathBuf> {
+        self.link_root(document)
     }
 
     /// .NET `RenderContext.AllowRemoteAssets` for new renders.
@@ -717,6 +788,12 @@ impl ChromeState {
     /// `ShellLayoutRequest`).
     pub(super) fn breadcrumb_visible(&self) -> bool {
         self.breadcrumb.is_some()
+    }
+
+    /// The severity of the diagnostics message on show, for the card
+    /// colours the shell window paints (spec 5.8).
+    pub(super) fn diagnostic_severity(&self) -> Option<DiagnosticSeverity> {
+        self.diagnostics.current().map(|message| message.severity)
     }
 
     /// Follows the filter box: `query` (already normalized) replaces the
@@ -786,8 +863,17 @@ impl ChromeState {
         {
             return;
         }
-        self.locations
-            .insert(tab_id, TabLocation::new(path.to_path_buf()));
+        let fragment = self
+            .search_open
+            .take_if(|(target, _)| same_document_path(target, path))
+            .map(|(_, fragment)| fragment);
+        if fragment.is_some() {
+            self.search_tabs.insert(tab_id);
+        }
+        self.locations.insert(
+            tab_id,
+            TabLocation::new(path.to_path_buf()).with_fragment(fragment.as_deref()),
+        );
         self.recent_pending.insert(tab_id);
         if self.repository_root.is_none() && !self.detecting_root && !self.library_active() {
             self.spawn_root_detection(path.to_string_lossy().into_owned());
@@ -1069,6 +1155,8 @@ pub(super) fn install(
             (sidebar_controls.splitter, "Drag to resize sidebar"),
             (sidebar_controls.copy_anchor, "Copy anchor"),
             (sidebar_controls.reveal, "Reveal in File Explorer"),
+            (breadcrumb_controls.favorite, crumbs::FAVORITE_TIP),
+            (breadcrumb_controls.side_by_side, crumbs::SIDE_BY_SIDE_TIP),
         ],
     );
     let (store, notice) = match settings_bridge::open() {
@@ -1076,6 +1164,20 @@ pub(super) fn install(
         None => (None, None),
     };
     let settings = settings_bridge::current(store.as_ref());
+    // frame: with `UseIntegratedFrame` on a build that can show Mica, the
+    // tab strip becomes a DirectComposition window (phase 6c, UI-46),
+    // before anything else holds its handle.
+    super::adopt_composited_tab_strip(hwnd, instance, state, settings.use_integrated_frame);
+    // D-4: the new-tab button's tooltip is a rectangle of the (final) tab
+    // strip.
+    if let Some(strip) = state
+        .try_borrow()
+        .ok()
+        .and_then(|state| state.controls)
+        .map(|controls| controls.tabs)
+    {
+        toolbar::add_new_tab_tool(strip);
+    }
     // The library and the interface zoom (Rust edition only): the zoom is
     // known before the first fonts and layout.
     let shell_notice = state
@@ -1093,6 +1195,21 @@ pub(super) fn install(
         app.set_sidebar_visible(settings.is_sidebar_open);
     }
     let mode = SidebarMode::from_setting(settings.sidebar_mode);
+    // The menu strip (UI-36): created hidden; `apply_mode` below and on
+    // every theme change shows it in place of the menu bar when the
+    // temporary setting is on, outside high contrast.
+    let theme_now = state.borrow().theme;
+    menu_strip::register(instance)?;
+    // The integrated frame (UI-39) implies the strip: with its setting on
+    // (Windows 11), the strip is the menu whenever high contrast is off.
+    menu_strip::create(
+        hwnd,
+        instance,
+        menu,
+        settings.use_menu_strip || caption::possible(settings.use_integrated_frame),
+        theme_now,
+        dpi,
+    )?;
     let fonts = Fonts::new(dpi);
     let controls = ChromeControls {
         toolbar,
@@ -1102,9 +1219,10 @@ pub(super) fn install(
         menu,
         tooltip,
     };
+    let wordmark = controls.toolbar.brand_name;
     if let Some(shell) = shell {
         apply_fonts(&controls, shell, None, fonts.handles());
-        order_controls(&controls, shell);
+        order_controls(&controls, shell, false);
         sidebar::select_mode(shell.sidebar, mode);
         // Pointer hover for the owner-drawn buttons and lists, and the flat
         // pivot of the view selector.
@@ -1116,7 +1234,10 @@ pub(super) fn install(
         ]
         .into_iter()
         .chain(controls.breadcrumb.crumbs)
-        {
+        .chain([
+            controls.breadcrumb.favorite,
+            controls.breadcrumb.side_by_side,
+        ]) {
             style::track_hover(button, style::HoverKind::Button);
         }
         for list in [controls.sidebar.outline, controls.sidebar.recent] {
@@ -1151,13 +1272,47 @@ pub(super) fn install(
                 .show(notice.to_string(), DiagnosticSeverity::Warning);
         }
     }
+    // No borrow is held: `SetMenu` resizes the client area at once.
+    let _ = menu_strip::apply_mode(theme_now);
+    // The frame last, once the menu bar is gone (UI-39): the frame change
+    // lays the window out again; the tabs then lead the tab order.
+    caption::install(
+        hwnd,
+        settings.use_integrated_frame,
+        theme_now == EffectiveTheme::HighContrast,
+        wordmark,
+    );
+    if caption::integrated() {
+        reorder_controls(hwnd);
+    }
     Ok(())
+}
+
+/// Restores the tab order for the frame now in use: in the integrated
+/// frame the document tabs come first (they are in the title band, above
+/// the command bar); in the classic frame they follow the command bar.
+pub(super) fn reorder_controls(hwnd: HWND) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    let shell = state.try_borrow().ok().and_then(|state| state.controls);
+    if let Some(shell) = shell {
+        with_controls(&state, |controls| {
+            order_controls(controls, shell, caption::integrated());
+        });
+    }
 }
 
 /// After startup documents were queued: without them, restore the saved
 /// repository (.NET `RestoreSavedRepositoryRootAsync`); then show state.
 pub(super) fn after_startup(hwnd: HWND, state: &Rc<RefCell<AppState>>, document_mode: bool) {
     annotate_controls(state);
+    if let Ok(state) = state.try_borrow() {
+        super::anim::set_allowed(super::anim::motion_allowed(
+            super::animations_enabled(),
+            state.chrome.reading().reduce_motion,
+        ));
+    }
     // The find bar exists now (`input::initialize` runs after `install`).
     let fonts = state
         .try_borrow()
@@ -1224,6 +1379,12 @@ pub(super) fn handle_message(
             .is_some_and(|item| measure_theme(hwnd, item) || menu_theme::measure(hwnd, item))
             .then_some(LRESULT(1)),
         WM_MENUCHAR => menu_theme::menu_char(menu_handle(hwnd), wparam, lparam),
+        // The menu strip follows the selection for Left and Right across
+        // its popups. Not consumed.
+        WM_MENUSELECT => {
+            menu_strip::note_menu_select(wparam, lparam);
+            None
+        }
         // File > Library folders: gray out what does not apply. Not
         // consumed; the window procedure carries on.
         WM_INITMENUPOPUP => {
@@ -1241,9 +1402,12 @@ pub(super) fn handle_message(
         WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
             control_color(hwnd, message, HDC(wparam.0 as *mut c_void), lparam)
         }
-        // The brand image (no child window); reads no shell state.
+        // The brand symbol and the command-bar dividers (no child windows);
+        // reads the theme only when the state is free.
         WM_PAINT => {
-            toolbar::paint_brand(hwnd);
+            let theme =
+                state_of(hwnd).and_then(|state| state.try_borrow().ok().map(|state| state.theme));
+            toolbar::paint_brand(hwnd, theme);
             Some(LRESULT(0))
         }
         // Dispatched by a nested pump while an outer frame holds the state:
@@ -1407,11 +1571,20 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
     if key == VK_TAB.0 {
         return move_focus(hwnd, shift);
     }
+    // D-4: Enter or Space on the focused new-tab button opens a file in a
+    // new tab, as Ctrl+T.
+    if (key == VK_RETURN.0 || key == VK_SPACE.0)
+        && crate::accessibility::native::new_tab_focused()
+        && super::input::tab_strip_window() == Some(msg.hwnd)
+    {
+        super::input::open_in_new_tab(hwnd);
+        return true;
+    }
     if key == VK_RETURN.0 {
         // Space presses a breadcrumb button natively; Enter does the same.
         // SAFETY: reads this thread's focus window and its control id.
         let focused = unsafe { GetFocus() };
-        let slot = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(focused) }
+        let id = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(focused) }
             .ok()
             .filter(|parent| *parent == hwnd)
             .and_then(|_| {
@@ -1419,8 +1592,15 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
                     windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(focused)
                 })
                 .ok()
-            })
-            .and_then(crumbs::crumb_slot);
+            });
+        // D-5: Enter presses a header toggle as Space does.
+        if id.is_some_and(crumbs::is_toggle) {
+            /// `BM_CLICK`.
+            const BM_CLICK: u32 = 0x00F5;
+            send(focused, BM_CLICK, 0, 0);
+            return true;
+        }
+        let slot = id.and_then(crumbs::crumb_slot);
         if let Some(slot) = slot {
             run_action(hwnd, ChromeAction::RevealCrumb(slot));
             return true;
@@ -1459,6 +1639,25 @@ pub(super) fn translate_message(hwnd: HWND, msg: &MSG) -> bool {
 /// A shell accelerator pressed inside the document that `route_key` did
 /// not handle.
 pub(super) fn route_accelerator(hwnd: HWND, chord: ShellAccelerator) {
+    // F10 from the document: the menu strip's menu mode, or the native
+    // menu bar's (what the default window procedure does for F10).
+    if menu_strip::chord(chord.virtual_key, chord.ctrl, chord.shift, chord.alt)
+        == Some(menu_strip::Chord::MenuMode)
+    {
+        if !menu_strip::enter_menu_mode() {
+            const SC_KEYMENU: usize = 0xF100;
+            // SAFETY: posts to this thread's own window.
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(hwnd),
+                    windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND,
+                    WPARAM(SC_KEYMENU),
+                    LPARAM(0),
+                )
+            };
+        }
+        return;
+    }
     if let Some(command) = route_chrome_key(chord.virtual_key, chord.ctrl, chord.shift, chord.alt) {
         run_command(hwnd, command);
     }
@@ -1490,8 +1689,10 @@ pub(super) fn filter_render_outcome(
             chrome
                 .outlines
                 .insert(tab_id, (chrome.outline_generation, outline));
-            if reloading || navigated.is_some() {
+            let from_search = chrome.search_tabs.remove(&tab_id);
+            if reloading || navigated.is_some() || from_search {
                 // .NET `PendingScroll`: restore the location after the load.
+                // A search result scrolls to its heading (FTS-8).
                 chrome.pending_scroll.insert(tab_id);
             }
             if navigated.is_some() {
@@ -1517,8 +1718,9 @@ pub(super) fn filter_render_outcome(
                     .map(|location| location.path().to_path_buf())
             {
                 chrome.add_recent(&path);
-                // reading: an opened document resumes where it was left.
-                super::reading_state::document_shown(tab_id, &path, true);
+                // reading: an opened document resumes where it was left,
+                // unless a search result opened it at a heading.
+                super::reading_state::document_shown(tab_id, &path, !from_search);
             }
             chrome.post(ChromeAction::Sync);
             Some(result)
@@ -1546,6 +1748,7 @@ pub(super) fn filter_render_outcome(
         }
         Err(error) => {
             chrome.recent_pending.remove(&tab_id);
+            chrome.search_tabs.remove(&tab_id);
             chrome.outlines.remove(&tab_id);
             chrome.diagnostic(
                 format!("Unable to open document: {error}"),
@@ -1704,12 +1907,19 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
         state.chrome.fonts.as_ref().map(|fonts| {
             (
                 state.chrome.breadcrumb.clone().unwrap_or_default(),
-                fonts.text,
+                (fonts.text, fonts.strong),
             )
         })
     });
     with_controls(&state, |controls| {
-        toolbar::layout(controls, shell.command, layout.command_bar, dpi, compact);
+        toolbar::layout(
+            controls,
+            shell.command,
+            layout.command_bar,
+            dpi,
+            compact,
+            (layout.title_band.height > 0).then_some(layout.title_brand),
+        );
         sidebar::layout(
             shell.sidebar,
             &controls.sidebar,
@@ -1728,13 +1938,13 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
             let _ = InvalidateRect(Some(shell.command), None, true);
             let _ = InvalidateRect(Some(controls.toolbar.folder), None, true);
         }
-        if let Some((model, font)) = &breadcrumb {
+        if let Some((model, fonts)) = &breadcrumb {
             crumbs::layout(
                 hwnd,
                 &controls.breadcrumb,
                 model,
                 layout.breadcrumb,
-                *font,
+                *fonts,
                 dpi,
             );
         }
@@ -1746,7 +1956,6 @@ pub(super) fn layout_children(hwnd: HWND, layout: &ShellLayout) {
     });
     if let Ok(mut state) = state.try_borrow_mut() {
         state.chrome.diagnostics_laid_out = diagnostics_open;
-        state.chrome.bar_width = layout.command_bar.width;
     }
 }
 
@@ -1824,6 +2033,11 @@ pub(super) fn theme_changed(state: &Rc<RefCell<AppState>>) {
             let _ = unsafe { InvalidateRect(Some(window), None, true) };
         }
     });
+    // The menu strip or the native menu bar: high contrast keeps the bar
+    // (spec 5.4). A change moves the command bar's items.
+    if menu_strip::apply_mode(theme) && window != 0 {
+        relayout(HWND(window as *mut c_void), state);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1870,6 +2084,7 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         MENU_LIBRARY_UP if clicked => ChromeAction::Command(ChromeCommand::MoveLibraryFolderUp),
         MENU_LIBRARY_DOWN if clicked => ChromeAction::Command(ChromeCommand::MoveLibraryFolderDown),
         MENU_LIBRARY_RETRY if clicked => ChromeAction::Command(ChromeCommand::RetryLibraryFolders),
+        MENU_SEARCH_DOCUMENTS if clicked => ChromeAction::Command(ChromeCommand::SearchDocuments),
         _ if clicked
             && id >= MENU_ZOOM_STEP_FIRST
             && id < MENU_ZOOM_STEP_FIRST + marknexia_files::shell_store::ZOOM_STEPS.len() =>
@@ -1883,6 +2098,13 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         ID_FILTER if code == EN_CHANGE => ChromeAction::FilterChanged,
         _ if clicked && crumbs::crumb_slot(id).is_some() => {
             ChromeAction::RevealCrumb(id - crumbs::ID_CRUMB_FIRST)
+        }
+        // D-5: the header toggles run the menu items' commands.
+        crumbs::ID_FAVORITE_TOGGLE if clicked => {
+            ChromeAction::Command(ChromeCommand::ToggleFavorite)
+        }
+        crumbs::ID_SIDE_BY_SIDE_TOGGLE if clicked => {
+            ChromeAction::Command(ChromeCommand::ToggleSideBySide)
         }
         ID_DIAGNOSTIC_CLOSE if clicked => ChromeAction::DismissDiagnostic,
         ID_THEME if code == CBN_SELCHANGE => {
@@ -1926,6 +2148,7 @@ fn on_notify(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
             }
             Some(LRESULT(0))
         }
+        (ID_TREE, NM_CUSTOMDRAW) => Some(LRESULT(tree_custom_draw(hwnd, lparam))),
         (ID_TREE, NM_CLICK) => {
             let item = sidebar::tree_item_at_cursor(header.hwndFrom);
             open_tree_item(hwnd, header.hwndFrom, item);
@@ -1951,6 +2174,83 @@ fn on_notify(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
         }
         _ => None,
     }
+}
+
+/// `NM_CUSTOMDRAW` from the repository tree (spec 5.5, UI-22): item
+/// notifications for the whole paint, then each row painted by
+/// `sidebar::draw_tree_item` instead of the control. Without the shell
+/// state (a busy borrow) the control paints the row itself.
+fn tree_custom_draw(hwnd: HWND, lparam: LPARAM) -> isize {
+    use windows::Win32::UI::Controls::NMTVCUSTOMDRAW;
+    const CDDS_PREPAINT: u32 = 0x1;
+    const CDDS_ITEMPREPAINT: u32 = 0x1_0001;
+    const CDRF_DODEFAULT: isize = 0x0;
+    const CDRF_SKIPDEFAULT: isize = 0x4;
+    const CDRF_NOTIFYITEMDRAW: isize = 0x20;
+    // SAFETY: NM_CUSTOMDRAW from a tree view carries an NMTVCUSTOMDRAW
+    // valid for this message.
+    let Some(draw) = (unsafe { (lparam.0 as *const NMTVCUSTOMDRAW).as_ref() }) else {
+        return CDRF_DODEFAULT;
+    };
+    match draw.nmcd.dwDrawStage.0 {
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            let paint = state_of(hwnd).and_then(|state| {
+                let state = state.try_borrow().ok()?;
+                Some((
+                    state.theme,
+                    palette(state.theme),
+                    state.chrome.row_fonts()?,
+                    state.dpi,
+                ))
+            });
+            let Some((theme, colors, fonts, dpi)) = paint else {
+                return CDRF_DODEFAULT;
+            };
+            // No borrow is held: the row's paint queries the tree.
+            sidebar::draw_tree_item(draw, theme, colors, fonts, dpi);
+            CDRF_SKIPDEFAULT
+        }
+        _ => CDRF_DODEFAULT,
+    }
+}
+
+/// The outline's reading thread follows the reader (UI-20): the heading
+/// of the active document's newest scroll report (`reading_state`) is the
+/// outline's current row. Called after each scroll report and each sync.
+pub(super) fn refresh_outline_current(hwnd: HWND) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    let Ok(state) = state.try_borrow() else {
+        return;
+    };
+    let chrome = &state.chrome;
+    let Some(list) = chrome.controls.map(|controls| controls.sidebar.outline) else {
+        return;
+    };
+    let found = chrome.shown_outline.and_then(|(tab, _)| {
+        let path = chrome.locations.get(&tab)?.path().to_path_buf();
+        let slugs: Vec<String> = chrome
+            .outlines
+            .get(&tab)
+            .map(|(_, entries)| entries.iter().map(|entry| entry.slug.clone()).collect())
+            .unwrap_or_default();
+        Some((tab, path, slugs))
+    });
+    drop(state);
+    // No shown outline or no document location: no row is current, so a
+    // marker left from the previous document must not stay (UI-31).
+    let Some((tab, path, slugs)) = found else {
+        sidebar::set_outline_current(list, None);
+        return;
+    };
+    let anchor = super::reading_state::current_anchor(tab, &path);
+    let current = anchor.and_then(|anchor| {
+        let anchor = anchor.trim_start_matches('#');
+        slugs.iter().position(|slug| slug == anchor)
+    });
+    sidebar::set_outline_current(list, current);
 }
 
 fn open_tree_item(hwnd: HWND, tree: HWND, item: HTREEITEM) {
@@ -2019,27 +2319,29 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             | ID_COPY_ANCHOR
             | ID_REVEAL
             | ID_THEME
-    ) || crumbs::crumb_slot(id).is_some())
+    ) || crumbs::crumb_slot(id).is_some()
+        || crumbs::is_toggle(id))
         && toolbar::button_face(id, false).is_none()
     {
         return None;
     }
     // Copy what painting needs, then release the borrow: painting the
     // lists sends LB_GETTEXT to the list box.
-    let (theme, colors, fonts, dpi, message, compact, bar_width, crumb_label) = {
+    let (theme, colors, fonts, row_fonts, dpi, message, compact, crumb_label) = {
         let state = state_of(hwnd)?;
         let state = state.try_borrow().ok()?;
+        let row_fonts = state.chrome.row_fonts()?;
         let fonts = state.chrome.fonts.as_ref()?;
         (
             state.theme,
             palette(state.theme),
             (fonts.glyph, fonts.text, fonts.caption),
+            row_fonts,
             state.dpi,
-            (id == ID_DIAGNOSTIC_ICON)
+            matches!(id, ID_DIAGNOSTIC_ICON | ID_DIAGNOSTIC_CLOSE)
                 .then(|| state.chrome.diagnostics.current().cloned())
                 .flatten(),
             state.chrome.compact == Some(true),
-            state.chrome.bar_width,
             // The window text of a breadcrumb button is its accessible
             // name; the visible label comes from the model.
             crumbs::crumb_slot(id)
@@ -2064,7 +2366,12 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
             item,
             theme,
             colors,
-            diagnostics::background(theme, colors),
+            diagnostics::card_colors(
+                theme,
+                colors,
+                message.as_ref().map(|message| message.severity),
+            )
+            .fill,
             '\u{E711}',
             None,
             buttons,
@@ -2101,29 +2408,15 @@ fn on_draw_item(hwnd: HWND, item: &DRAWITEMSTRUCT) -> Option<LRESULT> {
                 crumb_label.as_deref().unwrap_or(""),
             );
         }
-        (ID_OUTLINE, _) => sidebar::draw_outline_item(item, sidebar, fonts.1, dpi),
-        (ID_RECENT, _) => sidebar::draw_recent_item(item, sidebar, (fonts.1, fonts.2), dpi),
-        (ID_THEME, _) => toolbar::draw_theme_item(
-            item,
-            theme,
-            colors,
-            fonts.1,
-            dpi,
-            toolbar::theme_prefix(compact, bar_width, dpi),
-        ),
+        (toggle, _) if crumbs::is_toggle(toggle) => {
+            crumbs::draw_toggle(item, theme, colors, fonts.0, dpi);
+        }
+        (ID_OUTLINE, _) => sidebar::draw_outline_item(item, theme, colors, row_fonts, dpi),
+        (ID_RECENT, _) => sidebar::draw_recent_item(item, theme, colors, row_fonts, dpi),
+        (ID_THEME, _) => toolbar::draw_theme_item(item, theme, colors, fonts.1, dpi, compact),
         (_, Some((glyph, label))) => {
-            toolbar::draw_button(
-                item,
-                theme,
-                colors,
-                colors.surface,
-                glyph,
-                label,
-                buttons,
-                dpi,
-            );
-            // The command bar's bottom line runs under the button.
-            toolbar::bar_line(item, theme, colors);
+            // No rule under the command bar (UI-8).
+            toolbar::draw_button(item, theme, colors, colors.deck, glyph, label, buttons, dpi);
         }
         _ => return None,
     }
@@ -2155,10 +2448,14 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
     let id =
         usize::try_from(unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(control) })
             .ok()?;
-    let (theme, colors) = {
+    let (theme, colors, severity) = {
         let state = state_of(hwnd)?;
         let state = state.try_borrow().ok()?;
-        (state.theme, palette(state.theme))
+        (
+            state.theme,
+            palette(state.theme),
+            state.chrome.diagnostic_severity(),
+        )
     };
     let sidebar = style::sidebar_colors(theme, colors);
     let window_pair = (
@@ -2175,6 +2472,7 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
             | ID_BRAND_TAGLINE
             | ID_STATUS
             | ID_FIND_COUNT
+            | ID_DIAGNOSTIC_TEXT
             | crumbs::ID_CRUMB_DOCUMENT,
         )
         | (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER)
@@ -2182,13 +2480,26 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
         {
             window_pair
         }
-        (WM_CTLCOLORSTATIC, ID_BRAND_NAME | crumbs::ID_CRUMB_DOCUMENT) => {
-            (colors.surface, colors.text)
+        // The command bar and the status bar are on the deck; the find bar
+        // and the document header are on the sheet (UI-1).
+        (WM_CTLCOLORSTATIC, ID_BRAND_NAME) => (colors.deck, colors.text),
+        (WM_CTLCOLORSTATIC, crumbs::ID_CRUMB_DOCUMENT) => (colors.sheet, colors.text),
+        (WM_CTLCOLORSTATIC, ID_BRAND_TAGLINE | ID_STATUS) => (colors.deck, colors.text_secondary),
+        // "No matches" in the danger colour (spec 5.7).
+        (WM_CTLCOLORSTATIC, ID_FIND_COUNT) => (
+            colors.sheet,
+            if window_text(control) == crate::find::NO_MATCHES {
+                colors.danger
+            } else {
+                colors.text_secondary
+            },
+        ),
+        // The message on the diagnostics card (spec 5.8).
+        (WM_CTLCOLORSTATIC, ID_DIAGNOSTIC_TEXT) => {
+            let card = diagnostics::card_colors(theme, colors, severity);
+            (card.fill, card.text)
         }
-        (WM_CTLCOLORSTATIC, ID_BRAND_TAGLINE | ID_STATUS | ID_FIND_COUNT) => {
-            (colors.surface, colors.text_secondary)
-        }
-        (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER) => (colors.surface, colors.text),
+        (WM_CTLCOLOREDIT, ID_FIND_EDIT | ID_FILTER) => (colors.sheet, colors.text),
         _ => return None,
     };
     let (background, text) = (native_color(background), native_color(text));
@@ -2198,18 +2509,6 @@ fn control_color(hwnd: HWND, message: u32, dc: HDC, lparam: LPARAM) -> Option<LR
         SetBkColor(dc, background);
     }
     Some(LRESULT(style::brush(background).0 as isize))
-}
-
-/// The foreground color for text on `background`: in high contrast, text on
-/// a button face uses ButtonText (WindowText belongs on Window).
-pub(super) fn readable_on(background: ColorSpec, foreground: ColorSpec) -> ColorSpec {
-    match (background, foreground) {
-        (
-            ColorSpec::System(SystemColorRole::ButtonFace),
-            ColorSpec::System(SystemColorRole::WindowText),
-        ) => ColorSpec::System(SystemColorRole::ButtonText),
-        _ => foreground,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2638,6 +2937,10 @@ fn help_context(hwnd: HWND) -> crate::help::HelpContext {
     if all_windows(&controls).contains(&focus) {
         return HelpContext::Window;
     }
+    // split: the two document panes and the divider.
+    if super::split::has_focus(&state, focus) {
+        return HelpContext::SideBySide;
+    }
     tab.context()
 }
 
@@ -2682,6 +2985,12 @@ fn run_command_inner(hwnd: HWND, command: ChromeCommand) {
         ChromeCommand::ShowTroubleshooting => request_troubleshooting(hwnd),
         ChromeCommand::ShowSbom => request_sbom(hwnd),
         ChromeCommand::CheckForUpdates => updater::request_check(hwnd),
+        ChromeCommand::ToggleSideBySide => {
+            super::split::run(hwnd, super::split::SplitCommand::Toggle);
+        }
+        ChromeCommand::OpenInRightPane => {
+            super::split::run(hwnd, super::split::SplitCommand::OpenRight);
+        }
         ChromeCommand::ZoomIn
         | ChromeCommand::ZoomOut
         | ChromeCommand::ZoomReset
@@ -2691,6 +3000,7 @@ fn run_command_inner(hwnd: HWND, command: ChromeCommand) {
         | ChromeCommand::MoveLibraryFolderUp
         | ChromeCommand::MoveLibraryFolderDown
         | ChromeCommand::RetryLibraryFolders => library::run_command(hwnd, command),
+        ChromeCommand::SearchDocuments => search::show(hwnd),
     }
 }
 
@@ -2765,6 +3075,9 @@ fn apply_fonts(
             fonts.brand_tagline
         } else if window == controls.sidebar.header {
             fonts.heading
+        } else if window == controls.breadcrumb.document {
+            // The document name in `body_strong` (spec 5.6).
+            fonts.strong
         } else {
             fonts.text
         };
@@ -2780,7 +3093,7 @@ fn apply_fonts(
 /// Tab order follows the visual order: toolbar, tab strip, sidebar, find
 /// bar, breadcrumb path, diagnostics, status; the document follows the last
 /// chrome control.
-fn order_controls(c: &ChromeControls, shell: ShellControls) {
+fn order_controls(c: &ChromeControls, shell: ShellControls, tabs_first: bool) {
     let mut order = vec![
         c.toolbar.toggle,
         c.toolbar.brand_name,
@@ -2813,6 +3126,16 @@ fn order_controls(c: &ChromeControls, shell: ShellControls) {
         c.sidebar.splitter,
         shell.find,
     ];
+    // The menu strip right after Toggle sidebar (spec section 8); hidden
+    // (and so skipped by Tab) while the native menu bar is used.
+    if let Some(strip) = menu_strip::window() {
+        order.insert(1, strip);
+    }
+    // The integrated frame: the tabs in the title band lead (UI-41).
+    if tabs_first && let Some(index) = order.iter().position(|window| *window == shell.tabs) {
+        let tabs = order.remove(index);
+        order.insert(0, tabs);
+    }
     order.extend(c.breadcrumb.windows());
     order.extend([
         c.diagnostics.icon,
@@ -2856,13 +3179,77 @@ fn move_focus(hwnd: HWND, backward: bool) -> bool {
             }
             Some(child)
         };
+        // D-4: inside the tab strip, Tab goes from the tabs to the "Open
+        // file in new tab" button, Shift+Tab back; Shift+Tab into the strip
+        // lands on the button.
+        let strip = super::input::tab_strip_window();
+        if let Some(strip) = strip.filter(|strip| current == Some(*strip)) {
+            if !backward
+                && !crate::accessibility::native::new_tab_focused()
+                && new_tab_shown(hwnd, strip)
+            {
+                crate::accessibility::native::set_new_tab_focused(true);
+                new_tab_focus_moved(hwnd, strip);
+                return true;
+            }
+            if backward && crate::accessibility::native::new_tab_focused() {
+                crate::accessibility::native::set_new_tab_focused(false);
+                new_tab_focus_moved(hwnd, strip);
+                return true;
+            }
+        }
         match GetNextDlgTabItem(hwnd, current, backward) {
             Ok(next) => {
+                if Some(next) == strip {
+                    crate::accessibility::native::set_new_tab_focused(
+                        backward && new_tab_shown(hwnd, next),
+                    );
+                }
                 let _ = SetFocus(Some(next));
                 true
             }
             Err(_) => false,
         }
+    }
+}
+
+/// The new-tab button fits in the strip `strip` now (D-4).
+fn new_tab_shown(hwnd: HWND, strip: HWND) -> bool {
+    let mut client = windows::Win32::Foundation::RECT::default();
+    // SAFETY: plain query of this thread's tab strip.
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(strip, &mut client) }
+        .is_err()
+    {
+        return false;
+    }
+    // SAFETY: plain DPI query.
+    let dpi = crate::zoom::chrome_dpi(
+        unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(strip) }.max(96),
+    );
+    let count = state_of(hwnd).map_or(0, |state| {
+        crate::reentry::read(&state, |state| Rc::clone(&state.portable))
+            .and_then(|portable| crate::reentry::read(&portable, |app| app.tabs().tabs().len()))
+            .unwrap_or(0)
+    });
+    crate::accessibility::new_tab_slot(
+        client.right - client.left,
+        count,
+        i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX),
+        i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44),
+    )
+    .is_some()
+}
+
+/// The strip's focus moved between its tabs and the new-tab button: repaint
+/// the focus ring and tell UI Automation clients (D-4).
+fn new_tab_focus_moved(hwnd: HWND, strip: HWND) {
+    // SAFETY: repaint request for this thread's tab strip.
+    let _ = unsafe { InvalidateRect(Some(strip), None, false) };
+    let provider = state_of(hwnd)
+        .and_then(|state| crate::reentry::read(&state, |state| state.accessibility.clone()))
+        .flatten();
+    if let Some(provider) = provider {
+        provider.notify_focused();
     }
 }
 
@@ -2900,6 +3287,8 @@ fn reload_active(hwnd: HWND) {
         path
     };
     start_render(hwnd, &state, active, path);
+    // split: the right pane's document follows a reload too.
+    super::split::reload_pane(hwnd, &state);
     refresh_status(&state);
 }
 
@@ -2949,6 +3338,13 @@ fn outline_jump(hwnd: HWND, index: usize) {
 /// a repository README: a missing file is reported; an open document is
 /// selected and scrolled to its top; otherwise a new tab opens.
 pub(super) fn open_or_select(hwnd: HWND, path: PathBuf) {
+    open_at(hwnd, path, None);
+}
+
+/// `open_or_select`, then the heading `fragment` (a search result, FTS-8):
+/// an open document is selected and scrolled to it; a new tab opens there.
+/// Reading progress is not resumed for a document opened this way.
+fn open_at(hwnd: HWND, path: PathBuf, fragment: Option<String>) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
@@ -2965,7 +3361,11 @@ pub(super) fn open_or_select(hwnd: HWND, path: PathBuf) {
     let started = chrome.link.spawn("marknexia-open-check", move || {
         // input: identification-only QoS open, after the gate above.
         let exists = crate::documents::probe_is_file(&path);
-        Some(WorkerResult::OpenChecked { path, exists })
+        Some(WorkerResult::OpenChecked {
+            path,
+            exists,
+            fragment,
+        })
     });
     if !started {
         chrome.diagnostic(
@@ -2977,7 +3377,7 @@ pub(super) fn open_or_select(hwnd: HWND, path: PathBuf) {
 
 /// The rest of `open_or_select` once the file is known to exist: an open
 /// document is selected and scrolled to its top; otherwise a new tab opens.
-fn finish_open(hwnd: HWND, path: PathBuf, exists: bool) {
+fn finish_open(hwnd: HWND, path: PathBuf, exists: bool, fragment: Option<String>) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
@@ -3040,13 +3440,24 @@ fn finish_open(hwnd: HWND, path: PathBuf, exists: bool) {
                 .chrome
                 .locations
                 .get_mut(&tab)
-                .is_some_and(|location| location.navigate_to(None));
-            if changed {
+                .is_some_and(|location| location.navigate_to(fragment.as_deref()));
+            if fragment.is_some() {
+                // A search result: always show its heading, also when the
+                // location did not change (the reader may have scrolled).
+                links::scroll_location(&state, tab, fragment.as_deref(), 0);
+            } else if changed {
                 scroll_tab(&state, tab, None);
             }
             sync_ui(hwnd);
         }
-        None => open_document(hwnd, path),
+        None => {
+            if let Some(fragment) = fragment {
+                state.borrow_mut().chrome.search_open = Some((path.clone(), fragment));
+            }
+            open_document(hwnd, path);
+            // `note_render` took it, unless the document did not render.
+            state.borrow_mut().chrome.search_open = None;
+        }
     }
 }
 
@@ -3102,7 +3513,7 @@ fn finish_open_repository(hwnd: HWND, folder: &Path, exists: bool, readme: Optio
     if library_mode {
         library::add_folder(hwnd, folder);
         if let Some(readme) = readme {
-            finish_open(hwnd, readme, true);
+            finish_open(hwnd, readme, true, None);
         }
         return;
     }
@@ -3134,7 +3545,7 @@ fn finish_open_repository(hwnd: HWND, folder: &Path, exists: bool, readme: Optio
     }
     relayout(hwnd, &state);
     if let Some(readme) = readme {
-        finish_open(hwnd, readme, true);
+        finish_open(hwnd, readme, true, None);
     }
     sync_ui(hwnd);
 }
@@ -3285,6 +3696,17 @@ pub(super) fn refresh_reading(hwnd: HWND) {
             state.chrome.reading(),
         )
     };
+    // Spec 3.9: the chrome's motion follows "Reduce motion" and the
+    // Windows animation setting (UI-58).
+    let allowed = super::anim::motion_allowed(super::animations_enabled(), reading.reduce_motion);
+    let was_allowed = super::anim::allowed();
+    super::anim::set_allowed(allowed);
+    if was_allowed && !allowed {
+        // A layout transition that was cut short ends in the final layout.
+        // SAFETY: plain query of this thread's window.
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96);
+        super::reflow(hwnd, dpi);
+    }
     if let Some(session) = take_session(&state) {
         for tab in tabs {
             if let Some(host) = session.host(tab) {
@@ -3423,8 +3845,12 @@ pub(super) fn apply_worker_results(hwnd: HWND) {
         // Opening continues outside the borrow: it selects tabs, starts
         // renders and talks to WebView2.
         match result {
-            WorkerResult::OpenChecked { path, exists } => {
-                finish_open(hwnd, path, exists);
+            WorkerResult::OpenChecked {
+                path,
+                exists,
+                fragment,
+            } => {
+                finish_open(hwnd, path, exists, fragment);
                 continue;
             }
             WorkerResult::FolderChecked {
@@ -3695,13 +4121,17 @@ fn sync_ui(hwnd: HWND) {
         /// The active document, for the library menu items (COL-1).
         active_path: Option<PathBuf>,
     }
-    let open_tabs: BTreeSet<u64> = portable
+    let mut open_tabs: BTreeSet<u64> = portable
         .borrow()
         .tabs()
         .tabs()
         .iter()
         .map(|tab| tab.id().get())
         .collect();
+    // split: the right pane's document is kept while the window is split.
+    if state.try_borrow().is_ok_and(|state| state.split.enabled()) {
+        open_tabs.insert(crate::split::PANE_TAB_ID);
+    }
     let snapshot = {
         let Ok(mut state_ref) = state.try_borrow_mut() else {
             return;
@@ -3713,6 +4143,7 @@ fn sync_ui(hwnd: HWND) {
         chrome.outlines.retain(|tab, _| open_tabs.contains(tab));
         chrome.reloading.retain(|tab| open_tabs.contains(tab));
         chrome.pending_scroll.retain(|tab| open_tabs.contains(tab));
+        chrome.search_tabs.retain(|tab| open_tabs.contains(tab));
         chrome.navigating.retain(|tab, _| open_tabs.contains(tab));
         chrome.pending_top.retain(|tab, _| open_tabs.contains(tab));
         let outline_key = active.map(|tab| {
@@ -3847,6 +4278,7 @@ fn sync_ui(hwnd: HWND) {
     if let Some(entries) = snapshot.outline {
         sidebar::fill_outline(controls.sidebar.outline, &entries);
     }
+    refresh_outline_current(hwnd);
     if let Some(paths) = snapshot.recent {
         sidebar::fill_recent(controls.sidebar.recent, &paths);
     }
@@ -3918,6 +4350,13 @@ fn sync_ui(hwnd: HWND) {
     if let Some(menu) = controls.menu {
         bookmarks::sync_menu(menu, snapshot.active_path.as_deref());
     }
+    // D-5: the Favorite toggle follows the menu check (Ctrl+D, the menu or
+    // the toggle itself).
+    crumbs::sync_toggles(
+        &controls.breadcrumb,
+        Some(bookmarks::is_favorite(snapshot.active_path.as_deref())),
+        None,
+    );
     send(controls.toolbar.theme, CB_SETCURSEL, theme_index(theme), 0);
     if let Some(selector) = snapshot.selector {
         sidebar::select_mode(selector, snapshot.mode);
@@ -3932,7 +4371,10 @@ fn sync_ui(hwnd: HWND) {
     unsafe {
         let _ = InvalidateRect(Some(controls.diagnostics.icon), None, true);
         let _ = InvalidateRect(Some(controls.diagnostics.text), None, true);
+        let _ = InvalidateRect(Some(controls.diagnostics.close), None, true);
     }
+    // The card around them follows the severity (spec 5.8).
+    super::invalidate_sheet_rows(hwnd);
     // The path row: texts and accessible names first, then the layout
     // places the buttons (and opens or closes the row).
     let breadcrumb_changed = snapshot.breadcrumb.is_some();
@@ -3975,6 +4417,8 @@ mod tests {
             super::crumbs::ID_CRUMB_FIRST + 5,
             super::crumbs::ID_CRUMB_FIRST + 6,
             super::crumbs::ID_CRUMB_DOCUMENT,
+            super::crumbs::ID_FAVORITE_TOGGLE,
+            super::crumbs::ID_SIDE_BY_SIDE_TOGGLE,
             super::super::COMMAND_OPEN_ID,
             ID_SELECTOR,
             ID_TOGGLE_SIDEBAR,

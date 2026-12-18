@@ -1,8 +1,12 @@
 //! Immutable content and bounded decisions shared by WebView2 callbacks.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use marknexia_rendering::{PageIdentity, RenderLimits, RenderedDocument};
+use marknexia_rendering::{PageIdentity, PageKind, RenderLimits, RenderedDocument};
 use marknexia_security::{ContentPolicy, HtmlPolicy, SanitizedFragment};
 
 use crate::{
@@ -22,6 +26,11 @@ const MAX_TITLE_MARKUP_BYTES: usize = 64 * 1024;
 /// whose header repeats the page's own meta policy plus the header-only
 /// `frame-ancestors 'none'` (see [`HostDocument::from_rendered`]).
 pub const DEFAULT_RESPONSE_CSP: &str = "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/// Response-header policy for a document image read from disk. Browsers
+/// never run script in an image, and the broker grants these paths to image
+/// requests only; for an SVG the policy still allows no script, no
+/// subresource but inline styles and `data:` images, and sandboxes it.
+pub const LOCAL_IMAGE_CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; sandbox; frame-ancestors 'none'";
 pub const MAX_ASSET_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ASSETS: usize = 32;
 
@@ -121,6 +130,12 @@ pub struct HostDocument {
     assets: BTreeMap<String, Asset>,
     /// The page loads the pinned Mermaid runtime, so the broker serves it.
     mermaid_runtime: bool,
+    /// The page's `<base href>` path below its origin (`/` or
+    /// `/docs/sub/`, percent-encoded as the renderer wrote it).
+    base_path: String,
+    /// The document's asset root (.NET `DocumentAssetContext.RootPath`):
+    /// image requests on the origin are read below it from disk.
+    local_root: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,7 +176,15 @@ impl HostDocument {
         remote_images: bool,
     ) -> Result<Self, DocumentError> {
         const PREFIX: &str = "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"";
-        const HEAD: &str = "\">\n<head>\n  <meta charset=\"utf-8\" />\n";
+        const HEAD: &str = ">\n<head>\n  <meta charset=\"utf-8\" />\n";
+        // The renderer's `PageKind` attributes: none for a document, one
+        // fixed `data-page` value for a shell page. Nothing else may
+        // follow the theme.
+        const PAGE_ATTRIBUTES: [&str; 3] = [
+            PageKind::Document.attribute(),
+            PageKind::Home.attribute(),
+            PageKind::Handbook.attribute(),
+        ];
         const HEAD_END: &str = "\n  </style>\n</head>\n<body>\n";
         if rendered.page_bytes() > MAX_DOCUMENT_BYTES - MAX_TITLE_MARKUP_BYTES {
             return Err(DocumentError::TooLarge);
@@ -178,10 +201,17 @@ impl HostDocument {
             .and_then(|window| window.find('"'))
             .map(|offset| PREFIX.len() + offset)
             .ok_or(DocumentError::IdentityMismatch)?;
-        if !page[theme_end..].starts_with(HEAD) {
-            return Err(DocumentError::IdentityMismatch);
-        }
-        let insert_at = theme_end + HEAD.len();
+        // `theme_end` is the theme value's closing quote.
+        let after_theme = &page[theme_end + 1..];
+        let attribute = PAGE_ATTRIBUTES
+            .iter()
+            .find(|attribute| {
+                after_theme
+                    .strip_prefix(**attribute)
+                    .is_some_and(|rest| rest.starts_with(HEAD))
+            })
+            .ok_or(DocumentError::IdentityMismatch)?;
+        let insert_at = theme_end + 1 + attribute.len() + HEAD.len();
         // The first `</style></head><body>` ends the template head: the
         // bundled stylesheet precedes it and contains no such text.
         let head_end = page.find(HEAD_END).ok_or(DocumentError::IdentityMismatch)?;
@@ -195,9 +225,25 @@ impl HostDocument {
             html_encode(&page_csp)
         );
         let expected_base = format!("<base href=\"{}/", html_encode(&origin));
-        if !head.contains(&expected_meta) || !head.contains(&expected_base) {
+        if !head.contains(&expected_meta) {
             return Err(DocumentError::IdentityMismatch);
         }
+        // The base path the renderer wrote (`RenderContext::document_directory`,
+        // one percent-encoded segment each): only unreserved characters,
+        // `%` and `/`, so it needs no decoding here.
+        let base_path = head
+            .find(&expected_base)
+            .map(|start| &head[start + expected_base.len() - 1..])
+            .and_then(|rest| rest.split_once('"'))
+            .map(|(path, _)| path.to_owned())
+            .filter(|path| {
+                path.ends_with('/')
+                    && path.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric()
+                            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'%' | b'/')
+                    })
+            })
+            .ok_or(DocumentError::IdentityMismatch)?;
         // The runtime is served only to a page whose template loads it with
         // this identity's nonce (.NET maps `marknexia.assets` only then).
         // The tag follows the body, which is sanitized and cannot hold one.
@@ -232,9 +278,50 @@ impl HostDocument {
             document_csp: format!("{csp}; frame-ancestors 'none'"),
             assets: BTreeMap::new(),
             mermaid_runtime,
+            base_path,
+            local_root: None,
         };
         document.validate()?;
         Ok(document)
+    }
+
+    /// Serves the page's relative images from `root` (.NET
+    /// `DocumentAssetContext.RootPath`: the repository root, else the
+    /// document folder's parent). Render the page with
+    /// `RenderContext::document_directory` set to the document's folder
+    /// relative to `root`, so its `<base href>` resolves relative images
+    /// below the root. Every read is checked again by
+    /// `marknexia_files::local_asset::LocalAssetReader`.
+    #[must_use]
+    pub fn with_local_images(mut self, root: PathBuf) -> Self {
+        self.local_root = Some(root);
+        self
+    }
+
+    /// The asset root that serves this page's images, if any.
+    #[must_use]
+    pub fn local_image_root(&self) -> Option<&Path> {
+        self.local_root.as_deref()
+    }
+
+    /// The page's base URI (`{origin}/` or `{origin}/docs/sub/`): relative
+    /// links and images resolve against it.
+    #[must_use]
+    pub fn base_uri(&self) -> String {
+        format!("{}{}", self.origin, self.base_path)
+    }
+
+    /// The asset root and decoded relative path when `request` is a
+    /// document image to read from disk ([`BrokerDecision::LocalImage`]).
+    /// [`Self::resolve`] denies such a request: the read runs off the UI
+    /// thread and its response is completed later.
+    #[must_use]
+    pub fn local_image_request(&self, request: &BrokerRequest<'_>) -> Option<(PathBuf, String)> {
+        let root = self.local_root.as_ref()?;
+        match self.broker().resolve(request) {
+            BrokerDecision::LocalImage { relative_path } => Some((root.clone(), relative_path)),
+            _ => None,
+        }
     }
 
     pub fn new(
@@ -344,6 +431,8 @@ impl HostDocument {
             document_csp: DEFAULT_RESPONSE_CSP.to_owned(),
             assets,
             mermaid_runtime: false,
+            base_path: "/".to_owned(),
+            local_root: None,
         };
         document.validate()?;
         Ok(document)
@@ -352,6 +441,7 @@ impl HostDocument {
     fn broker(&self) -> TabResourceBroker {
         TabResourceBroker::with_origin(self.tab_id, self.origin.clone())
             .with_mermaid_runtime(self.mermaid_runtime)
+            .with_local_images(self.local_root.is_some())
     }
 
     /// The page loads the pinned Mermaid runtime, which the broker then
@@ -447,6 +537,9 @@ impl HostDocument {
                 .get(&relative_path)
                 .map(|asset| ResponseSpec::ok(asset.kind.content_type(), asset.as_bytes()))
                 .unwrap_or_else(ResponseSpec::forbidden),
+            // Served asynchronously (see `local_image_request`); a
+            // synchronous answer is a denial.
+            BrokerDecision::LocalImage { .. } => ResponseSpec::forbidden(),
             BrokerDecision::BundledRuntime(runtime) => ResponseSpec {
                 static_body: Some(runtime.bytes()),
                 ..ResponseSpec::ok(runtime.content_type(), runtime.bytes())

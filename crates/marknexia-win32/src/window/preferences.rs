@@ -9,19 +9,25 @@
 //! texts, system colors (high contrast included) and the system focus
 //! rectangle, which the dialog shows from the start. The caller holds no
 //! `AppState` borrow: the dialog runs a nested modal loop.
+//!
+//! UI revamp P7 (UI-52): the shared dialog look (`dialog_look`) with the
+//! layout of POC 04. The ids, texts, labels, tab order and keys are
+//! unchanged.
 
 use marknexia_core::reading::{
     LINE_SPACING_CHOICES, ReadingFont, ReadingPreferences, ReadingWidth, TEXT_SIZE_CHOICES,
     line_spacing_label, nearest_choice, text_size_label,
 };
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{
         EndDialog, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW,
-        WM_COMMAND, WM_HELP, WM_INITDIALOG,
+        WM_COMMAND, WM_DRAWITEM, WM_HELP, WM_INITDIALOG,
     },
 };
 
+use super::dialog_look::TextRole;
 use super::dialogs::{
     BUTTON, BUTTON_HEIGHT, CLASS_BUTTON, CLASS_STATIC, DEFAULT_BUTTON, ID_HELP, Template, WS_CHILD,
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, request_help,
@@ -41,6 +47,20 @@ pub(super) const ID_WIDTH: u16 = 304;
 pub(super) const ID_SPACING: u16 = 305;
 pub(super) const ID_MOTION: u16 = 306;
 pub(super) const ID_DEFAULTS: u16 = 307;
+/// The note under the toggle (a static text; its AutomationId).
+const ID_NOTE: u16 = 308;
+/// The preview card (D-6, UI-59): an owner-drawn static named "Preview".
+pub(super) const ID_PREVIEW: u16 = 309;
+/// `SS_OWNERDRAW`.
+const SS_OWNERDRAW: u32 = 0x000D;
+/// `CBN_SELCHANGE`.
+const CBN_SELCHANGE: usize = 1;
+/// The preview's sample text: two lines in the chosen font, size and
+/// spacing.
+const PREVIEW_TEXT: [&str; 2] = [
+    "Long documents stay easy to follow.",
+    "This sample uses the font, size and spacing you pick.",
+];
 
 const CBS_DROPDOWNLIST: u32 = 0x3;
 const BS_AUTOCHECKBOX: u32 = 0x3;
@@ -152,46 +172,192 @@ const LISTS: [u16; 5] = [ID_THEME, ID_FONT, ID_SIZE, ID_WIDTH, ID_SPACING];
 /// Shows the dialog. `Some` with the new choices after OK; `None` after
 /// Cancel, Esc, or when the dialog could not be shown.
 pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
-    // Dialog units. Each list row is 20 units apart; the lists are 140
-    // units tall so they drop down without a scroll bar for most choices.
-    let mut template = Template::new(PREFERENCES_TITLE, 280, 196);
-    let rows: [(u16, &str); 5] = [
-        (ID_THEME, "Color &theme"),
-        (ID_FONT, "Body &font"),
-        (ID_SIZE, "Text &size"),
-        (ID_WIDTH, "Reading &width"),
-        (ID_SPACING, "&Line spacing"),
-    ];
-    for (row, (id, label)) in rows.iter().enumerate() {
-        let y = 9 + 20 * row as i16;
-        template.item(LABEL, 7, y + 2, 82, 10, 0xFFFF, CLASS_STATIC, label);
-        template.item(LIST, 92, y, 181, 140, *id, CLASS_COMBOBOX, "");
+    let mut data = current;
+    let parameter = std::ptr::from_mut(&mut data) as isize;
+    // SAFETY: `data` outlives the modal call; the procedure reads and
+    // writes it only during the call.
+    let result = unsafe { template().run_with(owner, Some(preferences_proc), parameter) };
+    (result == Some(ID_OK as isize)).then_some(data)
+}
+
+/// The preview card's height in dialog units (about 120 DIPs with the
+/// dialog font) and the room it adds above the Motion group.
+const PREVIEW_HEIGHT: i16 = 64;
+const PREVIEW_ROOM: i16 = PREVIEW_HEIGHT + 6;
+/// The top of the Motion group.
+const MOTION_TOP: i16 = 162 + PREVIEW_ROOM;
+
+/// The preview text's size and line pitch in pixels at `dpi` (D-6): the
+/// document's 16-pixel base scaled by the text size, and the line spacing.
+#[must_use]
+pub(super) fn preview_metrics(reading: &ReadingPreferences, dpi: u32) -> (i32, i32) {
+    let size = (16.0 * f64::from(reading.text_size_percent) / 100.0 * f64::from(dpi.max(96))
+        / 96.0)
+        .round();
+    let pitch = (size * f64::from(reading.line_spacing) / 100.0).round();
+    (size as i32, pitch as i32)
+}
+
+/// The face of a reading font (the document's own stacks, first entry).
+fn preview_face(font: ReadingFont) -> &'static str {
+    match font {
+        ReadingFont::System => {
+            if super::style::face_installed("Segoe UI Variable Text") {
+                "Segoe UI Variable Text"
+            } else {
+                "Segoe UI"
+            }
+        }
+        ReadingFont::Serif => "Georgia",
+        ReadingFont::Spaced => "Verdana",
     }
+}
+
+/// Paints the preview card (D-6, UI-59): the sample text in the font,
+/// size and line spacing chosen now, on a `sheet` card with a `hairline`
+/// edge; high contrast: Window, WindowText and a WindowText frame.
+fn draw_preview(dialog: HWND, item: &DRAWITEMSTRUCT) {
+    use windows::Win32::Graphics::Gdi::{
+        DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DeleteObject, HGDIOBJ, SelectObject,
+        SetBkMode, SetTextColor, TRANSPARENT,
+    };
+    let reading = read(dialog).reading;
+    // SAFETY: plain DPI query of this dialog.
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(dialog) }.max(96);
+    let (size, pitch) = preview_metrics(&reading, dpi);
+    let theme = super::dialog_look::effective_theme();
+    let (background, card, edge, text) = match super::dialog_look::dialog_colors(theme) {
+        Some(colors) => (
+            colors.sheet_subtle,
+            colors.sheet,
+            colors.hairline,
+            colors.text,
+        ),
+        None => {
+            use crate::theme::{ColorSpec::System, SystemColorRole as S};
+            (
+                System(S::Window),
+                System(S::Window),
+                System(S::WindowText),
+                System(S::WindowText),
+            )
+        }
+    };
+    let dc = item.hDC;
+    let rect = item.rcItem;
+    let px = |value: u32| super::render2d::px(value, dpi);
+    let radius = px(crate::theme::radius::SURFACE);
+    super::fill(dc, &rect, super::native_color(background));
+    super::style::fill_round(dc, &rect, super::native_color(card), radius);
+    super::style::frame_round(dc, &rect, super::native_color(edge), radius);
+    let font = super::style::raw_font(
+        preview_face(reading.font),
+        -size,
+        windows::Win32::Graphics::Gdi::FONT_WEIGHT(400),
+    );
+    if font.is_invalid() {
+        return;
+    }
+    let pad = px(16);
+    // SAFETY: the DC comes from WM_DRAWITEM; the font is selected back
+    // out and deleted.
+    unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, super::native_color(text));
+        let previous = SelectObject(dc, HGDIOBJ(font.0));
+        let mut top = rect.top + pad;
+        for line in PREVIEW_TEXT {
+            if top >= rect.bottom - pad / 2 {
+                break;
+            }
+            let mut text: Vec<u16> = line.encode_utf16().collect();
+            let mut area = windows::Win32::Foundation::RECT {
+                left: rect.left + pad,
+                top,
+                right: rect.right - pad,
+                bottom: (top + pitch.max(size)).min(rect.bottom - 1),
+            };
+            super::style::draw_text(
+                dc,
+                &mut text,
+                &mut area,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            top += pitch.max(1);
+        }
+        SelectObject(dc, previous);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+    }
+}
+
+/// The rows of the lists: id, label (with its access key) and the top of
+/// the row in dialog units. The order is the tab order.
+const ROWS: [(u16, &str, i16); 5] = [
+    (ID_THEME, "Color &theme", 44),
+    (ID_FONT, "Body &font", 78),
+    (ID_SIZE, "Text &size", 98),
+    (ID_WIDTH, "Reading &width", 118),
+    (ID_SPACING, "&Line spacing", 138),
+];
+
+/// The dialog (UI-52, POC 04): the painted heading, the groups
+/// "Appearance", "Text" and "Motion" with `section` headings, a 132-DIP
+/// label column and 32-DIP fields, the note on a card, and the footer band
+/// with Restore defaults at the left and Help, OK and Cancel at the right.
+/// Dialog units.
+fn template() -> Template {
+    let mut template = Template::new(PREFERENCES_TITLE, 310, 266 + PREVIEW_ROOM);
+    template.heading(12, 8, 286, 18);
+    template.tall_fields();
+    for (id, label, y) in ROWS {
+        match id {
+            ID_THEME => template.section(12, 32, 286, "Appearance"),
+            ID_FONT => template.section(12, 66, 286, "Text"),
+            _ => {}
+        }
+        template.item(LABEL, 12, y + 4, 74, 10, 0xFFFF, CLASS_STATIC, label);
+        template.item(LIST, 90, y, 208, 140, id, CLASS_COMBOBOX, "");
+    }
+    // D-6 (UI-59): the preview card under the Text group, about 120 DIPs
+    // high; not a tab stop.
+    template.item(
+        LABEL | SS_OWNERDRAW,
+        12,
+        162,
+        286,
+        PREVIEW_HEIGHT,
+        ID_PREVIEW,
+        CLASS_STATIC,
+        "Preview",
+    );
+    template.section(12, MOTION_TOP, 286, "Motion");
     template.item(
         CHECK_BOX,
-        7,
-        110,
-        266,
-        14,
+        12,
+        MOTION_TOP + 12,
+        286,
+        20,
         ID_MOTION,
         CLASS_BUTTON,
         "&Reduce motion (no smooth scrolling or animations)",
     );
+    template.card(12, MOTION_TOP + 38, 286, 30);
     template.item(
         LABEL,
-        7,
-        130,
-        266,
-        26,
-        0xFFFF,
+        18,
+        MOTION_TOP + 41,
+        274,
+        24,
+        ID_NOTE,
         CLASS_STATIC,
         "Changes apply to open documents at once. Windows high contrast replaces the color theme, and Windows \"Animation effects\" off also reduces motion.",
     );
+    template.role(ID_NOTE, TextRole::Secondary);
     template.item(
         BUTTON,
-        7,
-        164,
-        90,
+        12,
+        240 + PREVIEW_ROOM,
+        80,
         BUTTON_HEIGHT,
         ID_DEFAULTS,
         CLASS_BUTTON,
@@ -199,9 +365,9 @@ pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
     );
     template.item(
         BUTTON,
-        101,
-        164,
-        44,
+        98,
+        240 + PREVIEW_ROOM,
+        64,
         BUTTON_HEIGHT,
         ID_HELP,
         CLASS_BUTTON,
@@ -209,9 +375,9 @@ pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
     );
     template.item(
         DEFAULT_BUTTON,
-        151,
-        164,
-        58,
+        166,
+        240 + PREVIEW_ROOM,
+        64,
         BUTTON_HEIGHT,
         ID_OK,
         CLASS_BUTTON,
@@ -219,20 +385,22 @@ pub(super) fn show(owner: HWND, current: Choices) -> Option<Choices> {
     );
     template.item(
         BUTTON,
-        215,
-        164,
-        58,
+        234,
+        240 + PREVIEW_ROOM,
+        64,
         BUTTON_HEIGHT,
         ID_CANCEL,
         CLASS_BUTTON,
         "Cancel",
     );
-    let mut data = current;
-    let parameter = std::ptr::from_mut(&mut data) as isize;
-    // SAFETY: `data` outlives the modal call; the procedure reads and
-    // writes it only during the call.
-    let result = unsafe { template.run_with(owner, Some(preferences_proc), parameter) };
-    (result == Some(ID_OK as isize)).then_some(data)
+    template
+}
+
+fn invalidate_preview(dialog: HWND) {
+    if let Some(preview) = control(dialog, ID_PREVIEW) {
+        // SAFETY: repaint request for this dialog's own control.
+        let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(preview), None, true) };
+    }
 }
 
 fn control(dialog: HWND, id: u16) -> Option<HWND> {
@@ -310,9 +478,24 @@ unsafe extern "system" fn preferences_proc(
             request_help(dialog, HelpContext::ReadingPreferences, ID_CANCEL as isize);
             1
         }
+        WM_DRAWITEM => {
+            // SAFETY: WM_DRAWITEM's lParam is a DRAWITEMSTRUCT for the call.
+            match unsafe { (lparam.0 as *const DRAWITEMSTRUCT).as_ref() } {
+                Some(item) if item.CtlID == u32::from(ID_PREVIEW) => {
+                    draw_preview(dialog, item);
+                    1
+                }
+                _ => 0,
+            }
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16;
             let code = (wparam.0 >> 16) & 0xFFFF;
+            // D-6: the preview follows the font, size and spacing lists.
+            if code == CBN_SELCHANGE && matches!(id, ID_FONT | ID_SIZE | ID_SPACING) {
+                invalidate_preview(dialog);
+                return 0;
+            }
             if code != 0 {
                 return 0;
             }
@@ -349,6 +532,7 @@ unsafe extern "system" fn preferences_proc(
                             reading: ReadingPreferences::default(),
                         },
                     );
+                    invalidate_preview(dialog);
                     1
                 }
                 _ => 0,
@@ -442,5 +626,37 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), keys.len(), "{keys:?}");
+    }
+
+    #[test]
+    fn the_layout_keeps_the_tab_order_and_fits_the_dialog() {
+        let ids: Vec<u16> = ROWS.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids, LISTS.to_vec(), "rows in the tab order of the lists");
+        // Rows go down the dialog, 20 units or more apart.
+        for pair in ROWS.windows(2) {
+            assert!(pair[1].2 - pair[0].2 >= 20, "{pair:?}");
+        }
+        let template = template();
+        // 3 sections, 5 labels, 5 lists, the preview, the toggle, the
+        // note and 4 buttons.
+        assert_eq!(template.item_count(), 20);
+        // The preview sits between the last list and the Motion group.
+        const { assert!(162 + PREVIEW_HEIGHT < MOTION_TOP) };
+    }
+
+    /// D-6 (UI-59): the preview's text follows the text size and line
+    /// spacing, and scales with the DPI.
+    #[test]
+    fn the_preview_follows_the_text_size_spacing_and_dpi() {
+        let mut reading = ReadingPreferences {
+            text_size_percent: 100,
+            line_spacing: 150,
+            ..ReadingPreferences::default()
+        };
+        assert_eq!(preview_metrics(&reading, 96), (16, 24));
+        assert_eq!(preview_metrics(&reading, 192), (32, 48));
+        reading.text_size_percent = 125;
+        reading.line_spacing = 200;
+        assert_eq!(preview_metrics(&reading, 96), (20, 40));
     }
 }

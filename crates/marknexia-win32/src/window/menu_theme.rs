@@ -139,7 +139,7 @@ impl MenuPaint {
         let colors = palette(theme);
         let font = menu_font(dpi)?;
         // SAFETY: plain GDI object creation; owned by the result.
-        let background = unsafe { CreateSolidBrush(native_color(colors.surface)) };
+        let background = unsafe { CreateSolidBrush(native_color(colors.deck)) };
         let paint = Self {
             colors,
             font,
@@ -303,9 +303,9 @@ pub(super) fn draw(item: &DRAWITEMSTRUCT) -> bool {
     let state = item.itemState.0;
     let hot = state & (ODS_SELECTED | ODS_HOTLIGHT) != 0;
     let disabled = state & (ODS_GRAYED | ODS_DISABLED | ODS_INACTIVE) != 0;
-    let background = if hot { colors.hover } else { colors.surface };
+    let background = if hot { colors.deck_hover } else { colors.deck };
     let text_color = if disabled {
-        colors.text_disabled
+        colors.text_tertiary
     } else {
         colors.text
     };

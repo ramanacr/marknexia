@@ -48,6 +48,8 @@ fn reads_the_dotnet_document_as_schema_version_1() {
             recent_folders: vec!["C:\\workspace".into()],
             render_text_diagrams: true,
             reading: ReadingPreferences::default(),
+            use_menu_strip: false,
+            use_integrated_frame: false,
         }
     );
 }
@@ -540,4 +542,49 @@ fn reading_properties_are_lenient_and_clamped() {
     let settings = parse(r#"{"TextSize": -5, "LineSpacing": 70000}"#).unwrap();
     assert_eq!(settings.reading.text_size_percent, 75);
     assert_eq!(settings.reading.line_spacing, 250);
+}
+
+#[test]
+fn use_menu_strip_is_a_lenient_rust_only_property_that_defaults_off() {
+    assert!(!AppSettings::default().use_menu_strip);
+    let parse = |text: &str| parse_settings(text.as_bytes()).expect("parses").settings;
+    assert!(parse(r#"{"SchemaVersion": 2, "UseMenuStrip": true}"#).use_menu_strip);
+    assert!(!parse(r#"{"SchemaVersion": 2, "UseMenuStrip": false}"#).use_menu_strip);
+    // A wrong type keeps the default instead of rejecting the document.
+    assert!(!parse(r#"{"SchemaVersion": 2, "UseMenuStrip": "yes"}"#).use_menu_strip);
+    // Off is not written, so the default document is unchanged; on is.
+    let off = String::from_utf8(serialize_settings(&AppSettings::default())).unwrap();
+    assert!(!off.contains("UseMenuStrip"), "{off}");
+    let on = AppSettings {
+        use_menu_strip: true,
+        ..AppSettings::default()
+    };
+    let text = String::from_utf8(serialize_settings(&on)).unwrap();
+    assert!(text.contains("\"UseMenuStrip\": true"), "{text}");
+    assert!(parse(&text).use_menu_strip);
+}
+
+#[test]
+fn use_integrated_frame_is_a_lenient_rust_only_property_that_defaults_off() {
+    assert!(!AppSettings::default().use_integrated_frame);
+    let parse = |text: &str| parse_settings(text.as_bytes()).expect("parses").settings;
+    assert!(parse(r#"{"SchemaVersion": 2, "UseIntegratedFrame": true}"#).use_integrated_frame);
+    assert!(!parse(r#"{"SchemaVersion": 2, "UseIntegratedFrame": false}"#).use_integrated_frame);
+    // A wrong type keeps the default instead of rejecting the document.
+    assert!(!parse(r#"{"SchemaVersion": 2, "UseIntegratedFrame": 1}"#).use_integrated_frame);
+    // Last valid occurrence wins.
+    assert!(
+        parse(r#"{"UseIntegratedFrame": false, "UseIntegratedFrame": true}"#).use_integrated_frame
+    );
+    // Off is not written, so the default document is unchanged; on is.
+    let off = String::from_utf8(serialize_settings(&AppSettings::default())).unwrap();
+    assert!(!off.contains("UseIntegratedFrame"), "{off}");
+    let on = AppSettings {
+        use_integrated_frame: true,
+        ..AppSettings::default()
+    };
+    let text = String::from_utf8(serialize_settings(&on)).unwrap();
+    assert!(text.contains("\"UseIntegratedFrame\": true"), "{text}");
+    assert!(!text.contains("UseMenuStrip"), "{text}");
+    assert!(parse(&text).use_integrated_frame);
 }

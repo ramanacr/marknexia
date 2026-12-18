@@ -2,7 +2,7 @@
 
 const MAX_PATH_BYTES: usize = 32 * 1024;
 
-fn is_reserved_component(segment: &str) -> bool {
+pub(crate) fn is_reserved_component(segment: &str) -> bool {
     if segment.ends_with([' ', '.']) {
         return true;
     }

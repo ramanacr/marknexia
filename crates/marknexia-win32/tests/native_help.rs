@@ -64,18 +64,21 @@ const MENU_DETAILS: usize = 2104;
 const MENU_COLLECTIONS: usize = 2107;
 const MENU_PREFERENCES: usize = 2122;
 const MENU_HANDBOOK: usize = 2136;
+const MENU_SEARCH_DOCUMENTS: usize = 2190;
 const MENU_CONTEXT_HELP: usize = 2137;
 /// The Help button of a dialog (`ID_HELP` in `window/dialogs.rs`).
 const HELP_BUTTON_ID: &str = "103";
 const HANDBOOK_TAB: &str = "Handbook";
 /// The titles of the handbook pages (`HelpPage::title`).
-const PAGE_TITLES: [&str; 11] = [
+const PAGE_TITLES: [&str; 13] = [
     "Marknexia handbook",
     "Getting started",
     "Reading documents",
     "Navigation and keyboard shortcuts",
     "Folders and the library",
     "Collections, favorites and bookmarks",
+    "Searching documents",
+    "Side-by-side reading",
     "Reading preferences",
     "Document details",
     "Settings, updates and diagnostics",
@@ -365,6 +368,11 @@ fn the_help_button_of_each_dialog_opens_its_page() {
         MENU_PREFERENCES,
         "Reading preferences",
         "Reading preferences",
+    );
+    shell.help_button_opens(
+        MENU_SEARCH_DOCUMENTS,
+        "Search documents",
+        "Searching documents",
     );
     // One handbook tab, however many pages were asked for.
     assert_eq!(shell.tab_count(HANDBOOK_TAB), 1);

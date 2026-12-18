@@ -69,6 +69,121 @@ pub fn route_find_key(
     }
 }
 
+/// The find bar's geometry (spec 5.7, UI-16), in the pixels of the bar's
+/// parent: a left-aligned group, 12 DIPs in, of the field (280 x 32 DIPs,
+/// centred; the search glyph in its first 28 DIPs and the edit after it),
+/// the count (96 DIPs), Previous and Next (44-DIP targets), and the Close
+/// target 4 DIPs before the bar's right end. Every target is the full bar
+/// height; the field and the count give way first in a narrow bar.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FindBarGeometry {
+    /// The painted field frame (`r_control`, `stroke_strong` border).
+    pub field: crate::layout::PixelRect,
+    /// The search glyph box inside the field.
+    pub glyph: crate::layout::PixelRect,
+    /// The edit control (1004), inside the field's border.
+    pub edit: crate::layout::PixelRect,
+    pub count: crate::layout::PixelRect,
+    pub previous: crate::layout::PixelRect,
+    pub next: crate::layout::PixelRect,
+    pub close: crate::layout::PixelRect,
+}
+
+impl FindBarGeometry {
+    pub const FIELD_WIDTH: crate::layout::Dip = crate::layout::Dip(280);
+    pub const FIELD_HEIGHT: crate::layout::Dip = crate::layout::Dip(32);
+    pub const GLYPH_WIDTH: crate::layout::Dip = crate::layout::Dip(28);
+    /// The edit's own height: one body line, centred in the field.
+    pub const EDIT_HEIGHT: crate::layout::Dip = crate::layout::Dip(20);
+    pub const COUNT_WIDTH: crate::layout::Dip = crate::layout::Dip(96);
+    pub const LEAD: crate::layout::Dip = crate::layout::Dip(12);
+    pub const GAP: crate::layout::Dip = crate::layout::Dip(8);
+    pub const TRAIL: crate::layout::Dip = crate::layout::Dip(4);
+
+    #[must_use]
+    pub fn compute(bar: crate::layout::PixelRect, dpi: u32) -> Self {
+        use crate::layout::{Dip, PixelRect};
+        let px = |dip: Dip| dip.to_pixels(dpi);
+        let button = px(Dip::INTERACTION_TARGET).min(bar.width / 6);
+        let lead = px(Self::LEAD).min(bar.width / 8);
+        let gap = px(Self::GAP).min(bar.width / 8);
+        let trail = px(Self::TRAIL).min(bar.width / 8);
+        let count = px(Self::COUNT_WIDTH).min(bar.width / 4);
+        // Room left for the field after everything else.
+        let fixed = lead
+            .saturating_add(gap)
+            .saturating_add(count)
+            .saturating_add(button.saturating_mul(3))
+            .saturating_add(gap)
+            .saturating_add(trail);
+        let field_width = px(Self::FIELD_WIDTH).min(bar.width.saturating_sub(fixed));
+        let field_height = px(Self::FIELD_HEIGHT).min(bar.height);
+        let field = PixelRect {
+            x: bar.x.saturating_add(lead),
+            y: bar.y + bar.height.saturating_sub(field_height) / 2,
+            width: field_width,
+            height: field_height,
+        };
+        let glyph_width = px(Self::GLYPH_WIDTH).min(field.width / 2);
+        let border = u32::from(field.width > 2 && field.height > 2);
+        let edit_height = px(Self::EDIT_HEIGHT).min(field.height.saturating_sub(2 * border));
+        let edit_x = field.x + glyph_width.max(border);
+        let edit = PixelRect {
+            x: edit_x,
+            y: field.y + field.height.saturating_sub(edit_height) / 2,
+            width: field
+                .right()
+                .saturating_sub(border)
+                .saturating_sub(edit_x)
+                .saturating_sub(px(Dip(4)).min(field.width / 8)),
+            height: edit_height,
+        };
+        let glyph = PixelRect {
+            x: field.x,
+            y: field.y,
+            width: glyph_width,
+            height: field.height,
+        };
+        let count_rect = PixelRect {
+            x: field.right().saturating_add(gap),
+            y: bar.y,
+            width: count,
+            height: bar.height,
+        };
+        let previous = PixelRect {
+            x: count_rect.right(),
+            y: bar.y,
+            width: button,
+            height: bar.height,
+        };
+        let next = PixelRect {
+            x: previous.right(),
+            ..previous
+        };
+        let close = PixelRect {
+            x: bar
+                .right()
+                .saturating_sub(trail)
+                .saturating_sub(button)
+                .max(next.right()),
+            ..previous
+        };
+        Self {
+            field,
+            glyph,
+            edit,
+            count: count_rect,
+            previous,
+            next,
+            close,
+        }
+    }
+}
+
+/// The count text when nothing matches (shown in the danger colour, spec
+/// 5.7).
+pub const NO_MATCHES: &str = "No matches";
+
 /// The count text for a result (.NET `SearchCountText`): empty for an empty
 /// query, "No matches", or "<current> of <count>".
 #[must_use]
@@ -76,7 +191,7 @@ pub fn count_text(query: &str, match_count: usize, current_match: usize) -> Stri
     if query.is_empty() {
         String::new()
     } else if match_count == 0 {
-        "No matches".to_owned()
+        NO_MATCHES.to_owned()
     } else {
         format!("{current_match} of {match_count}")
     }
@@ -263,11 +378,6 @@ pub mod native {
     pub const CLOSE_ID: isize = 1008;
     /// `EN_CHANGE` from the find box.
     pub const EN_CHANGE: u32 = 0x0300;
-    /// The find box: up to 280 DIPs wide, 28 DIPs high (CHROME-17).
-    const EDIT_WIDTH: Dip = Dip(280);
-    const EDIT_HEIGHT: Dip = Dip(28);
-    const COUNT_WIDTH: Dip = Dip(96);
-    const PADDING: Dip = Dip(8);
     /// The longest text read back from the find box, in UTF-16 units. The
     /// bridge limit is `MAX_FIND_QUERY_UNITS`; the box itself is limited to
     /// it with `EM_LIMITTEXT`.
@@ -405,62 +515,48 @@ pub mod native {
         }
 
         /// Lays the bar out inside `bar` (the shell layout's find bar, the
-        /// first row of the document column): a compact group at the right
-        /// end, as the .NET floating search header: the box (bordered, 28
-        /// DIPs high, centred), the count, then three 44-DIP buttons. The
-        /// label keeps a zero-size place before the box: it names the box
-        /// for UI Automation. Hidden when the bar has no height.
+        /// first row of the sheet) by [`super::FindBarGeometry`]: the
+        /// field at the left (the shell window paints its frame and glyph),
+        /// the count, Previous and Next after it, Close at the right end.
+        /// The label keeps a zero-size place before the box: it names the
+        /// box for UI Automation. Hidden when the bar has no height.
         pub fn layout(&self, bar: PixelRect, dpi: u32) {
             let visible = bar.height > 0 && bar.width > 0;
-            let button = Dip::INTERACTION_TARGET.to_pixels(dpi).min(bar.width / 6);
-            let padding = PADDING.to_pixels(dpi).min(bar.width / 8);
-            let count = COUNT_WIDTH.to_pixels(dpi).min(bar.width / 4);
-            let available = bar
-                .width
-                .saturating_sub(count)
-                .saturating_sub(button.saturating_mul(3))
-                .saturating_sub(padding.saturating_mul(3));
-            let edit = EDIT_WIDTH.to_pixels(dpi).min(available);
-            let edit_height = EDIT_HEIGHT.to_pixels(dpi).min(bar.height);
-            let group = edit
-                .saturating_add(padding)
-                .saturating_add(count)
-                .saturating_add(button.saturating_mul(3));
-            let mut x = bar
-                .right()
-                .saturating_sub(padding)
-                .saturating_sub(group)
-                .max(bar.x);
-            let edit_y = bar.y + bar.height.saturating_sub(edit_height) / 2;
-            let place = |window: HWND, x: u32, y: u32, width: u32, height: u32| {
+            let geometry = super::FindBarGeometry::compute(bar, dpi);
+            let place = |window: HWND, rect: PixelRect| {
                 // SAFETY: live child windows of this thread; no pointers.
                 unsafe {
                     let _ = SetWindowPos(
                         window,
                         None,
-                        x as i32,
-                        y as i32,
-                        width as i32,
-                        height as i32,
+                        rect.x as i32,
+                        rect.y as i32,
+                        rect.width as i32,
+                        rect.height as i32,
                         SWP_NOACTIVATE | SWP_NOZORDER,
                     );
                     let _ = ShowWindow(window, if visible { SW_SHOW } else { SW_HIDE });
                 }
             };
-            place(self.label, x, bar.y, 0, 0);
-            place(self.edit, x, edit_y, edit, edit_height);
-            x = x.saturating_add(edit).saturating_add(padding);
-            place(self.count, x, bar.y, count, bar.height);
-            x = x.saturating_add(count);
-            for window in [self.previous, self.next, self.close] {
-                place(window, x, bar.y, button, bar.height);
-                x = x.saturating_add(button);
-            }
+            place(
+                self.label,
+                PixelRect {
+                    width: 0,
+                    height: 0,
+                    ..geometry.edit
+                },
+            );
+            place(self.edit, geometry.edit);
+            place(self.count, geometry.count);
+            place(self.previous, geometry.previous);
+            place(self.next, geometry.next);
+            place(self.close, geometry.close);
             if visible {
-                // Inner margins of the box: 6 DIPs each side.
+                // Inner margins of the box: 2 DIPs each side (the field
+                // frame gives the rest of the padding).
                 const EM_SETMARGINS: u32 = 0x00D3;
                 const EC_BOTH: usize = 0x3;
-                let margin = Dip(6).to_pixels(dpi) as isize;
+                let margin = Dip(2).to_pixels(dpi) as isize;
                 // SAFETY: a live child of this thread; no pointers.
                 let _ = unsafe {
                     windows::Win32::UI::WindowsAndMessaging::SendMessageW(
@@ -659,6 +755,65 @@ mod tests {
         );
         assert_eq!(route_find_key(VK_RETURN, false, false, false, false), None);
         assert_eq!(route_find_key(VK_F, true, false, true, false), None);
+    }
+
+    #[test]
+    fn the_find_bar_group_is_left_aligned_with_close_at_the_end() {
+        use crate::layout::{Dip, PixelRect};
+        for dpi in [96, 120, 144, 168, 192] {
+            let px = |dip: u32| Dip(dip).to_pixels(dpi);
+            let bar = PixelRect {
+                x: px(280),
+                y: px(88),
+                width: px(1000),
+                height: px(44),
+            };
+            let g = FindBarGeometry::compute(bar, dpi);
+            assert_eq!(g.field.x, bar.x + px(12), "{dpi}");
+            assert_eq!(g.field.width, px(280), "{dpi}");
+            assert_eq!(g.field.height, px(32), "{dpi}");
+            let (above, below) = (g.field.y - bar.y, bar.bottom() - g.field.bottom());
+            assert!(above.abs_diff(below) <= 1, "{dpi}: field centred");
+            // The edit sits inside the field's border, after the glyph.
+            assert_eq!(g.edit.x, g.field.x + px(28), "{dpi}");
+            assert!(
+                g.edit.y > g.field.y && g.edit.bottom() < g.field.bottom(),
+                "{dpi}"
+            );
+            assert!(g.edit.right() < g.field.right(), "{dpi}");
+            assert_eq!(g.glyph.right(), g.edit.x, "{dpi}");
+            assert_eq!(g.count.x, g.field.right() + px(8), "{dpi}");
+            assert_eq!(g.previous.x, g.count.right(), "{dpi}");
+            assert_eq!(g.next.x, g.previous.right(), "{dpi}");
+            assert_eq!(g.close.right(), bar.right() - px(4), "{dpi}");
+            for target in [g.previous, g.next, g.close] {
+                assert_eq!(target.width, px(44), "{dpi}");
+                assert_eq!(target.height, bar.height, "{dpi}");
+                assert_eq!(target.y, bar.y, "{dpi}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_find_bar_keeps_its_parts_inside_and_apart() {
+        use crate::layout::PixelRect;
+        for width in [0, 1, 50, 200, 400, 600] {
+            let bar = PixelRect {
+                x: 10,
+                y: 0,
+                width,
+                height: 44,
+            };
+            let g = FindBarGeometry::compute(bar, 96);
+            let parts = [g.field, g.count, g.previous, g.next, g.close];
+            for part in parts {
+                assert!(part.x >= bar.x, "{width}");
+                assert!(part.right() <= bar.right().max(bar.x), "{width}: {part:?}");
+            }
+            assert!(g.field.right() <= g.count.x, "{width}");
+            assert!(g.count.right() <= g.previous.x, "{width}");
+            assert!(g.next.right() <= g.close.x || g.close.width == 0, "{width}");
+        }
     }
 
     #[test]

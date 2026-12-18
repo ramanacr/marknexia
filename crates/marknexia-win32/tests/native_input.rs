@@ -107,6 +107,22 @@ fn children(
         .collect()
 }
 
+/// The TabItem children of the tab strip: the strip also holds the "Open
+/// file in new tab" button (UI revamp D-4, UI-56).
+fn tab_items(
+    automation: &IUIAutomation,
+    tab_control: &IUIAutomationElement,
+) -> Vec<IUIAutomationElement> {
+    children(automation, tab_control)
+        .into_iter()
+        .filter(|element| {
+            unsafe { element.CurrentControlType() }.is_ok_and(|kind| {
+                kind == windows::Win32::UI::Accessibility::UIA_TabItemControlTypeId
+            })
+        })
+        .collect()
+}
+
 fn name(element: &IUIAutomationElement) -> String {
     unsafe { element.CurrentName() }
         .map(|name| name.to_string())
@@ -174,7 +190,7 @@ fn launch(args: &[&std::ffi::OsStr], key: &str, tabs: usize) -> Launched {
         })
     });
     wait_for("the startup TabItems", || {
-        (children(&automation, &tab_control).len() == tabs).then_some(())
+        (tab_items(&automation, &tab_control).len() == tabs).then_some(())
     });
     Launched {
         tab_control,
@@ -189,7 +205,7 @@ fn launch(args: &[&std::ffi::OsStr], key: &str, tabs: usize) -> Launched {
 
 impl Launched {
     fn tabs(&self) -> Vec<IUIAutomationElement> {
-        children(&self.automation, &self.tab_control)
+        tab_items(&self.automation, &self.tab_control)
     }
 
     fn tab_names(&self) -> Vec<String> {

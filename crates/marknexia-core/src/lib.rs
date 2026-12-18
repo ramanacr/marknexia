@@ -2,6 +2,7 @@
 
 pub mod contracts;
 pub mod editing;
+pub mod full_text;
 pub mod library;
 pub mod reading;
 pub mod reading_state;

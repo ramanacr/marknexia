@@ -20,7 +20,7 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-            WindowsAndMessaging::{WM_MOUSEMOVE, WM_NCDESTROY},
+            WindowsAndMessaging::{WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER},
         },
     },
     core::PCWSTR,
@@ -90,7 +90,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn raw_font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
+pub(super) fn raw_font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
     let face = wide(face);
     // SAFETY: plain GDI object creation; the caller owns and deletes it.
     unsafe {
@@ -114,7 +114,7 @@ fn raw_font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
 }
 
 /// Whether GDI maps `face` to itself (the font is installed).
-fn face_installed(face: &str) -> bool {
+pub(super) fn face_installed(face: &str) -> bool {
     let font = raw_font(face, -12, FONT_WEIGHT(400));
     if font.is_invalid() {
         return false;
@@ -311,20 +311,15 @@ pub(super) fn inset(rect: &RECT, dx: i32, dy: i32) -> RECT {
 // Colors
 // ---------------------------------------------------------------------------
 
-/// The sidebar's colors (.NET `MarknexiaSurfaceSubtleBrush` pane, ListView
-/// hover and selection). High contrast uses system colors only: Window
-/// and WindowText, Highlight and HighlightText for the selection.
+/// The sidebar's pane and text colors for the native controls on it (the
+/// heading, the list boxes, the tree). High contrast uses system colors
+/// only: Window and WindowText. The rows' other colours are
+/// `sidebar::RowTones`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SidebarColors {
     pub background: ColorSpec,
     pub text: ColorSpec,
     pub muted: ColorSpec,
-    pub hover: ColorSpec,
-    pub selected: ColorSpec,
-    pub selected_text: ColorSpec,
-    /// The selection pill and the selector underline.
-    pub accent: ColorSpec,
-    pub border: ColorSpec,
 }
 
 pub(super) fn sidebar_colors(theme: EffectiveTheme, colors: Palette) -> SidebarColors {
@@ -335,39 +330,35 @@ pub(super) fn sidebar_colors(theme: EffectiveTheme, colors: Palette) -> SidebarC
             background: System(S::Window),
             text: System(S::WindowText),
             muted: System(S::WindowText),
-            hover: System(S::Window),
-            selected: System(S::Highlight),
-            selected_text: System(S::HighlightText),
-            accent: System(S::Highlight),
-            border: System(S::WindowText),
         },
         _ => SidebarColors {
-            background: colors.elevated,
+            background: colors.deck,
             text: colors.text,
             muted: colors.text_secondary,
-            hover: colors.hover,
-            selected: colors.hover,
-            selected_text: colors.text,
-            accent: colors.accent,
-            border: colors.border,
         },
     }
 }
 
-/// The selected-tab and selector accent: the .NET primary blue in the
-/// light theme (`MarknexiaPrimaryBrush` #2563EB, the cyan accent is too
-/// light for a 2-DIP line), the Radium accent in the dark theme, and
-/// Highlight in high contrast.
-pub(super) fn indicator(theme: EffectiveTheme, colors: Palette) -> ColorSpec {
-    match theme {
-        EffectiveTheme::Light => colors.info,
-        _ => colors.accent,
-    }
+/// The selected-tab and selector mark: the thread colour of the "Thread"
+/// design (UI-1; at least 3:1 against the deck and the sheet in every
+/// brand theme), Highlight in high contrast.
+pub(super) fn indicator(_theme: EffectiveTheme, colors: Palette) -> ColorSpec {
+    colors.thread
 }
 
 // ---------------------------------------------------------------------------
 // Hover tracking
 // ---------------------------------------------------------------------------
+
+/// The key of a button's hover fade in its window's animation clock.
+const HOVER_FADE_KEY: u64 = 1;
+
+/// The hover fade of an owner-drawn button (UI-58): how far its hover face
+/// has come in (0.0 rest, 1.0 hovered) while the fade runs; `None` at rest
+/// or without motion, when [`hot`] gives the state.
+pub(super) fn hover_fade(window: HWND) -> Option<f32> {
+    super::anim::value(window, HOVER_FADE_KEY)
+}
 
 /// The hot part of `window`: `Some(0)` for a hovered button, the hovered
 /// item index of a list or tab control, `None` when the pointer is away.
@@ -478,6 +469,14 @@ unsafe extern "system" fn hover_proc(
                 set_hot(window, part);
                 invalidate_part(window, kind, previous);
                 invalidate_part(window, kind, part);
+                if kind == HoverKind::Button {
+                    super::anim::fade(
+                        window,
+                        HOVER_FADE_KEY,
+                        part.is_some(),
+                        super::anim::allowed(),
+                    );
+                }
             }
             if previous.is_none() {
                 let mut track = TRACKMOUSEEVENT {
@@ -493,8 +492,16 @@ unsafe extern "system" fn hover_proc(
         WM_MOUSELEAVE => {
             let previous = set_hot(window, None);
             invalidate_part(window, kind, previous);
+            if kind == HoverKind::Button && previous.is_some() {
+                super::anim::fade(window, HOVER_FADE_KEY, false, super::anim::allowed());
+            }
+        }
+        WM_TIMER if wparam.0 == super::anim::TIMER_ID => {
+            super::anim::on_timer(window);
+            return LRESULT(0);
         }
         WM_NCDESTROY => {
+            super::anim::forget(window);
             set_hot(window, None);
             // SAFETY: removes this procedure from its own window.
             let _ = unsafe { RemoveWindowSubclass(window, Some(hover_proc), HOVER_SUBCLASS) };

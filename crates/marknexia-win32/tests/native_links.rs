@@ -5,7 +5,9 @@
 //! WebView2 page's hyperlinks (Chromium's accessibility default action
 //! raises the same click as a mouse), anchors, back and forward, the mouse
 //! back button (`WM_APPCOMMAND`), the hovered-link status text, and Enter
-//! on a focused link. It prints click-to-first-render timings.
+//! on a focused link, and a relative image read from the repository (local
+//! images, `compat/decisions/local-images.md`). It prints
+//! click-to-first-render timings.
 //!
 //! Ignored by default: it needs `MARKNEXIA_SHELL_EXE` and an unlocked
 //! interactive desktop. Every launch uses an isolated settings file,
@@ -34,8 +36,8 @@ use windows::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
                 TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
                 UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId, UIA_HyperlinkControlTypeId,
-                UIA_InvokePatternId, UIA_NamePropertyId, UIA_TabItemControlTypeId,
-                UIA_TextControlTypeId,
+                UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_NamePropertyId,
+                UIA_TabItemControlTypeId, UIA_TextControlTypeId,
             },
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             Input::KeyboardAndMouse::VK_RETURN,
@@ -53,6 +55,15 @@ use shell_support::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A valid 1x1 RGBA PNG (the relative image of the README).
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f,
+    0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47, 0xba, 0x92, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 /// A wiki-style repository: `README.md` at the root (a `.git` folder marks
 /// it) links to `00-overview/product-overview.md`, which links back to an
@@ -72,6 +83,8 @@ impl Wiki {
         let root = std::path::absolute(root).expect("absolute wiki folder");
         std::fs::create_dir(root.join(".git")).expect(".git marker");
         std::fs::create_dir(root.join("00-overview")).expect("00-overview");
+        std::fs::create_dir(root.join("pictures")).expect("pictures");
+        std::fs::write(root.join("pictures").join("pic.png"), PNG).expect("pic.png");
         let filler: String = (1..=80)
             .map(|line| format!("Filler paragraph {line} keeps the details far below.\n\n"))
             .collect();
@@ -470,12 +483,24 @@ fn anchor_links_scroll_and_record_history_and_bad_links_report() {
     // Links inside a table cell, a heading and around an image follow the
     // same way (the image link's path is percent-encoded, and the table
     // link's case differs from the file's).
-    // The image is missing, so the bridge shows its fallback text.
-    for text in [
-        "Table link",
-        "Heading link",
-        "Image unavailable: Image link",
-    ] {
+    // The relative image loads from the repository: the page shows the
+    // image itself (named by its alt text), never the bridge's
+    // "Image unavailable" fallback, and it has a size.
+    let image = shell.until("the relative image", || {
+        shell.find(UIA_ImageControlTypeId, "Image link")
+    });
+    let bounds = unsafe { image.CurrentBoundingRectangle() }.expect("image bounds");
+    assert!(
+        bounds.right > bounds.left && bounds.bottom > bounds.top,
+        "the image has a size: {bounds:?}"
+    );
+    assert!(
+        shell
+            .find(UIA_ImageControlTypeId, "Image unavailable: Image link")
+            .is_none(),
+        "no fallback for a relative image"
+    );
+    for text in ["Table link", "Heading link", "Image link"] {
         let link = shell.link(text);
         shell.follow(&link, OVERVIEW);
         shell.until("the tab renamed", || {

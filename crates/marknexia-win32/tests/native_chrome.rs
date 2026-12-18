@@ -58,6 +58,8 @@ use shell_support::{
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const TARGET_DIP: f64 = 44.0;
+/// Sidebar list rows and the heading row (owner decision D-3, UI-20).
+const ROW_DIP: f64 = 36.0;
 
 struct Apartment;
 
@@ -285,6 +287,12 @@ impl Launched {
         TARGET_DIP * f64::from(unsafe { GetDpiForWindow(self.hwnd) }) / 96.0
     }
 
+    /// Dialog push buttons: 36 DIPs (owner decision D-3, UI-50; 44 before
+    /// the UI revamp P7), less a pixel of rounding.
+    fn dialog_minimum_pixels(&self) -> f64 {
+        ROW_DIP * f64::from(unsafe { GetDpiForWindow(self.hwnd) }) / 96.0 - 1.0
+    }
+
     fn activate(&self) -> bool {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut attempt = 0;
@@ -333,6 +341,41 @@ fn assert_target(element: &IUIAutomationElement, minimum: f64, check_width: bool
     }
 }
 
+/// A sidebar list row (D-3, UI-20): at least the 36-DIP row target high,
+/// and one row (not more than 36 DIPs and a pixel of rounding).
+fn assert_row(element: &IUIAutomationElement, shell: &Launched) {
+    let rect = unsafe { element.CurrentBoundingRectangle() }.expect("BoundingRectangle");
+    let height = f64::from(rect.bottom - rect.top);
+    let row = shell.dip_px(ROW_DIP);
+    eprintln!("{:?}: {height} px high; row {row} px", name(element));
+    assert!(
+        (height - row).abs() <= 1.0,
+        "{:?} is {height} px high; a 36-DIP row is {row} px",
+        name(element)
+    );
+}
+
+/// A sidebar heading-row button (spec 5.5, D-3, UI-21): the 44-DIP target
+/// wide and the 36-DIP heading row high.
+fn assert_row_button(element: &IUIAutomationElement, shell: &Launched) {
+    let rect = unsafe { element.CurrentBoundingRectangle() }.expect("BoundingRectangle");
+    let width = f64::from(rect.right - rect.left);
+    let height = f64::from(rect.bottom - rect.top);
+    eprintln!("{:?}: {width} x {height} px", name(element));
+    assert!(
+        width >= shell.minimum_pixels(),
+        "{:?} is {width} px wide; minimum {}",
+        name(element),
+        shell.minimum_pixels()
+    );
+    assert!(
+        height >= shell.dip_px(ROW_DIP) - 1.0,
+        "{:?} is {height} px high; the 36-DIP row is {} px",
+        name(element),
+        shell.dip_px(ROW_DIP)
+    );
+}
+
 fn read_settings(shell: &ShellProcess) -> Option<marknexia_core::settings::AppSettings> {
     let bytes = std::fs::read(shell.settings_path()).ok()?;
     parse_settings(&bytes).ok().map(|parsed| parsed.settings)
@@ -378,7 +421,9 @@ fn chrome_controls_are_native_named_and_meet_the_44_dip_target() {
             .into_iter()
             .find(|item| name(item) == "GFM Full Features Test")
     });
-    assert_target(&heading, minimum, false);
+    // Outline rows are 36 DIPs (D-3, UI-20; were 44): the row meets the
+    // list-row target and is not taller than one row.
+    assert_row(&heading, &shell);
     // A newly opened document has no history yet; it can be reloaded.
     assert!(!is_enabled(&shell.wait_id(
         "2002",
@@ -594,6 +639,25 @@ fn the_filter_box_reduces_the_tree_and_the_breadcrumb_reveals_folders() {
             .filter(|label| name(label) == "guide.md" && is_onscreen(label))
     });
     assert!(is_onscreen(&document));
+    // The document header (spec 5.6, UI-15): crumbs and the document name
+    // are 28 DIPs high on one line, centred in the 36-DIP row, so the row
+    // keeps 4 DIPs of sheet above them.
+    let crumb = bounds(&root_crumb);
+    let label = bounds(&document);
+    assert_near(
+        f64::from(crumb.bottom - crumb.top),
+        shell.dip_px(28.0),
+        "crumb height",
+    );
+    assert_eq!(
+        (crumb.top, crumb.bottom),
+        (label.top, label.bottom),
+        "the crumbs and the document name share one line"
+    );
+    assert!(
+        label.left >= crumb.right,
+        "the document name follows the crumbs"
+    );
 
     // The filter box has a name and a Value.
     let tree = shell.wait_id("2012", UIA_TreeControlTypeId, "Repository files");
@@ -692,6 +756,27 @@ fn corrupt_settings_show_a_dismissible_warning() {
     assert!(preserved, "the corrupt file is kept beside the new one");
     let close = shell.wait_id("2021", UIA_ButtonControlTypeId, "Close");
     assert_target(&close, shell.minimum_pixels(), true);
+    // The inset card (spec 5.8, UI-17): the message and the 44-DIP Close
+    // target share one row inside the card; Close ends 4 DIPs inside the
+    // card, which ends 8 DIPs inside the sheet (the client's right edge).
+    let text = bounds(&warning);
+    let target = bounds(&close);
+    assert_eq!(
+        (text.top, text.bottom),
+        (target.top, target.bottom),
+        "the message and Close share one row"
+    );
+    assert_near(
+        f64::from(target.bottom - target.top),
+        shell.minimum_pixels(),
+        "Close height",
+    );
+    assert!(text.right <= target.left, "Close follows the message");
+    assert_near(
+        f64::from(shell.client_screen().right - target.right),
+        shell.dip_px(12.0),
+        "Close inset from the sheet's right edge",
+    );
     invoke(&close);
     shell.until("the diagnostics bar to close", || {
         (!is_onscreen(&warning) || name(&warning).is_empty()).then_some(())
@@ -767,6 +852,29 @@ impl Launched {
         f64::from(unsafe { GetDpiForWindow(self.hwnd) })
     }
 
+    /// `dip` DIPs in pixels at the shell's DPI (interface zoom 100 %).
+    fn dip_px(&self, dip: f64) -> f64 {
+        (dip * self.dpi() / 96.0).ceil()
+    }
+
+    /// The shell's client area in screen pixels.
+    fn client_screen(&self) -> RECT {
+        use windows::Win32::{
+            Foundation::POINT, Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::GetClientRect,
+        };
+        let mut client = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut client) }.expect("client rectangle");
+        let mut origin = POINT::default();
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut origin) };
+        RECT {
+            left: client.left + origin.x,
+            top: client.top + origin.y,
+            right: client.right + origin.x,
+            bottom: client.bottom + origin.y,
+        }
+    }
+
     /// A menu command, posted as the menu bar would send it (no input).
     fn post_command(&self, id: usize) {
         unsafe { PostMessageW(Some(self.hwnd), WM_COMMAND, WPARAM(id), LPARAM(0)) }
@@ -832,6 +940,19 @@ impl Launched {
         }
         .expect("resize the shell window");
     }
+}
+
+/// An element's bounding rectangle in screen pixels.
+fn bounds(element: &IUIAutomationElement) -> RECT {
+    unsafe { element.CurrentBoundingRectangle() }.expect("BoundingRectangle")
+}
+
+/// `actual` within one pixel of `expected` (DIP rounding).
+fn assert_near(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 1.0,
+        "{what}: {actual} px, expected {expected} px"
+    );
 }
 
 fn width_of(element: &IUIAutomationElement) -> f64 {
@@ -1079,18 +1200,20 @@ fn the_brand_tooltips_and_open_button_follow_dotnet() {
         .collect();
     assert_eq!(named.len(), 1, "\"Marknexia\" exposed once");
     assert!(is_onscreen(&product));
-    // The image is painted right of the sidebar toggle: some pixel of its
-    // 36-DIP slot differs from the background in the gap before it.
+    // The symbol is painted right of the sidebar toggle (UI-9): a 20-DIP
+    // square 4 DIPs into the 28-DIP slot that starts 4 DIPs after the
+    // toggle. Some pixel across it differs from the background in the gap
+    // before it.
     let toggle = shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
     let bounds = unsafe { toggle.CurrentBoundingRectangle() }.expect("toggle bounds");
     let scale = shell.dpi() / 96.0;
     let gap = bounds.right + (2.0 * scale) as i32;
-    let slot = bounds.right + (4.0 * scale) as i32;
+    let symbol = bounds.right + (8.0 * scale).ceil() as i32;
     let middle = (bounds.top + bounds.bottom) / 2;
     let mut points = vec![(gap, middle)];
     for step in 0..9 {
         points.push((
-            slot + ((8.0 + 2.5 * f64::from(step)) * scale) as i32,
+            symbol + ((2.0 + 2.0 * f64::from(step)) * scale) as i32,
             middle,
         ));
     }
@@ -1101,13 +1224,19 @@ fn the_brand_tooltips_and_open_button_follow_dotnet() {
         ),
         None => eprintln!("the window capture is unavailable on this desktop"),
     }
-    let tagline = shell.wait_id("2042", UIA_TextControlTypeId, "Read. Explore. Understand.");
-    assert!(is_onscreen(&tagline));
+    // The tagline left the command bar (D-8, UI-11); About shows it.
+    assert!(
+        shell
+            .find_id("2042")
+            .is_none_or(|tagline| !is_onscreen(&tagline)),
+        "the tagline is not on screen"
+    );
     // One tooltip window owned by the shell: six toolbar buttons, the
-    // resize handle and the two row buttons.
+    // resize handle, the two row buttons, the two header toggles (UI-57)
+    // and the tab strip's new-tab button (UI-56).
     // The common controls (the tree view, for one) own tooltips of their
     // own: among the tooltip windows owned by the shell, exactly one is the
-    // chrome's, with its nine tools.
+    // chrome's, with its twelve tools.
     let counts: Vec<usize> = top_level_windows("tooltips_class32")
         .into_iter()
         .filter(|tip| unsafe { GetWindow(*tip, GW_OWNER) }.is_ok_and(|owner| owner == shell.hwnd))
@@ -1128,9 +1257,9 @@ fn the_brand_tooltips_and_open_button_follow_dotnet() {
         })
         .collect();
     assert_eq!(
-        counts.iter().filter(|count| **count == 9).count(),
+        counts.iter().filter(|count| **count == 12).count(),
         1,
-        "one chrome tooltip with nine tools among {counts:?}"
+        "one chrome tooltip with twelve tools among {counts:?}"
     );
 }
 
@@ -1149,8 +1278,9 @@ fn the_compact_layout_collapses_labels_and_closes_the_pane() {
     let folder = shell.wait_id("2005", UIA_ButtonControlTypeId, "Open repository folder");
     let theme = shell.wait_id("2007", UIA_ComboBoxControlTypeId, "Theme");
     assert!((width_of(&folder) - 96.0 * scale).abs() <= 2.0);
-    // The wide field shows "Theme: Light" (150 DIPs; CHROME-19).
-    assert!((width_of(&theme) - 150.0 * scale).abs() <= 2.0);
+    // The wide field shows the theme glyph, the value and the chevron
+    // (120 DIPs; UI-8, was 150 with "Theme: ").
+    assert!((width_of(&theme) - 120.0 * scale).abs() <= 2.0);
 
     // Below 720 DIPs: .NET `CompactWindow`.
     shell.resize(600.0, 700.0);
@@ -1167,7 +1297,8 @@ fn the_compact_layout_collapses_labels_and_closes_the_pane() {
         ((width_of(&folder) - 44.0 * scale).abs() <= 2.0).then_some(())
     });
     assert!(
-        (width_of(&theme) - 86.0 * scale).abs() <= 2.0,
+        // The glyph only (44 DIPs; UI-8, was 86).
+        (width_of(&theme) - 44.0 * scale).abs() <= 2.0,
         "compact theme width"
     );
     let open = shell.wait_id("1001", UIA_ButtonControlTypeId, "Open Markdown file");
@@ -1466,7 +1597,7 @@ fn troubleshooting_copies_the_dotnet_diagnostics() {
         unsafe { dialog.CurrentControlType() }.unwrap(),
         UIA_WindowControlTypeId
     );
-    let minimum = shell.minimum_pixels();
+    let minimum = shell.dialog_minimum_pixels();
     let mut copy = None;
     for (id, wanted) in [
         ("1", "Copy diagnostics"),
@@ -1534,7 +1665,7 @@ fn the_sbom_item_warns_when_missing_and_copies_the_inventory() {
         .map(name)
         .collect();
     assert_eq!(entries, ["Alpha  1.0", "zeta  2"]);
-    let minimum = shell.minimum_pixels();
+    let minimum = shell.dialog_minimum_pixels();
     let copy = shell.until("Copy SBOM", || {
         shell
             .find_id_in(&dialog, "1")
@@ -1576,7 +1707,7 @@ fn copy_heading_anchor_copies_only_the_anchor() {
         is_enabled(&copy).then_some(())
     });
     assert!(is_onscreen(&copy));
-    assert_target(&copy, shell.minimum_pixels(), true);
+    assert_row_button(&copy, &shell);
     invoke(&copy);
     let notice = shell.wait_diagnostic("Informational: Copied #");
     let anchor = notice
@@ -1629,7 +1760,7 @@ fn reveal_in_file_explorer_selects_the_file_in_its_folder() {
     unsafe { select.Select() }.expect("Select README.md");
     let reveal = shell.wait_id("2019", UIA_ButtonControlTypeId, "Reveal in File Explorer");
     shell.until("Reveal to be enabled", || is_enabled(&reveal).then_some(()));
-    assert_target(&reveal, shell.minimum_pixels(), true);
+    assert_row_button(&reveal, &shell);
     // Closes the Explorer windows this test opened, also on failure.
     let _explorer = ExplorerWindows::new();
     invoke(&reveal);
@@ -1911,6 +2042,14 @@ fn reading_preferences_dialog_is_named_keyboard_reachable_and_saves() {
             "{wanted:?} is keyboard focusable"
         );
     }
+    // D-6 (UI-59): the preview card is a named, decorative text: not a Tab
+    // stop.
+    let preview = shell.until("the preview card", || shell.find_id_in(&dialog, "309"));
+    assert_eq!(name(&preview), "Preview");
+    assert!(
+        !unsafe { preview.CurrentIsKeyboardFocusable() }.is_ok_and(|focusable| focusable.as_bool()),
+        "the preview is not a Tab stop"
+    );
     let focused_id = || {
         unsafe { shell.automation.GetFocusedElement() }
             .ok()
@@ -2048,4 +2187,798 @@ fn saved_tabs_are_restored_missing_files_reported_and_the_session_saved() {
     // Both documents were recorded as opened.
     assert!(saved.last_opened(&kept.to_string_lossy()).is_some());
     assert!(saved.last_opened(&second.to_string_lossy()).is_some());
+}
+
+/// The names of the shell's menu items anywhere on the desktop (the open
+/// popups' items included).
+fn shell_menu_item_names(shell: &Launched) -> Vec<String> {
+    let Ok(root) = (unsafe { shell.automation.GetRootElement() }) else {
+        return Vec::new();
+    };
+    shell
+        .find_all(
+            &root,
+            windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId,
+            false,
+        )
+        .iter()
+        .filter(|item| {
+            unsafe { item.CurrentProcessId() }.is_ok_and(|id| id as u32 == shell.shell.id())
+        })
+        .map(name)
+        .collect()
+}
+
+// UI revamp P6a (spec 5.4, UI-36): with `UseMenuStrip` on, the native menu
+// bar is gone and the command bar's menu strip is a UIA MenuBar whose four
+// items open the same popups through ExpandCollapse and from the keyboard
+// (Alt+H, Left across popups, Esc, F10).
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn menu_strip_opens_every_menu_with_mouse_and_keyboard() {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::{VK_ESCAPE, VK_F10, VK_H},
+        WindowsAndMessaging::GetMenu,
+    };
+    let shell = launch(&[], Some(b"{\"SchemaVersion\": 2, \"UseMenuStrip\": true}"));
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    shell.until("the native menu bar to be removed", || {
+        unsafe { GetMenu(shell.hwnd) }.is_invalid().then_some(())
+    });
+    let strip = shell.wait_id("2070", UIA_MenuBarControlTypeId, "Application");
+    let items: Vec<(String, String)> = shell
+        .find_all(
+            &strip,
+            windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId,
+            true,
+        )
+        .iter()
+        .map(|item| {
+            let key = unsafe { item.CurrentAccessKey() }
+                .map(|key| key.to_string())
+                .unwrap_or_default();
+            (name(item), key)
+        })
+        .collect();
+    let expected: Vec<(String, String)> = [
+        ("File", "Alt+F"),
+        ("View", "Alt+V"),
+        ("Settings", "Alt+S"),
+        ("Help", "Alt+H"),
+    ]
+    .iter()
+    .map(|(name, key)| ((*name).to_owned(), (*key).to_owned()))
+    .collect();
+    assert_eq!(items, expected);
+    // ExpandCollapse opens each popup (the same items as the menu bar).
+    for (menu, sentinel) in [
+        ("File", "Library folders"),
+        ("View", "Interface zoom"),
+        ("Settings", "Restore open tabs at start"),
+        ("Help", "About Marknexia"),
+    ] {
+        let names = open_menu_items(&shell, menu, sentinel);
+        assert!(
+            names.iter().any(|item| item == sentinel),
+            "{menu}: {names:?}"
+        );
+    }
+    shell.until("every popup to close", || {
+        (!shell_menu_item_names(&shell)
+            .iter()
+            .any(|item| item == "About Marknexia" || item == "Restore open tabs at start"))
+        .then_some(())
+    });
+    // Keyboard: Alt+H opens Help, Left moves to Settings, Esc closes.
+    assert!(
+        shell.activate(),
+        "the shell must own the foreground to send keys"
+    );
+    send_chord_to(shell.shell.id(), &[VK_MENU, VK_H]);
+    shell.until("Alt+H to open Help", || {
+        shell_menu_item_names(&shell)
+            .iter()
+            .any(|item| item == "About Marknexia")
+            .then_some(())
+    });
+    send_chord_to(shell.shell.id(), &[VK_LEFT]);
+    shell.until("Left to move to the Settings popup", || {
+        let names = shell_menu_item_names(&shell);
+        (names
+            .iter()
+            .any(|item| item == "Restore open tabs at start")
+            && !names.iter().any(|item| item == "About Marknexia"))
+        .then_some(())
+    });
+    send_chord_to(shell.shell.id(), &[VK_ESCAPE]);
+    shell.until("Esc to close the popup", || {
+        (!shell_menu_item_names(&shell)
+            .iter()
+            .any(|item| item == "Restore open tabs at start"))
+        .then_some(())
+    });
+    // F10: menu mode, "File" has keyboard focus; F10 again leaves it and
+    // focus returns. The runner's Alt unlock (`activate_attempt`) is an Alt
+    // tap, which itself enters menu mode (CI showed focus already on the
+    // strip's "Help" before F10, so F10 left menu mode): start from a known
+    // control, Toggle sidebar.
+    let toggle = shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    let focused_name = || {
+        let focused = unsafe { shell.automation.GetFocusedElement() }.ok()?;
+        let kind = unsafe { focused.CurrentControlType() }.ok()?;
+        Some((kind, name(&focused)))
+    };
+    // Activate first: a lost foreground is recovered with an Alt tap.
+    assert!(
+        shell.activate(),
+        "the shell must own the foreground to send keys"
+    );
+    unsafe { toggle.SetFocus() }.expect("focus Toggle sidebar");
+    shell.until("Toggle sidebar to have focus", || {
+        focused_name()
+            .filter(|(kind, name)| *kind == UIA_ButtonControlTypeId && name == "Toggle sidebar")
+            .map(|_| ())
+    });
+    if let Some((_, before)) = focused_name() {
+        eprintln!("before F10: focus on {before:?}");
+    }
+    send_chord_to(shell.shell.id(), &[VK_F10]);
+    shell.until("F10 to focus File", || {
+        focused_name()
+            .filter(|(kind, name)| {
+                *kind == windows::Win32::UI::Accessibility::UIA_MenuItemControlTypeId
+                    && name == "File"
+            })
+            .map(|_| ())
+    });
+    send_chord_to(shell.shell.id(), &[VK_ESCAPE]);
+    shell.until("Esc to return focus to Toggle sidebar", || {
+        focused_name()
+            .filter(|(kind, name)| *kind == UIA_ButtonControlTypeId && name == "Toggle sidebar")
+            .map(|_| ())
+    });
+}
+
+// UI revamp P6b (spec 4.1 and 5.1, UI-39 to UI-42): with `UseIntegratedFrame`
+// on (Windows 11, no high contrast) the system caption and the native menu
+// bar are gone; a 44-DIP title band at the top of the client area holds the
+// document tabs and the caption buttons. The non-client hit test answers
+// HTMINBUTTON, HTMAXBUTTON (snap layouts) and HTCLOSE on the buttons,
+// HTCAPTION on the drag area and HTTOP on the top edge; UI Automation sees
+// the caption buttons through the system title bar; a maximized window
+// does not overhang its monitor.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn integrated_frame_has_a_title_band_with_tabs_and_caption_buttons() {
+    use windows::Win32::{
+        Foundation::{LPARAM, RECT, WPARAM},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        UI::WindowsAndMessaging::{
+            GetMenu, GetWindowRect, IsZoomed, SC_MAXIMIZE, SC_RESTORE, SendMessageW, WM_NCHITTEST,
+            WM_SYSCOMMAND,
+        },
+    };
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let shell = launch(&[], Some(shell_support::INTEGRATED_FRAME_SETTINGS));
+    let toggle = shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    shell.until("the native menu bar to be removed", || {
+        unsafe { GetMenu(shell.hwnd) }.is_invalid().then_some(())
+    });
+    shell.wait_id("2070", UIA_MenuBarControlTypeId, "Application");
+    // No system caption: the client area starts at the window's top edge.
+    let window_top = || {
+        let mut window = RECT::default();
+        unsafe { GetWindowRect(shell.hwnd, &mut window) }.expect("window rectangle");
+        window.top
+    };
+    shell.until("the caption to leave the non-client area", || {
+        (shell.client_screen().top - window_top() <= 1).then_some(())
+    });
+    let client = shell.client_screen();
+    let band = shell.dip_px(44.0) as i32;
+    let px = |dip: i32| shell.dip_px(f64::from(dip)) as i32;
+    // The tabs are in the band, right of the brand; the command bar is
+    // under the band.
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let strip = bounds(&tabs);
+    assert!(
+        strip.top >= client.top && strip.bottom <= client.top + band + 1,
+        "the tab strip {strip:?} must be inside the {band}-px band of {client:?}"
+    );
+    assert!(
+        strip.left >= client.left + px(40),
+        "the brand comes first: {strip:?}"
+    );
+    let toggle_rect = bounds(&toggle);
+    assert!(
+        toggle_rect.top >= client.top + band - 1,
+        "Toggle sidebar {toggle_rect:?} must be under the band"
+    );
+    // The non-client hit test of the band.
+    let hit = |x: i32, y: i32| {
+        let packed = ((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff);
+        unsafe {
+            SendMessageW(
+                shell.hwnd,
+                WM_NCHITTEST,
+                Some(WPARAM(0)),
+                Some(LPARAM(packed as i32 as isize)),
+            )
+        }
+        .0
+    };
+    let middle = client.top + band / 2;
+    let checks = [
+        ("Close", client.right - px(23), middle, 20),
+        ("Maximize", client.right - px(69), middle, 9),
+        ("Minimize", client.right - px(115), middle, 8),
+        ("drag area", client.right - px(138) - px(24), middle, 2),
+        (
+            "top edge",
+            (client.left + client.right) / 2,
+            client.top + 1,
+            12,
+        ),
+        (
+            "command bar",
+            (toggle_rect.left + toggle_rect.right) / 2,
+            (toggle_rect.top + toggle_rect.bottom) / 2,
+            1,
+        ),
+    ];
+    for (what, x, y, expected) in checks {
+        assert_eq!(
+            hit(x, y),
+            expected,
+            "WM_NCHITTEST on the {what} at ({x}, {y})"
+        );
+    }
+    // UI Automation: the system title bar exposes the caption buttons with
+    // the band's bounds (WM_GETTITLEBARINFOEX).
+    let title_bar = shell.until("the system title bar in UIA", || {
+        shell
+            .find_all(
+                &shell.root,
+                windows::Win32::UI::Accessibility::UIA_TitleBarControlTypeId,
+                true,
+            )
+            .into_iter()
+            .next()
+    });
+    for wanted in ["Minimize", "Maximize", "Close"] {
+        let button = shell.until(&format!("the {wanted} caption button in UIA"), || {
+            shell
+                .find_all(&title_bar, UIA_ButtonControlTypeId, false)
+                .into_iter()
+                .find(|element| name(element) == wanted)
+        });
+        let rect = bounds(&button);
+        assert!(
+            rect.top >= client.top - 1
+                && rect.bottom <= client.top + band + 1
+                && rect.right <= client.right + 1
+                && rect.left >= client.right - px(138) - 1,
+            "the {wanted} button {rect:?} must be the painted one in the band of {client:?}"
+        );
+    }
+    // Maximized: the band starts at the monitor's top edge (no overhang,
+    // no gap) and the client stays on the monitor.
+    unsafe {
+        SendMessageW(
+            shell.hwnd,
+            WM_SYSCOMMAND,
+            Some(WPARAM(SC_MAXIMIZE as usize)),
+            Some(LPARAM(0)),
+        )
+    };
+    shell.until("the window to maximize", || {
+        unsafe { IsZoomed(shell.hwnd) }.as_bool().then_some(())
+    });
+    let mut monitor = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    assert!(
+        unsafe {
+            GetMonitorInfoW(
+                MonitorFromWindow(shell.hwnd, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            )
+        }
+        .as_bool()
+    );
+    let work = monitor.rcWork;
+    let maximized = shell.until("the maximized layout", || {
+        let client = shell.client_screen();
+        (client.top >= work.top && client.top <= work.top + 1).then_some(client)
+    });
+    assert!(
+        maximized.left >= work.left
+            && maximized.right <= work.right
+            && maximized.bottom <= work.bottom,
+        "the maximized client {maximized:?} must stay in the work area {work:?}"
+    );
+    // The very top pixel above Close is Close (no resize border).
+    assert_eq!(hit(maximized.right - 2, maximized.top), 20);
+    unsafe {
+        SendMessageW(
+            shell.hwnd,
+            WM_SYSCOMMAND,
+            Some(WPARAM(SC_RESTORE as usize)),
+            Some(LPARAM(0)),
+        )
+    };
+    shell.until("the window to restore", || {
+        (!unsafe { IsZoomed(shell.hwnd) }.as_bool()).then_some(())
+    });
+}
+
+// UI revamp P6c (spec 5.1 techniques 4 and 5, UI-44 to UI-48): the title
+// band shows Mica through the extended frame when every condition holds,
+// else it keeps the opaque P6b look. CI runners may have no GPU (WARP) or
+// no backdrop, so either mode is accepted, but the reported mode must be
+// consistent with the tab strip window and the system state, and the tab
+// strip must keep its UIA tabs, bounds and hit tests.
+
+/// The shell's `MarknexiaBandMode` (1 opaque, 2 Mica) and
+/// `MarknexiaBandSurface` (1 none, 2 hardware, 3 WARP) properties; `None`
+/// when the shell never set them (the integrated frame is impossible).
+fn band_properties(hwnd: HWND) -> (Option<usize>, Option<usize>) {
+    use windows::Win32::UI::WindowsAndMessaging::GetPropW;
+    let read = |name: windows::core::PCWSTR| {
+        let value = unsafe { GetPropW(hwnd, name) };
+        (!value.is_invalid()).then_some(value.0 as usize)
+    };
+    (
+        read(windows::core::w!("MarknexiaBandMode")),
+        read(windows::core::w!("MarknexiaBandSurface")),
+    )
+}
+
+/// The tab strip child and whether it was made with
+/// `WS_EX_NOREDIRECTIONBITMAP` (the DirectComposition strip).
+fn composited_strip(hwnd: HWND) -> (HWND, bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_NOREDIRECTIONBITMAP,
+    };
+    let strip = unsafe {
+        FindWindowExW(
+            Some(hwnd),
+            None,
+            windows::core::w!("MarknexiaRustTabStrip"),
+            None,
+        )
+    }
+    .expect("MarknexiaRustTabStrip child");
+    let style = unsafe { GetWindowLongPtrW(strip, GWL_EXSTYLE) } as u32;
+    (strip, style & WS_EX_NOREDIRECTIONBITMAP.0 != 0)
+}
+
+/// Windows "Transparency effects" (on when the value is absent).
+fn transparency_effects_on() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut value = 1_u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            windows::core::w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_err() || value != 0
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn integrated_frame_band_mode_is_consistent_and_keeps_the_tabs() {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow},
+        UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_REMOTESESSION, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+            SendMessageW, WM_NCHITTEST, WM_NULL,
+        },
+    };
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let shell = launch(&[], Some(shell_support::INTEGRATED_FRAME_SETTINGS));
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    let (mode, surface) = shell.until("the band mode property", || {
+        let (mode, surface) = band_properties(shell.hwnd);
+        Some((mode?, surface?))
+    });
+    let (strip, composited) = composited_strip(shell.hwnd);
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    let transparency = transparency_effects_on();
+    eprintln!(
+        "build {build}: band mode {mode} (1 opaque, 2 Mica), surface {surface} (1 none, \
+         2 hardware, 3 WARP), strip composited {composited}, transparency {transparency}, \
+         remote {remote}"
+    );
+    assert!(matches!(mode, 1 | 2), "band mode {mode}");
+    assert!(matches!(surface, 1..=3), "band surface {surface}");
+    // The composition strip exists only from build 22621 (the backdrop).
+    if build < 22621 {
+        assert!(!composited, "no DirectComposition strip below build 22621");
+        assert_eq!(mode, 1, "no Mica below build 22621");
+    }
+    // A working surface means the strip was made for composition.
+    if surface != 1 {
+        assert!(
+            composited,
+            "a composition surface without the composited strip"
+        );
+    }
+    if !composited {
+        assert_eq!(surface, 1, "the redirected strip reports a surface");
+        assert_eq!(mode, 1, "Mica without the composited strip");
+    }
+    if mode == 2 {
+        assert!(surface != 1, "Mica without a composition surface");
+        assert!(transparency, "Mica with transparency effects off");
+        assert!(!remote, "Mica in a remote session");
+    }
+    // The tabs keep their UIA elements and lie in the band.
+    let client = shell.client_screen();
+    let band = shell.dip_px(44.0) as i32;
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let items = shell.until("a TabItem in the band", || {
+        let items = shell.find_all(&tabs, UIA_TabItemControlTypeId, true);
+        (!items.is_empty()).then_some(items)
+    });
+    for item in &items {
+        let rect = bounds(item);
+        assert!(
+            rect.top >= client.top - 1 && rect.bottom <= client.top + band + 1,
+            "TabItem {rect:?} must be in the {band}-px band of {client:?}"
+        );
+    }
+    // A forced repaint of the band and its children (the composited strip
+    // presents again) leaves the shell responsive.
+    unsafe {
+        let _ = RedrawWindow(
+            Some(shell.hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+        let _ = RedrawWindow(Some(strip), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    let mut reply = 0_usize;
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            shell.hwnd,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            5000,
+            Some(&mut reply),
+        )
+    };
+    assert_ne!(answered.0, 0, "the shell answers after the repaint");
+    // The hit tests are unchanged: Close, the drag area right of the tabs.
+    let hit = |x: i32, y: i32| {
+        let packed = ((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff);
+        unsafe {
+            SendMessageW(
+                shell.hwnd,
+                WM_NCHITTEST,
+                Some(WPARAM(0)),
+                Some(LPARAM(packed as i32 as isize)),
+            )
+        }
+        .0
+    };
+    let px = |dip: i32| shell.dip_px(f64::from(dip)) as i32;
+    let middle = client.top + band / 2;
+    assert_eq!(hit(client.right - px(23), middle), 20, "Close");
+    assert_eq!(
+        hit(client.right - px(138) - px(24), middle),
+        2,
+        "the drag area"
+    );
+    // The mode is still reported (no crash, no lost state).
+    let (again, _) = band_properties(shell.hwnd);
+    assert!(matches!(again, Some(1 | 2)), "band mode after the repaint");
+}
+
+/// With `UseIntegratedFrame` off (the default) nothing of phase 6c runs:
+/// no band properties, and the tab strip is the ordinary redirected
+/// window (no DirectComposition).
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn default_frame_makes_no_composition_strip() {
+    let shell = launch(&[], None);
+    shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar");
+    shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let (_, composited) = composited_strip(shell.hwnd);
+    assert!(!composited, "the default tab strip must stay redirected");
+    assert_eq!(
+        band_properties(shell.hwnd),
+        (None, None),
+        "the default frame must not decide a band mode"
+    );
+}
+
+// UI revamp P8 (D-4, UI-56): the "Open file in new tab" button after the
+// last tab. It is a Button child of the tab strip's UIA tree with its own
+// AutomationId, and Invoke runs the Ctrl+T command (the file picker).
+
+/// `MENU_FAVORITE` in `window/chrome/bookmarks.rs`, `MENU_SIDE_BY_SIDE`
+/// in `window/split.rs`.
+const MENU_FAVORITE: usize = 2105;
+const MENU_SIDE_BY_SIDE: usize = 2180;
+
+/// The file picker of the shell process: a top-level `#32770` window
+/// owned by the shell window.
+fn open_dialogs(shell: &Launched) -> Vec<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
+    top_level_windows("#32770")
+        .into_iter()
+        .filter(|dialog| {
+            unsafe { GetWindow(*dialog, GW_OWNER) }.is_ok_and(|owner| owner == shell.hwnd)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn the_new_tab_button_follows_the_tabs_and_opens_the_file_picker() {
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let features = fixture("features.md");
+    let shell = launch(&[features.as_os_str()], None);
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let button = shell.wait_id("2079", UIA_ButtonControlTypeId, "Open file in new tab");
+    assert!(is_enabled(&button) && is_onscreen(&button));
+    assert!(
+        unsafe { button.CurrentIsKeyboardFocusable() }.is_ok_and(|focusable| focusable.as_bool()),
+        "the new-tab button is a Tab stop"
+    );
+    // A child of the tab strip, right after the last tab, inside the strip.
+    let items = shell.find_all(&tabs, UIA_TabItemControlTypeId, true);
+    let last = bounds(items.last().expect("a tab"));
+    let face = bounds(&button);
+    let strip = bounds(&tabs);
+    assert!(
+        face.left >= last.right - 1 && face.left <= last.right + shell.dip_px(16.0) as i32,
+        "the button {face:?} follows the last tab {last:?}"
+    );
+    assert!(
+        face.right <= strip.right + 1 && face.top >= strip.top - 1,
+        "the button {face:?} is in the strip {strip:?}"
+    );
+    assert!(
+        f64::from(face.right - face.left) >= shell.dip_px(32.0) - 1.0,
+        "the button {face:?} keeps its 32-DIP face"
+    );
+    // Invoke runs the Ctrl+T command: the file picker opens. It is closed
+    // again without opening a file.
+    assert!(open_dialogs(&shell).is_empty(), "no file picker before");
+    invoke(&button);
+    let dialog = shell.until("the file picker", || {
+        open_dialogs(&shell).into_iter().next()
+    });
+    let _ = unsafe { PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    shell.until("the file picker to close", || {
+        open_dialogs(&shell).is_empty().then_some(())
+    });
+    assert_eq!(
+        shell.find_all(&tabs, UIA_TabItemControlTypeId, true).len(),
+        items.len(),
+        "a cancelled picker opens no tab"
+    );
+}
+
+// UI revamp P8 (D-5, UI-57): the Favorite document and Side by side
+// toggles at the right end of the document header. UIA Buttons with the
+// Toggle pattern; their state follows the menu commands (Ctrl+D and
+// Ctrl+\ run the same commands).
+
+fn toggle_state(element: &IUIAutomationElement) -> Option<bool> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, UIA_TogglePatternId,
+    };
+    let pattern: IUIAutomationTogglePattern =
+        unsafe { element.GetCurrentPattern(UIA_TogglePatternId) }
+            .ok()?
+            .cast()
+            .ok()?;
+    match unsafe { pattern.CurrentToggleState() }.ok()? {
+        state if state == ToggleState_On => Some(true),
+        state if state == ToggleState_Off => Some(false),
+        _ => None,
+    }
+}
+
+fn toggle(element: &IUIAutomationElement) {
+    use windows::Win32::UI::Accessibility::{IUIAutomationTogglePattern, UIA_TogglePatternId};
+    let pattern: IUIAutomationTogglePattern =
+        unsafe { element.GetCurrentPattern(UIA_TogglePatternId) }
+            .expect("Toggle pattern")
+            .cast()
+            .expect("Toggle interface");
+    unsafe { pattern.Toggle() }.expect("Toggle");
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn the_header_toggles_are_named_and_follow_the_menu_commands() {
+    let folder = TempFolder::new("toggles");
+    let document = folder.0.join("toggles.md");
+    std::fs::write(&document, "# Toggles\n\nText.\n").expect("write the document");
+    let shell = launch(&[document.as_os_str()], None);
+    let favorite = shell.wait_id("2068", UIA_ButtonControlTypeId, "Favorite document");
+    let side = shell.wait_id("2069", UIA_ButtonControlTypeId, "Side by side");
+    let row_target = shell.dip_px(ROW_DIP) - 1.0;
+    for button in [&favorite, &side] {
+        assert!(is_onscreen(button), "{:?} is shown", name(button));
+        let rect = bounds(button);
+        assert!(
+            f64::from(rect.right - rect.left) >= row_target,
+            "{:?} {rect:?} has a 36-DIP target",
+            name(button)
+        );
+    }
+    // The toggles are at the right end: after the document name.
+    if let Some(document_name) = shell.find_id("2067") {
+        assert!(bounds(&document_name).right <= bounds(&favorite).left + 1);
+    }
+    assert!(bounds(&favorite).right <= bounds(&side).left + 1);
+
+    shell.until("Favorite document off", || {
+        (toggle_state(&favorite) == Some(false)).then_some(())
+    });
+    // The toggle runs the menu command: the document is a favorite.
+    toggle(&favorite);
+    shell.until("Favorite document on", || {
+        (toggle_state(&favorite) == Some(true)).then_some(())
+    });
+    // The menu item (the Ctrl+D command) turns it off again.
+    shell.post_command(MENU_FAVORITE);
+    shell.until("Favorite document off after the menu command", || {
+        (toggle_state(&favorite) == Some(false)).then_some(())
+    });
+
+    assert_eq!(toggle_state(&side), Some(false));
+    shell.post_command(MENU_SIDE_BY_SIDE);
+    shell.until("Side by side on after the menu command", || {
+        (toggle_state(&side) == Some(true)).then_some(())
+    });
+    toggle(&side);
+    shell.until("Side by side off after the toggle", || {
+        (toggle_state(&side) == Some(false)).then_some(())
+    });
+}
+
+// UI revamp P8 (spec 3.9, UI-58): with Windows client-area animations off,
+// the chrome changes state at once. The shell marks a window whose
+// animation clock runs with the `MarknexiaMotion` property; with
+// animations off no window may get it. The test turns the system setting
+// off only on a GitHub Actions runner (`GITHUB_ACTIONS`) and restores it.
+
+/// Restores the client-area animation setting on drop.
+struct ClientAreaAnimation(bool);
+
+impl ClientAreaAnimation {
+    fn current() -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+        let mut enabled = windows::core::BOOL(1);
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&mut enabled as *mut windows::core::BOOL).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        enabled.as_bool()
+    }
+
+    fn set(enabled: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_SETCLIENTAREAANIMATION, SPIF_SENDCHANGE, SystemParametersInfoW,
+        };
+        // SPI_SETCLIENTAREAANIMATION takes the BOOL in the pointer value.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_SETCLIENTAREAANIMATION,
+                0,
+                Some(usize::from(enabled) as *mut std::ffi::c_void),
+                SPIF_SENDCHANGE,
+            )
+        }
+        .expect("set SPI_SETCLIENTAREAANIMATION");
+    }
+
+    fn turn_off() -> Self {
+        let saved = Self(Self::current());
+        Self::set(false);
+        saved
+    }
+}
+
+impl Drop for ClientAreaAnimation {
+    fn drop(&mut self) {
+        Self::set(self.0);
+    }
+}
+
+fn in_motion(window: HWND) -> bool {
+    use windows::{Win32::UI::WindowsAndMessaging::GetPropW, core::w};
+    !unsafe { GetPropW(window, w!("MarknexiaMotion")) }.is_invalid()
+}
+
+/// Watches `windows` for 400 ms; panics if any clock runs.
+fn assert_no_motion(windows: &[HWND], what: &str) {
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        for window in windows {
+            assert!(
+                !in_motion(*window),
+                "{what}: a transition ran on {window:?}"
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn without_client_area_animation_the_chrome_changes_state_at_once() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        eprintln!("SKIPPED: changes a system setting; runs on GitHub Actions only");
+        return;
+    }
+    let _restore = ClientAreaAnimation::turn_off();
+    let folder = TempFolder::new("motion");
+    let second = folder.0.join("second.md");
+    std::fs::write(&second, "# Second\n\nText.\n").expect("write the document");
+    let features = fixture("features.md");
+    let shell = launch(&[features.as_os_str(), second.as_os_str()], None);
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let items = shell.until("two tabs", || {
+        let items = shell.find_all(&tabs, UIA_TabItemControlTypeId, true);
+        (items.len() == 2).then_some(items)
+    });
+    let strip = unsafe { tabs.CurrentNativeWindowHandle() }.expect("the tab strip window");
+    let windows = [strip, shell.hwnd];
+    // A tab switch: the thread is under the new tab at once.
+    for item in items.iter().rev().chain(items.iter()) {
+        let pattern: IUIAutomationSelectionItemPattern =
+            unsafe { item.GetCurrentPattern(UIA_SelectionItemPatternId) }
+                .expect("SelectionItem pattern")
+                .cast()
+                .expect("SelectionItem interface");
+        unsafe { pattern.Select() }.expect("Select");
+        shell.until("the tab to be selected", || is_selected(item).then_some(()));
+        assert_no_motion(&windows, "tab switch");
+    }
+    // The find bar opens in its final height at once.
+    invoke(&shell.wait_id("2008", UIA_ButtonControlTypeId, "Find in document"));
+    shell.until("the find box", || {
+        shell.find_id("1004").filter(is_onscreen).map(drop)
+    });
+    assert_no_motion(&windows, "find bar reveal");
+    // The sidebar hides at once.
+    invoke(&shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar"));
+    assert_no_motion(&windows, "sidebar hide");
+    invoke(&shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar"));
+    assert_no_motion(&windows, "sidebar show");
 }

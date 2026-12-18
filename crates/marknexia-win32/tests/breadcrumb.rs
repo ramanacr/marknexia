@@ -124,3 +124,31 @@ fn an_empty_row_plan_is_empty() {
     assert!(slots.is_empty());
     assert_eq!(document.width, 0);
 }
+
+/// UI revamp D-5 (UI-57): the Favorite and Side by side toggles take the
+/// row's right end; the path plans its segments in the room left of them.
+#[test]
+fn the_header_toggles_take_the_right_end_and_the_path_gets_the_rest() {
+    use marknexia_win32::breadcrumb::header_toggle_slots;
+    let (room, [favorite, side]) = header_toggle_slots(800, 36, 8);
+    assert_eq!(room, 800 - 36 * 2 - 8);
+    assert_eq!(favorite, Slot { x: room, width: 36 });
+    assert_eq!(
+        side,
+        Slot {
+            x: room + 36,
+            width: 36
+        }
+    );
+    assert_eq!(side.x + side.width + 8, 800);
+    // The path is planned in the room: it never reaches the toggles.
+    let (crumbs, document) = plan_slots(&[300, 300], 300, room, 4, 56, 96);
+    for slot in crumbs.iter().chain([&document]) {
+        assert!(slot.x + slot.width <= room, "{slot:?}");
+    }
+    // Too narrow: no room for the path, the toggles from the left edge.
+    let (room, [favorite, side]) = header_toggle_slots(50, 36, 8);
+    assert_eq!(room, 0);
+    assert_eq!(favorite, Slot { x: 0, width: 36 });
+    assert_eq!(side, Slot { x: 36, width: 14 });
+}

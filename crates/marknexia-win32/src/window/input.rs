@@ -33,7 +33,8 @@ use windows::Win32::UI::{
 use super::*;
 use crate::{
     accessibility::{
-        TabHit, close_button_slot, hit_test_tab, native::CloseTab, tab_index_at, tabs_extent,
+        TabHit, close_button_slot, hit_test_tab, native::CloseTab, new_tab_slot, tab_index_at,
+        tab_row_extent,
     },
     chrome_model::SidebarResize,
     dragdrop::{self, DropAction, DropQueue},
@@ -470,13 +471,43 @@ fn tab_at(strip: HWND, x: i32) -> Option<TabId> {
     .or_else(|| TAB_ORDER.with(|order| order.try_borrow().ok().map(|order| order.clone())))?;
     // SAFETY: plain query on this thread's window.
     let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(strip) }.max(96));
-    let extent = tabs_extent(client.right - client.left, tabs.len(), max_tab(dpi));
+    let extent = tab_row_extent(
+        client.right - client.left,
+        tabs.len(),
+        max_tab(dpi),
+        new_tab_width(dpi),
+    );
     tab_index_at(extent, tabs.len(), x).map(|index| tabs[index])
 }
 
 /// The widest document tab in pixels (`Dip::TAB_MAX_WIDTH`).
 fn max_tab(dpi: u32) -> i32 {
     i32::try_from(Dip::TAB_MAX_WIDTH.to_pixels(dpi)).unwrap_or(i32::MAX)
+}
+
+/// The "Open file in new tab" button's target width in pixels (D-4, the
+/// 44-DIP target).
+fn new_tab_width(dpi: u32) -> i32 {
+    i32::try_from(Dip::INTERACTION_TARGET.to_pixels(dpi)).unwrap_or(44)
+}
+
+thread_local! {
+    /// The left button went down on the new-tab button (D-4) and has not
+    /// come up yet.
+    static NEW_TAB_PRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The new-tab button is pressed (its pressed face).
+pub(super) fn new_tab_pressed() -> bool {
+    NEW_TAB_PRESS.with(std::cell::Cell::get)
+}
+
+/// Opens the file picker for a new tab: what Ctrl+T does (D-4).
+pub(super) fn open_in_new_tab(hwnd: HWND) {
+    // The Open dialog path of Ctrl+T and the Open button (`ChromeCommand::
+    // OpenFile`), posted so the modal picker starts from the message loop.
+    // SAFETY: posts to this thread's own live window; no pointers.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_OPEN_DIALOG, WPARAM(0), LPARAM(0)) };
 }
 
 /// Records a button event that arrived while busy.
@@ -598,6 +629,16 @@ fn with_portable<R>(
 
 fn active_tab(state: &Rc<RefCell<AppState>>) -> Result<Option<TabId>, Busy> {
     with_portable(state, crate::app::AppState::active_tab)
+}
+
+/// The tab find works on: the right pane's document while the reader is
+/// in it (split), else the active tab.
+fn find_tab(state: &Rc<RefCell<AppState>>) -> Result<Option<u64>, Busy> {
+    let pane = reentry::read(state, |state| state.split.focused_pane_tab()).ok_or(Busy)?;
+    if pane.is_some() {
+        return Ok(pane);
+    }
+    Ok(active_tab(state)?.map(TabId::get))
 }
 
 fn tab_by_raw(state: &Rc<RefCell<AppState>>, raw: u64) -> Result<Option<TabId>, Busy> {
@@ -977,7 +1018,7 @@ fn close_search(hwnd: HWND) {
     let Some((state, controls)) = find_context(hwnd) else {
         return;
     };
-    let Ok(active) = active_tab(&state) else {
+    let Ok(active) = find_tab(&state) else {
         defer(Work::Find(FindCommand::Close));
         return;
     };
@@ -993,7 +1034,7 @@ fn close_search(hwnd: HWND) {
     set_find_bar_visible(hwnd, &state, false);
     set_find_text(&state, controls.edit, "");
     controls.set_count("");
-    if let Some(tab) = active.map(TabId::get) {
+    if let Some(tab) = active {
         state.borrow_mut().input.find.close(tab);
         let _ = post_to_page(&state, tab, |document_epoch| HostToPage::ClearFind {
             protocol: PROTOCOL,
@@ -1015,8 +1056,8 @@ fn find_in_document(hwnd: HWND, backwards: bool) {
     let Some((state, controls)) = find_context(hwnd) else {
         return;
     };
-    let tab = match active_tab(&state) {
-        Ok(Some(tab)) => tab.get(),
+    let tab = match find_tab(&state) {
+        Ok(Some(tab)) => tab,
         Ok(None) => return,
         Err(Busy) => {
             defer(Work::Find(if backwards {
@@ -1081,10 +1122,10 @@ fn on_find_text_changed(hwnd: HWND) {
     if state.borrow().input.find_text_programmatic {
         return;
     }
-    match active_tab(&state) {
+    match find_tab(&state) {
         Ok(Some(tab)) => {
             let query = controls.query();
-            state.borrow_mut().input.find.set_query(tab.get(), &query);
+            state.borrow_mut().input.find.set_query(tab, &query);
         }
         Ok(None) => {}
         Err(Busy) => {
@@ -1106,11 +1147,10 @@ pub(super) fn refresh_find(state: &Rc<RefCell<AppState>>) {
     let Some(controls) = state.borrow().input.find_controls else {
         return;
     };
-    let Ok(active) = active_tab(state) else {
+    let Ok(active) = find_tab(state) else {
         defer(Work::RefreshFind);
         return;
     };
-    let active = active.map(TabId::get);
     let (query, text) = {
         let state = state.borrow();
         (
@@ -1122,6 +1162,11 @@ pub(super) fn refresh_find(state: &Rc<RefCell<AppState>>) {
     };
     set_find_text(state, controls.edit, &query);
     controls.set_count(&text);
+}
+
+/// split: the right pane closed; its find state goes with it.
+pub(super) fn forget_find(state: &mut AppState, tab: u64) {
+    state.input.find.close(tab);
 }
 
 /// A new document joined `tab` (.NET `NavigationStarting`).
@@ -1145,10 +1190,9 @@ pub(super) fn after_poll(hwnd: HWND) {
     };
     // Read before the queue is drained: a busy state leaves the messages
     // for the next turn.
-    let Ok(active) = active_tab(&state) else {
+    let Ok(active) = find_tab(&state) else {
         return;
     };
-    let active = active.map(TabId::get);
     let messages: Vec<PageToHost> = {
         let queue = Rc::clone(&state.borrow().input.page_messages);
         queue.borrow_mut().drain(..).collect()
@@ -1202,7 +1246,12 @@ pub(super) fn after_poll(hwnd: HWND) {
     let tabs: Vec<u64> = {
         let portable = Rc::clone(&state.borrow().portable);
         let app = portable.borrow();
-        app.tabs().tabs().iter().map(|tab| tab.id().get()).collect()
+        let mut tabs: Vec<u64> = app.tabs().tabs().iter().map(|tab| tab.id().get()).collect();
+        // split: the right pane's document can be searched too.
+        if state.borrow().split.enabled() {
+            tabs.push(crate::split::PANE_TAB_ID);
+        }
+        tabs
     };
     let pending: Vec<u64> = {
         let state = state.borrow();
@@ -1267,27 +1316,18 @@ pub(super) fn draw_find_button(hwnd: HWND, item: &DRAWITEMSTRUCT) -> bool {
     };
     match fonts {
         Some(fonts) => {
-            super::toolbar::draw_button(
-                item,
-                theme,
-                colors,
-                colors.surface,
-                glyph,
-                None,
-                fonts,
-                dpi,
-            );
+            super::toolbar::draw_button(item, theme, colors, colors.sheet, glyph, None, fonts, dpi);
             // The find bar's bottom line runs under the button.
             super::toolbar::bar_line(item, theme, colors);
             true
         }
         None => {
             let colors = ButtonColors {
-                face: native_color(colors.elevated),
-                pressed: native_color(colors.accent_pressed),
+                face: native_color(colors.sheet_subtle),
+                pressed: native_color(colors.deck_pressed),
                 text: native_color(colors.text),
-                on_pressed: native_color(colors.on_accent),
-                border: native_color(colors.border),
+                on_pressed: native_color(colors.text),
+                border: native_color(colors.stroke_strong),
             };
             find_native::draw_button(&controls, item, &colors, dpi)
         }
@@ -1414,9 +1454,15 @@ struct Strip {
 }
 
 impl Strip {
-    /// The width the tabs occupy (`tabs_extent`), for the geometry helpers.
+    /// The width the tabs occupy (`tab_row_extent`: the new-tab button
+    /// keeps its room), for the geometry helpers.
     fn extent(&self, count: usize) -> i32 {
-        tabs_extent(self.width, count, self.max_tab)
+        tab_row_extent(self.width, count, self.max_tab, self.minimum)
+    }
+
+    /// The new-tab button's slot (D-4).
+    fn new_tab(&self, count: usize) -> Option<(i32, i32)> {
+        new_tab_slot(self.width, count, self.max_tab, self.minimum)
     }
 }
 
@@ -1481,6 +1527,27 @@ fn press_tab(strip_window: HWND, x: i32, capture: bool) {
     let strip = strip_window;
     let tabs = tab_ids(&geometry.state);
     let width = geometry.extent(tabs.len());
+    // D-4: the "Open file in new tab" button acts on release, like a
+    // button; the press shows its pressed face.
+    if geometry
+        .new_tab(tabs.len())
+        .is_some_and(|(left, right)| x >= left && x < right)
+    {
+        geometry
+            .state
+            .borrow()
+            .portable
+            .borrow_mut()
+            .note_pointer_input();
+        NEW_TAB_PRESS.with(|press| press.set(true));
+        if capture {
+            // SAFETY: this thread's window; capture ends in WM_LBUTTONUP.
+            let _ = unsafe { SetCapture(strip) };
+        }
+        // SAFETY: repaint request for this thread's tab strip.
+        let _ = unsafe { InvalidateRect(Some(strip), None, false) };
+        return;
+    }
     let Strip {
         parent,
         state,
@@ -1526,7 +1593,7 @@ pub(super) fn on_tab_mouse_move(strip: HWND, x: i32, buttons: usize) {
     const MK_LBUTTON: usize = 0x0001;
     // Ignored while earlier button input is queued: the press it would
     // move is not recorded yet.
-    if buttons & MK_LBUTTON == 0 || has_pending() {
+    if buttons & MK_LBUTTON == 0 || has_pending() || new_tab_pressed() {
         return;
     }
     let Some((_, state, width, _)) = strip_context(strip) else {
@@ -1550,7 +1617,7 @@ pub(super) fn on_tab_mouse_move(strip: HWND, x: i32, buttons: usize) {
     let tabs = tab_ids(&state);
     // SAFETY: plain query on this thread's window.
     let dpi = crate::zoom::chrome_dpi(unsafe { GetDpiForWindow(strip) }.max(96));
-    let width = tabs_extent(width, tabs.len(), max_tab(dpi));
+    let width = tab_row_extent(width, tabs.len(), max_tab(dpi), new_tab_width(dpi));
     let (Some(destination), Some(current)) = (
         tab_index_at(width, tabs.len(), x),
         tabs.iter().position(|tab| *tab == press.tab),
@@ -1574,6 +1641,18 @@ pub(super) fn on_tab_button_up(strip_window: HWND, x: i32) {
     };
     let tabs = tab_ids(&geometry.state);
     let width = geometry.extent(tabs.len());
+    if NEW_TAB_PRESS.with(|press| press.replace(false)) {
+        // SAFETY: releases this thread's capture; repaints the strip.
+        let _ = unsafe { ReleaseCapture() };
+        let _ = unsafe { InvalidateRect(Some(strip_window), None, false) };
+        if geometry
+            .new_tab(tabs.len())
+            .is_some_and(|(left, right)| x >= left && x < right)
+        {
+            open_in_new_tab(geometry.parent);
+        }
+        return;
+    }
     let Strip {
         parent,
         state,
@@ -1630,6 +1709,10 @@ pub(super) fn on_tab_capture_lost(strip: HWND) {
         defer(Work::CaptureLost(strip.0 as isize));
         return;
     }
+    if NEW_TAB_PRESS.with(|press| press.replace(false)) {
+        // SAFETY: repaint request for this thread's tab strip.
+        let _ = unsafe { InvalidateRect(Some(strip), None, false) };
+    }
     if let Some((_, state, _, _)) = strip_context(strip) {
         state.borrow_mut().input.tab_press = None;
     }
@@ -1638,43 +1721,39 @@ pub(super) fn on_tab_capture_lost(strip: HWND) {
 /// The tab title color: the text color on the active tab (its accent
 /// underline marks it), the secondary text color on the others. High
 /// contrast keeps `ButtonText` on `ButtonFace` (the palette's text on the
-/// tab fill), a system pair that always contrasts.
+/// tab fill), a system pair that always contrasts. A hovered tab uses the
+/// text color too (UI-10).
 pub(super) fn tab_text_color(
     theme: EffectiveTheme,
     colors: crate::theme::Palette,
     active: bool,
+    hot: bool,
 ) -> ColorSpec {
     match theme {
         EffectiveTheme::HighContrast => colors.text,
-        _ if active => colors.text,
+        _ if active || hot => colors.text,
         _ => colors.text_secondary,
     }
 }
 
-/// Paints a tab's title (body font, vertically centred, ellipsis), clipped
-/// before its close button, and the close glyph inside the tab: a 10-DIP
-/// cross centred in the 44-DIP target, on a rounded 28-DIP hover face when
-/// `close_hover` gives its color.
+/// Paints a tab's title (body font, vertically centred in the pill,
+/// ellipsis), clipped before its close button, and, when `show_close`, the
+/// close glyph inside the tab: a 10-DIP cross centred in the 44-DIP
+/// target, on a rounded 24-DIP hover face when `close_hover` gives its
+/// color (UI-10: the glyph shows on hover, on the selected tab and with
+/// keyboard focus only).
 pub(super) fn paint_tab_content(
     dc: HDC,
     rect: &RECT,
     title: &str,
     text_color: COLORREF,
+    show_close: bool,
     close_hover: Option<COLORREF>,
     dpi: u32,
 ) {
     use windows::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_NOPREFIX, DT_VCENTER};
     let scale = |dip: u32| (dip.saturating_mul(dpi) / 96) as i32;
-    let minimum = Dip::INTERACTION_TARGET.to_pixels(dpi) as i32;
-    let close = close_button_slot(rect.left, rect.right, rect.bottom - rect.top, minimum);
-    let mut text_rect = RECT {
-        left: rect.left.saturating_add(scale(14)),
-        top: rect.top.saturating_add(scale(2)),
-        right: close
-            .map_or(rect.right, |(left, _)| left)
-            .saturating_sub(scale(2)),
-        bottom: rect.bottom,
-    };
+    let (mut text_rect, close) = tab_content_areas(rect, dpi);
     let mut text: Vec<u16> = title.encode_utf16().collect();
     // SAFETY: `dc` is the strip's paint DC for this WM_PAINT.
     unsafe {
@@ -1689,28 +1768,9 @@ pub(super) fn paint_tab_content(
             );
         }
     }
-    if let Some((left, right)) = close {
-        let glyph = RECT {
-            left,
-            top: rect.top.saturating_add(scale(2)),
-            right,
-            bottom: rect.bottom,
-        };
+    if let Some(glyph) = close.filter(|_| show_close) {
         if let Some(face) = close_hover {
-            let half = scale(14);
-            let cx = (glyph.left + glyph.right) / 2;
-            let cy = (glyph.top + glyph.bottom) / 2;
-            super::style::fill_round(
-                dc,
-                &RECT {
-                    left: cx - half,
-                    top: cy - half,
-                    right: cx + half,
-                    bottom: cy + half,
-                },
-                face,
-                scale(4),
-            );
+            super::style::fill_round(dc, &close_face(&glyph, dpi), face, scale(12));
         }
         find_native::draw_glyph(
             dc,
@@ -1720,6 +1780,81 @@ pub(super) fn paint_tab_content(
             scale(9),
             scale(1).max(1),
         );
+    }
+}
+
+/// The title box and the close-glyph box (pixels) of a tab slot `rect`:
+/// both span the pill's rows (`tab_look::pill`). The title starts 12 DIPs
+/// into the pill (14 into the slot) and ends 2 DIPs before the close
+/// button (`close_button_slot`, 44-DIP target).
+pub(super) fn tab_content_areas(rect: &RECT, dpi: u32) -> (RECT, Option<RECT>) {
+    let scale = |dip: u32| (dip.saturating_mul(dpi) / 96) as i32;
+    let minimum = Dip::INTERACTION_TARGET.to_pixels(dpi) as i32;
+    let close = close_button_slot(rect.left, rect.right, rect.bottom - rect.top, minimum);
+    let pill = super::tab_look::pill(rect, dpi);
+    let text = RECT {
+        left: rect.left.saturating_add(scale(14)),
+        top: pill.top,
+        right: close
+            .map_or(rect.right, |(left, _)| left)
+            .saturating_sub(scale(2)),
+        bottom: pill.bottom,
+    };
+    let glyph = close.map(|(left, right)| RECT {
+        left,
+        top: pill.top,
+        right,
+        bottom: pill.bottom,
+    });
+    (text, glyph)
+}
+
+/// The 24-DIP close button face (spec 5.2) centred on a tab's close glyph
+/// box.
+pub(super) fn close_face(glyph: &RECT, dpi: u32) -> RECT {
+    let half = (12_u32.saturating_mul(dpi) / 96) as i32;
+    let cx = (glyph.left + glyph.right) / 2;
+    let cy = (glyph.top + glyph.bottom) / 2;
+    RECT {
+        left: cx - half,
+        top: cy - half,
+        right: cx + half,
+        bottom: cy + half,
+    }
+}
+
+/// [`paint_tab_content`] through Direct2D (UI-7, UI-10): DirectWrite
+/// title (`body_strong` on the selected tab), and the close glyph `E711`
+/// (12 DIPs) on a round 24-DIP hover face.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_tab_content_2d(
+    canvas: &mut super::render2d::Canvas,
+    rect: &RECT,
+    title: &str,
+    text_color: COLORREF,
+    strong: bool,
+    show_close: bool,
+    close_hover: Option<COLORREF>,
+    dpi: u32,
+) {
+    use super::render2d::{Align, Font};
+    use crate::theme::type_scale;
+    let (text, close) = tab_content_areas(rect, dpi);
+    if text.right > text.left {
+        let token = if strong {
+            type_scale::BODY_STRONG
+        } else {
+            type_scale::BODY
+        };
+        canvas.text(title, &text, text_color, Font::new(token, Align::Leading));
+    }
+    if let Some(glyph) = close.filter(|_| show_close) {
+        if let Some(face) = close_hover {
+            let face_rect = close_face(&glyph, dpi);
+            let radius = (face_rect.right - face_rect.left) / 2;
+            canvas.fill_round(&face_rect, face, radius);
+        }
+        canvas.glyph('\u{E711}', &glyph, text_color, type_scale::ICON_SMALL.size);
     }
 }
 

@@ -1,7 +1,7 @@
 //! A rendered Markdown page hosted without reopening raw HTML.
 
 use marknexia_core::contracts::AppTheme;
-use marknexia_rendering::{DocumentRenderer, PageIdentity, RenderContext, Renderer};
+use marknexia_rendering::{DocumentRenderer, PageIdentity, PageKind, RenderContext, Renderer};
 use marknexia_webview::{
     broker::{BrokerRequest, ResourceKind},
     policy::{DEFAULT_RESPONSE_CSP, DocumentError, HostDocument},
@@ -118,6 +118,33 @@ fn title_is_plain_text() {
     .unwrap();
     let page = html(&document);
     assert!(page.contains("<title>&lt;/title&gt;&lt;script&gt;x&lt;/script&gt;</title>"));
+}
+
+/// Shell pages (UI revamp P5) carry one fixed `data-page` attribute after
+/// the theme; the host accepts exactly the renderer's attributes and puts
+/// the title after the template's charset line as for a document.
+#[test]
+fn shell_pages_with_a_page_attribute_are_hosted() {
+    for (kind, attribute) in [
+        (PageKind::Home, " data-page=\"home\""),
+        (PageKind::Handbook, " data-page=\"handbook\""),
+    ] {
+        let identity = identity(0x5A);
+        let mut context = RenderContext::new(AppTheme::Dark, identity);
+        context.page = kind;
+        let rendered = Renderer::new().render("# Marknexia", &context).unwrap();
+        let expected_page = rendered.page_html();
+        let document =
+            HostDocument::from_rendered(7, 1, "Welcome", rendered, &identity, false).unwrap();
+        let page = html(&document);
+        assert!(page.starts_with(&format!(
+            "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"dark\"{attribute}>\n<head>\n  <meta charset=\"utf-8\" />\n  <title>Welcome</title>\n"
+        )));
+        assert_eq!(
+            page.replacen("  <title>Welcome</title>\n", "", 1),
+            expected_page
+        );
+    }
 }
 
 #[test]
@@ -502,4 +529,41 @@ fn the_bridge_keeps_the_dotnet_link_handler_and_its_flat_message() {
         bridge.contains("window.chrome.webview.postMessage({ type: 'openLink', href: href });")
     );
     assert!(bridge.contains("document.body.addEventListener('click', (e) => {"));
+}
+
+#[test]
+fn a_page_in_a_subfolder_resolves_relative_images_below_its_asset_root() {
+    let identity = identity(0x3C);
+    let mut context = RenderContext::new(AppTheme::System, identity);
+    context.document_directory = "docs\\guide book".to_owned();
+    let rendered = Renderer::new()
+        .render("![logo](../icons/logo.png)", &context)
+        .unwrap();
+    let root = std::path::PathBuf::from(r"C:\repo");
+    let document = HostDocument::from_rendered(5, 1, "guide.md", rendered, &identity, false)
+        .unwrap()
+        .with_local_images(root.clone());
+    let origin = identity.origin();
+    assert_eq!(document.base_uri(), format!("{origin}/docs/guide%20book/"));
+    assert!(html(&document).contains(&format!("<base href=\"{origin}/docs/guide%20book/\" />")));
+    assert_eq!(document.local_image_root(), Some(root.as_path()));
+    // `../icons/logo.png` against the base is `{origin}/docs/icons/logo.png`.
+    let uri = format!("{origin}/docs/icons/logo.png");
+    let image = BrokerRequest {
+        method: "GET",
+        uri: &uri,
+        controller_tab_id: 5,
+        kind: ResourceKind::Image,
+    };
+    assert_eq!(
+        document.local_image_request(&image),
+        Some((root, "docs/icons/logo.png".to_owned()))
+    );
+    // The synchronous resolver never serves it: the read is asynchronous.
+    assert_eq!(document.resolve(&image).status, 403);
+    // Without an asset root (a shell page) nothing is read from disk.
+    let plain =
+        HostDocument::from_rendered(5, 1, "x.md", render("x", identity), &identity, false).unwrap();
+    assert_eq!(plain.base_uri(), format!("{origin}/"));
+    assert_eq!(plain.local_image_request(&image), None);
 }

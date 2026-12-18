@@ -327,8 +327,15 @@ impl Launched {
         else {
             return Vec::new();
         };
+        // TabItems only: the strip also holds the "Open file in new tab"
+        // button (UI revamp D-4, UI-56).
         (0..unsafe { found.Length() }.unwrap_or(0))
             .filter_map(|index| unsafe { found.GetElement(index) }.ok())
+            .filter(|element| {
+                unsafe { element.CurrentControlType() }.is_ok_and(|kind| {
+                    kind == windows::Win32::UI::Accessibility::UIA_TabItemControlTypeId
+                })
+            })
             .collect()
     }
 
@@ -619,31 +626,35 @@ fn colorref(spec: ColorSpec) -> Option<u32> {
     }
 }
 
-/// The brand theme whose tab fills these are: the active tab is `elevated`,
-/// the inactive one `surface`, or `hover` while the runner's pointer rests
-/// on it (CI run 42446447292, x64).
+/// The brand theme whose tab fills these are: the active tab is `raised`,
+/// the inactive one shows the strip's `deck`, or `deck_hover` while the
+/// runner's pointer rests on it (CI run 42446447292, x64; UI-1 colours).
 fn brand_theme_of(fills: (u32, u32)) -> Option<EffectiveTheme> {
     [EffectiveTheme::Light, EffectiveTheme::Dark]
         .into_iter()
         .find(|theme| {
             let colors: Palette = palette(*theme);
-            let inactive = [colors.surface, colors.hover].map(colorref);
-            colorref(colors.elevated) == Some(fills.1) && inactive.contains(&Some(fills.0))
+            let inactive = [colors.deck, colors.deck_hover].map(colorref);
+            colorref(colors.raised) == Some(fills.1) && inactive.contains(&Some(fills.0))
         })
 }
 
-/// The brand-only colors: accents and fills of both brand palettes.
+/// The brand-only colors: action colours, the thread and the deck fills of
+/// both brand palettes (UI-1). `raised` and `sheet` are left out: in the
+/// light palette they are white, which a high-contrast theme may use.
 fn brand_colors() -> Vec<u32> {
     [EffectiveTheme::Light, EffectiveTheme::Dark]
         .into_iter()
         .flat_map(|theme| {
             let colors = palette(theme);
             [
-                colors.accent,
-                colors.accent_hover,
+                colors.primary,
+                colors.primary_hover,
                 colors.info,
-                colors.elevated,
-                colors.hover,
+                colors.thread,
+                colors.deck,
+                colors.sheet_subtle,
+                colors.deck_hover,
             ]
         })
         .filter_map(colorref)
@@ -673,8 +684,9 @@ impl Strip {
         }
     }
 
+    /// DIPs in pixels, rounded up as the shell's layout rounds.
     fn px(&self, dip: u32) -> i32 {
-        (dip * self.dpi / 96) as i32
+        Dip(dip).to_pixels(self.dpi) as i32
     }
 
     fn slot(&self, index: usize) -> Option<(i32, i32)> {
@@ -687,13 +699,15 @@ impl Strip {
     }
 
     /// (inactive, active) tab fills; tab 0 must be the active tab. Sampled
-    /// away from the slot edges (focus rectangle) and the title text.
+    /// inside the tab pill (UI-10: 32 DIPs high, 4 DIPs above the strip
+    /// bottom), 8 DIPs inside the slot's right edge and 20 DIPs above the
+    /// strip bottom: clear of the pill outline, the focus ring, the title,
+    /// the close glyph and the thread.
     fn fills(&self, frame: &Frame) -> Option<(u32, u32)> {
-        let inset = self.px(6).max(4);
-        let y = self.origin.y + self.rect.bottom - inset;
+        let y = self.origin.y + self.rect.bottom - self.px(20);
         let at = |index: usize| {
             let (_, right) = self.slot(index)?;
-            frame.at(self.origin.x + right - inset, y)
+            frame.at(self.origin.x + right - self.px(8), y)
         };
         Some((at(1)?, at(0)?))
     }
@@ -703,8 +717,10 @@ impl Strip {
         let Some((left, right)) = self.slot(0) else {
             return 0.0;
         };
-        // The 3-DIP line runs 10 DIPs inside each slot edge.
-        let y = self.origin.y + self.rect.bottom - 2;
+        // The thread (UI-10) is centred 3 DIPs above the pill bottom, which
+        // is 4 DIPs above the strip bottom; its line runs 14 DIPs inside
+        // each slot edge and its nodes reach about 2 DIPs further.
+        let y = self.origin.y + self.rect.bottom - self.px(4) - self.px(3);
         let (from, to) = (left + self.px(12), right - self.px(12));
         let row: Vec<u32> = (from..to)
             .filter_map(|x| frame.at(self.origin.x + x, y))
@@ -954,5 +970,76 @@ fn runtime_high_contrast_repaints_chrome_and_page_and_restores_the_theme() {
     assert_focus_usable(&shell, "high contrast off");
     eprintln!("uia-native-high-contrast passed for {first:?}");
     drop(shell);
+    drop(restore);
+}
+
+/// The frame the shell shows now: integrated (no native menu bar and no
+/// system caption above the client area) or classic (both).
+fn frame_is_integrated(hwnd: HWND) -> Option<bool> {
+    use windows::Win32::{
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{GetMenu, GetWindowRect},
+    };
+    let mut window = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut window) }.ok()?;
+    let mut origin = POINT::default();
+    unsafe { ClientToScreen(hwnd, &mut origin) }.ok().ok()?;
+    let caption = origin.y - window.top;
+    let menu = !unsafe { GetMenu(hwnd) }.is_invalid();
+    match (menu, caption) {
+        (false, 0..=1) => Some(true),
+        // The classic frame: the caption and the menu bar are well over 16
+        // pixels at every scale.
+        (true, 16..) => Some(false),
+        // Between two states (a frame change in progress).
+        _ => None,
+    }
+}
+
+/// UI revamp P6b (spec 4.2, UI-39): with `UseIntegratedFrame` on, high
+/// contrast always gives the classic frame: turning it on at runtime brings
+/// back the system caption and the native menu bar (`SetMenu`); turning it
+/// off returns to the integrated frame.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE, an interactive desktop and a GitHub Actions runner"]
+fn integrated_frame_turns_classic_under_high_contrast_and_back() {
+    if !may_change_system_settings() {
+        eprintln!(
+            "SKIPPED integrated frame under high contrast: it switches Windows high contrast, \
+             which is allowed only on a GitHub Actions runner. No setting was changed."
+        );
+        return;
+    }
+    let build = shell_support::windows_build();
+    if build < 22000 {
+        eprintln!("SKIPPED: the integrated frame needs Windows 11; this is build {build}");
+        return;
+    }
+    let restore = RestoreHighContrast::capture();
+    if restore.original.is_on() {
+        restore.set(false);
+    }
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let executable = std::env::var_os("MARKNEXIA_SHELL_EXE").expect("MARKNEXIA_SHELL_EXE");
+    let documents = TwoDocuments::new();
+    let shell = ShellProcess::launch_with_settings(
+        &executable,
+        &documents.args(),
+        Some(shell_support::INTEGRATED_FRAME_SETTINGS),
+    );
+    let hwnd = wait_for("the launched shell HWND", || find_shell_window(shell.id()));
+    wait_for("the integrated frame", || {
+        frame_is_integrated(hwnd).filter(|integrated| *integrated)
+    });
+    restore.set(true);
+    wait_for("the classic frame under high contrast", || {
+        frame_is_integrated(hwnd).filter(|integrated| !*integrated)
+    });
+    restore.set(false);
+    wait_for("the integrated frame after high contrast", || {
+        frame_is_integrated(hwnd).filter(|integrated| *integrated)
+    });
+    drop(shell);
+    drop(documents);
     drop(restore);
 }

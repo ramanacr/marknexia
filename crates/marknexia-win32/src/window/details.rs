@@ -27,7 +27,9 @@ use windows::{
 };
 
 use super::{AppState, app_state_handle, dialogs, refresh_status};
-use crate::doc_details::{DocumentDetails, ReadProgress, detail_text, status_text};
+use crate::doc_details::{
+    DocumentDetails, ReadProgress, detail_text, status_text, status_visible_text,
+};
 
 /// 100-nanosecond ticks between 1601-01-01 (FILETIME) and 1970-01-01.
 const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
@@ -51,14 +53,23 @@ pub(super) struct DetailsState {
 }
 
 impl DetailsState {
-    /// The status bar text for `tab`, when it has facts.
-    pub(super) fn status_text(&self, tab: u64) -> Option<String> {
+    /// The status bar text for `tab`, when it has facts: (the status
+    /// control's text, its accessible name, with the percent read; the
+    /// painted text, without it: the percent is painted next to the meter,
+    /// UI-32).
+    pub(super) fn status_text(&self, tab: u64) -> Option<(String, String)> {
         let facts = self.tabs.get(&tab)?;
-        Some(status_text(
-            &facts.details,
-            facts.progress,
-            facts.modified_date.as_deref(),
+        let modified = facts.modified_date.as_deref();
+        Some((
+            status_text(&facts.details, facts.progress, modified),
+            status_visible_text(&facts.details, modified),
         ))
+    }
+
+    /// The last scroll report of `tab` (the status bar meter and the
+    /// document header's hairline).
+    pub(super) fn progress(&self, tab: u64) -> Option<ReadProgress> {
+        self.tabs.get(&tab)?.progress
     }
 
     /// The dialog text for `tab` and the file name for its label.
@@ -120,7 +131,12 @@ impl DetailsState {
             return false;
         };
         let next = Some(ReadProgress { top, max_top });
-        let changed = facts.progress.map(ReadProgress::percent) != next.map(ReadProgress::percent);
+        // The percentage (status text and meter) or whether the page is
+        // scrolled at all (the document header's hairline, spec 5.6).
+        let shown = |progress: Option<ReadProgress>| {
+            progress.map(|progress| (progress.percent(), progress.top > 0))
+        };
+        let changed = shown(facts.progress) != shown(next);
         facts.progress = next;
         changed
     }
@@ -201,7 +217,28 @@ fn format_modified(time: SystemTime) -> (Option<String>, Option<String>) {
         (Some(date), None) => Some(date.clone()),
         _ => None,
     };
-    (date, date_time)
+    (format_status_date(&local).or(date), date_time)
+}
+
+/// The status bar date: day, abbreviated month and year ("12 Dec 2026",
+/// UI-32) with the month name from the user's locale; the dialog keeps the
+/// locale's short date and time.
+fn format_status_date(time: &SYSTEMTIME) -> Option<String> {
+    let picture: Vec<u16> = "d MMM yyyy".encode_utf16().chain(Some(0)).collect();
+    let mut buffer = [0_u16; 80];
+    // SAFETY: the time, the picture and the buffer outlive the call; the
+    // user default locale is the null locale name.
+    let written = unsafe {
+        GetDateFormatEx(
+            PCWSTR::null(),
+            windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(0),
+            Some(time),
+            PCWSTR::from_raw(picture.as_ptr()),
+            Some(&mut buffer),
+            PCWSTR::null(),
+        )
+    };
+    text_of(&buffer, written)
 }
 
 fn local_system_time(time: SystemTime) -> Option<SYSTEMTIME> {
