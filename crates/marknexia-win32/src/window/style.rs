@@ -20,7 +20,7 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-            WindowsAndMessaging::{WM_MOUSEMOVE, WM_NCDESTROY},
+            WindowsAndMessaging::{WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER},
         },
     },
     core::PCWSTR,
@@ -350,6 +350,16 @@ pub(super) fn indicator(_theme: EffectiveTheme, colors: Palette) -> ColorSpec {
 // Hover tracking
 // ---------------------------------------------------------------------------
 
+/// The key of a button's hover fade in its window's animation clock.
+const HOVER_FADE_KEY: u64 = 1;
+
+/// The hover fade of an owner-drawn button (UI-58): how far its hover face
+/// has come in (0.0 rest, 1.0 hovered) while the fade runs; `None` at rest
+/// or without motion, when [`hot`] gives the state.
+pub(super) fn hover_fade(window: HWND) -> Option<f32> {
+    super::anim::value(window, HOVER_FADE_KEY)
+}
+
 /// The hot part of `window`: `Some(0)` for a hovered button, the hovered
 /// item index of a list or tab control, `None` when the pointer is away.
 pub(super) fn hot(window: HWND) -> Option<i32> {
@@ -459,6 +469,14 @@ unsafe extern "system" fn hover_proc(
                 set_hot(window, part);
                 invalidate_part(window, kind, previous);
                 invalidate_part(window, kind, part);
+                if kind == HoverKind::Button {
+                    super::anim::fade(
+                        window,
+                        HOVER_FADE_KEY,
+                        part.is_some(),
+                        super::anim::allowed(),
+                    );
+                }
             }
             if previous.is_none() {
                 let mut track = TRACKMOUSEEVENT {
@@ -474,8 +492,16 @@ unsafe extern "system" fn hover_proc(
         WM_MOUSELEAVE => {
             let previous = set_hot(window, None);
             invalidate_part(window, kind, previous);
+            if kind == HoverKind::Button && previous.is_some() {
+                super::anim::fade(window, HOVER_FADE_KEY, false, super::anim::allowed());
+            }
+        }
+        WM_TIMER if wparam.0 == super::anim::TIMER_ID => {
+            super::anim::on_timer(window);
+            return LRESULT(0);
         }
         WM_NCDESTROY => {
+            super::anim::forget(window);
             set_hot(window, None);
             // SAFETY: removes this procedure from its own window.
             let _ = unsafe { RemoveWindowSubclass(window, Some(hover_proc), HOVER_SUBCLASS) };

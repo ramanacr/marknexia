@@ -2856,3 +2856,121 @@ fn the_header_toggles_are_named_and_follow_the_menu_commands() {
         (toggle_state(&side) == Some(false)).then_some(())
     });
 }
+
+// UI revamp P8 (spec 3.9, UI-58): with Windows client-area animations off,
+// the chrome changes state at once. The shell marks a window whose
+// animation clock runs with the `MarknexiaMotion` property; with
+// animations off no window may get it. The test turns the system setting
+// off only on a GitHub Actions runner (`GITHUB_ACTIONS`) and restores it.
+
+/// Restores the client-area animation setting on drop.
+struct ClientAreaAnimation(bool);
+
+impl ClientAreaAnimation {
+    fn current() -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+        let mut enabled = windows::core::BOOL(1);
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&mut enabled as *mut windows::core::BOOL).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        enabled.as_bool()
+    }
+
+    fn set(enabled: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_SETCLIENTAREAANIMATION, SPIF_SENDCHANGE, SystemParametersInfoW,
+        };
+        // SPI_SETCLIENTAREAANIMATION takes the BOOL in the pointer value.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_SETCLIENTAREAANIMATION,
+                0,
+                Some(usize::from(enabled) as *mut std::ffi::c_void),
+                SPIF_SENDCHANGE,
+            )
+        }
+        .expect("set SPI_SETCLIENTAREAANIMATION");
+    }
+
+    fn turn_off() -> Self {
+        let saved = Self(Self::current());
+        Self::set(false);
+        saved
+    }
+}
+
+impl Drop for ClientAreaAnimation {
+    fn drop(&mut self) {
+        Self::set(self.0);
+    }
+}
+
+fn in_motion(window: HWND) -> bool {
+    use windows::{Win32::UI::WindowsAndMessaging::GetPropW, core::w};
+    !unsafe { GetPropW(window, w!("MarknexiaMotion")) }.is_invalid()
+}
+
+/// Watches `windows` for 400 ms; panics if any clock runs.
+fn assert_no_motion(windows: &[HWND], what: &str) {
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        for window in windows {
+            assert!(
+                !in_motion(*window),
+                "{what}: a transition ran on {window:?}"
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and a controlled interactive desktop"]
+fn without_client_area_animation_the_chrome_changes_state_at_once() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        eprintln!("SKIPPED: changes a system setting; runs on GitHub Actions only");
+        return;
+    }
+    let _restore = ClientAreaAnimation::turn_off();
+    let folder = TempFolder::new("motion");
+    let second = folder.0.join("second.md");
+    std::fs::write(&second, "# Second\n\nText.\n").expect("write the document");
+    let features = fixture("features.md");
+    let shell = launch(&[features.as_os_str(), second.as_os_str()], None);
+    let tabs = shell.wait_id("1002", UIA_TabControlTypeId, "Document tabs");
+    let items = shell.until("two tabs", || {
+        let items = shell.find_all(&tabs, UIA_TabItemControlTypeId, true);
+        (items.len() == 2).then_some(items)
+    });
+    let strip = unsafe { tabs.CurrentNativeWindowHandle() }.expect("the tab strip window");
+    let windows = [strip, shell.hwnd];
+    // A tab switch: the thread is under the new tab at once.
+    for item in items.iter().rev().chain(items.iter()) {
+        let pattern: IUIAutomationSelectionItemPattern =
+            unsafe { item.GetCurrentPattern(UIA_SelectionItemPatternId) }
+                .expect("SelectionItem pattern")
+                .cast()
+                .expect("SelectionItem interface");
+        unsafe { pattern.Select() }.expect("Select");
+        shell.until("the tab to be selected", || is_selected(item).then_some(()));
+        assert_no_motion(&windows, "tab switch");
+    }
+    // The find bar opens in its final height at once.
+    invoke(&shell.wait_id("2008", UIA_ButtonControlTypeId, "Find in document"));
+    shell.until("the find box", || {
+        shell.find_id("1004").filter(is_onscreen).map(drop)
+    });
+    assert_no_motion(&windows, "find bar reveal");
+    // The sidebar hides at once.
+    invoke(&shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar"));
+    assert_no_motion(&windows, "sidebar hide");
+    invoke(&shell.wait_id("2001", UIA_ButtonControlTypeId, "Toggle sidebar"));
+    assert_no_motion(&windows, "sidebar show");
+}

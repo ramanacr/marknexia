@@ -475,13 +475,29 @@ pub(super) fn draw_toggle(
             colors.primary,
         )
     };
+    // The hover fade (UI-58), outside high contrast and not while pressed.
+    let face = match style::hover_fade(item.hwndItem) {
+        Some(amount) if !high_contrast && !pressed => {
+            let rest = if on && !favorite {
+                colors.selection
+            } else {
+                colors.sheet
+            };
+            Some(super::tab_look::mix(
+                native_color(rest),
+                native_color(colors.sheet_subtle),
+                amount,
+            ))
+        }
+        _ => face.map(native_color),
+    };
     let radius = px(crate::theme::radius::CONTROL);
     let painted = !high_contrast
         && super::render2d::enabled(theme)
         && super::render2d::paint(item.hDC, &rect, dpi, |canvas| {
             canvas.fill(&rect, native_color(background));
             if let Some(face) = face {
-                canvas.fill_round(&face_rect, native_color(face), radius);
+                canvas.fill_round(&face_rect, face, radius);
             }
             canvas.glyph(
                 glyph,
@@ -499,7 +515,7 @@ pub(super) fn draw_toggle(
     let dc = item.hDC;
     fill(dc, &rect, native_color(background));
     if let Some(face) = face {
-        style::fill_round(dc, &face_rect, native_color(face), radius);
+        style::fill_round(dc, &face_rect, face, radius);
     }
     if high_contrast && hot && !on && !pressed {
         style::frame_round(dc, &face_rect, native_color(System(S::Highlight)), radius);
@@ -564,9 +580,16 @@ pub(super) fn draw_crumb(
     };
     if !high_contrast {
         let face = if pressed {
-            Some(colors.deck_hover)
+            Some(native_color(colors.deck_hover))
+        } else if let Some(amount) = style::hover_fade(item.hwndItem) {
+            // The hover fade (UI-58).
+            Some(super::tab_look::mix(
+                native_color(colors.sheet),
+                native_color(colors.sheet_subtle),
+                amount,
+            ))
         } else if hot {
-            Some(colors.sheet_subtle)
+            Some(native_color(colors.sheet_subtle))
         } else {
             None
         };
@@ -580,7 +603,7 @@ pub(super) fn draw_crumb(
             && super::render2d::paint(item.hDC, &rect, dpi, |canvas| {
                 canvas.fill(&rect, native_color(colors.sheet));
                 if let Some(face) = face {
-                    canvas.fill_round(&body, native_color(face), radius);
+                    canvas.fill_round(&body, face, radius);
                 }
                 canvas.text(
                     label_text,

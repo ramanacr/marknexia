@@ -1242,6 +1242,21 @@ pub(super) fn draw_button(
     } else {
         background
     };
+    // The hover fade (UI-58): while it runs, the face is between its rest
+    // and hover colours. No fade in high contrast, pressed or disabled.
+    let face: Option<windows::Win32::Foundation::COLORREF> = match style::hover_fade(item.hwndItem)
+    {
+        Some(amount) if !high_contrast && !pressed && !disabled => {
+            let rest = native_color(label.map_or(background, |_| colors.sheet));
+            let hover = native_color(if label.is_some() {
+                colors.sheet_subtle
+            } else {
+                colors.deck_hover
+            });
+            Some(super::tab_look::mix(rest, hover, amount))
+        }
+        _ => face.map(native_color),
+    };
     let (glyph_area, text_area) = button_areas(&rect, &face_rect, label.is_some(), dpi);
     // Direct2D (UI-7): antialiased faces with the theme radius, DirectWrite
     // text, and a `primary` focus ring. Falls back to GDI below.
@@ -1250,7 +1265,7 @@ pub(super) fn draw_button(
             let radius = canvas.px(crate::theme::radius::BUTTON);
             canvas.fill(&rect, native_color(backdrop));
             if let Some(face) = face {
-                canvas.fill_round(&face_rect, native_color(face), radius);
+                canvas.fill_round(&face_rect, face, radius);
             }
             if let Some(border) = border {
                 canvas.stroke_round(&face_rect, native_color(border), radius, 1);
@@ -1274,7 +1289,7 @@ pub(super) fn draw_button(
     }
     fill(dc, &rect, native_color(backdrop));
     if let Some(face) = face {
-        style::fill_round(dc, &face_rect, native_color(face), radius);
+        style::fill_round(dc, &face_rect, face, radius);
     }
     if let Some(border) = border {
         style::frame_round(dc, &face_rect, native_color(border), radius);

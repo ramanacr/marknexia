@@ -2019,6 +2019,37 @@ fn paint_selector(hwnd: HWND) -> bool {
         .collect();
     let track_radius = px(radius::BUTTON);
     let segment_radius = px(radius::CONTROL);
+    // The segment slide (spec 3.9 `normal`, UI-58): the selected face
+    // moves from the previous segment to the new one. Without motion it is
+    // drawn on the new one at once.
+    let previous = SELECTOR_SHOWN.with(|shown| shown.replace(selected));
+    if let (Some(from), Some(to)) = (previous, selected)
+        && from != to
+    {
+        let start = super::anim::value(hwnd, SEGMENT_SLIDE_KEY).unwrap_or(from as f32);
+        super::anim::start(
+            hwnd,
+            SEGMENT_SLIDE_KEY,
+            start,
+            to as f32,
+            crate::theme::motion::NORMAL,
+            crate::theme::motion::DECELERATE,
+            super::anim::allowed(),
+        );
+    }
+    let selected_face = selected.and_then(|index| {
+        let rect = labels.get(index)?.0;
+        let Some(position) = super::anim::value(hwnd, SEGMENT_SLIDE_KEY) else {
+            return Some(rect);
+        };
+        Some(
+            slide_rect(
+                &labels.iter().map(|(rect, _)| *rect).collect::<Vec<_>>(),
+                position,
+            )
+            .unwrap_or(rect),
+        )
+    });
     let draw = |pen: &mut dyn Pen| {
         pen.fill(&client, tones.background);
         if track.right <= track.left {
@@ -2029,30 +2060,33 @@ fn paint_selector(hwnd: HWND) -> bool {
         } else {
             pen.fill_round(&track, tones.track, track_radius);
         }
+        // The selected face first (it may be between two segments while
+        // it slides), then each segment's hover face and label.
+        if let Some(face) = selected_face.as_ref() {
+            if tones.high_contrast {
+                // A 2-DIP Highlight frame, no fill: the chrome stays on
+                // Window (the high-contrast gate).
+                pen.stroke_round(face, tones.primary, segment_radius, px(2));
+            } else {
+                pen.fill_round(face, tones.raised, segment_radius);
+                pen.stroke_round(face, tones.hairline, segment_radius, 1);
+                // E2: the one-pixel lower stroke at 8 % text.
+                pen.fill(
+                    &RECT {
+                        left: face.left + segment_radius,
+                        right: face.right - segment_radius,
+                        top: face.bottom - 1,
+                        bottom: face.bottom,
+                    },
+                    colors.raised.mix(colors.text, 8),
+                );
+            }
+        }
         for (index, (segment, label)) in labels.iter().enumerate() {
             let is_selected = selected == Some(index);
             let is_hot = hot == i32::try_from(index).ok() && !is_selected;
             let color = if is_selected {
-                if tones.high_contrast {
-                    // A 2-DIP Highlight frame, no fill: the chrome stays
-                    // on Window (the high-contrast gate).
-                    pen.stroke_round(segment, tones.primary, segment_radius, px(2));
-                    tones.text
-                } else {
-                    pen.fill_round(segment, tones.raised, segment_radius);
-                    pen.stroke_round(segment, tones.hairline, segment_radius, 1);
-                    // E2: the one-pixel lower stroke at 8 % text.
-                    pen.fill(
-                        &RECT {
-                            left: segment.left + segment_radius,
-                            right: segment.right - segment_radius,
-                            top: segment.bottom - 1,
-                            bottom: segment.bottom,
-                        },
-                        colors.raised.mix(colors.text, 8),
-                    );
-                    tones.text
-                }
+                tones.text
             } else if is_hot {
                 if tones.high_contrast {
                     pen.stroke_round(segment, tones.hover, segment_radius, 1);
@@ -2083,6 +2117,33 @@ fn paint_selector(hwnd: HWND) -> bool {
     // SAFETY: ends the paint started above.
     let _ = unsafe { EndPaint(hwnd, &paint) };
     true
+}
+
+/// The key of the selector's segment slide in its animation clock.
+const SEGMENT_SLIDE_KEY: u64 = 2;
+
+thread_local! {
+    /// The selected segment last painted (the slide's start).
+    static SELECTOR_SHOWN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The rectangle at fractional segment `position` between the segments
+/// `rects` (0.0 the first, 1.5 halfway between the second and the third):
+/// each edge moves linearly. `None` without segments.
+pub(super) fn slide_rect(rects: &[RECT], position: f32) -> Option<RECT> {
+    let last = rects.len().checked_sub(1)?;
+    let position = position.clamp(0.0, last as f32);
+    let lower = (position.floor() as usize).min(last);
+    let upper = (lower + 1).min(last);
+    let amount = position - lower as f32;
+    let (a, b) = (rects[lower], rects[upper]);
+    let mix = |from: i32, to: i32| (from as f32 + (to - from) as f32 * amount).round() as i32;
+    Some(RECT {
+        left: mix(a.left, b.left),
+        top: mix(a.top, b.top),
+        right: mix(a.right, b.right),
+        bottom: mix(a.bottom, b.bottom),
+    })
 }
 
 /// Whether `window` shows keyboard cues (focus rings): `WM_QUERYUISTATE`
@@ -2267,6 +2328,26 @@ mod tests {
     use crate::layout::Dip;
 
     const SCALES: [u32; 5] = [96, 120, 144, 168, 192];
+
+    /// UI-58: the selected face slides between segments; at whole
+    /// positions it is exactly a segment, and it never leaves the track.
+    #[test]
+    fn the_segment_slide_moves_each_edge_between_segments() {
+        let segment = |left: i32| RECT {
+            left,
+            top: 4,
+            right: left + 80,
+            bottom: 36,
+        };
+        let rects = [segment(0), segment(80), segment(160)];
+        assert_eq!(slide_rect(&rects, 0.0), Some(rects[0]));
+        assert_eq!(slide_rect(&rects, 2.0), Some(rects[2]));
+        assert_eq!(slide_rect(&rects, 0.5), Some(segment(40)));
+        assert_eq!(slide_rect(&rects, 1.25), Some(segment(100)));
+        assert_eq!(slide_rect(&rects, -3.0), Some(rects[0]));
+        assert_eq!(slide_rect(&rects, 9.0), Some(rects[2]));
+        assert_eq!(slide_rect(&[], 1.0), None);
+    }
 
     /// The three view items always fit inside the selector, at 100, 150
     /// and 200 % and every pane width (the 220-DIP minimum, the 240-DIP

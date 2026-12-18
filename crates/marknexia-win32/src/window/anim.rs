@@ -13,18 +13,24 @@
 //! change is drawn in its final state at once: [`start`] drops the
 //! transition instead of starting it, and [`value`] returns `None`.
 //!
-//! Phase P2 uses the clock only in the document tab strip: the thread
-//! slide between tabs and the tab hover fades.
+//! Phase P2 used the clock only in the document tab strip: the thread
+//! slide between tabs and the tab hover fades. Phase P8 adds the hover
+//! fades of the owner-drawn buttons, the sidebar view selector's segment
+//! slide, the find bar reveal and the sidebar show and hide (UI-58).
+//!
+//! The windows without the app state (owner-drawn buttons, the sidebar)
+//! read the last known motion setting from [`allowed`]; the shell sets it
+//! with [`set_allowed`] whenever it reads the Reading preferences.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HANDLE, HWND},
     Graphics::Gdi::InvalidateRect,
-    UI::WindowsAndMessaging::{KillTimer, SetTimer},
+    UI::WindowsAndMessaging::{KillTimer, RemovePropW, SetPropW, SetTimer},
 };
 
 use crate::theme::motion;
@@ -165,6 +171,54 @@ impl Clock {
 
 thread_local! {
     static CLOCKS: RefCell<Vec<(isize, Clock)>> = const { RefCell::new(Vec::new()) };
+    /// The last known motion setting; off until the shell has read it.
+    static ALLOWED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether motion runs (spec 3.9): Windows client-area animations are on
+/// and Reading preferences "Reduce motion" is off. Pure: the gate of every
+/// transition.
+#[must_use]
+pub(super) fn motion_allowed(client_area_animation: bool, reduce_motion: bool) -> bool {
+    client_area_animation && !reduce_motion
+}
+
+/// Records the motion setting (`!ReadingPreferences::effective(..)
+/// .reduce_motion`). Turning it off ends every running transition of the
+/// thread's windows at once.
+pub(super) fn set_allowed(allowed: bool) {
+    if !ALLOWED.with(|cell| cell.replace(allowed)) || allowed {
+        return;
+    }
+    let windows: Vec<isize> = CLOCKS.with(|clocks| {
+        clocks
+            .try_borrow()
+            .map(|clocks| clocks.iter().map(|(window, _)| *window).collect())
+            .unwrap_or_default()
+    });
+    for window in windows {
+        stop(HWND(window as *mut std::ffi::c_void));
+    }
+}
+
+/// The last motion setting given to [`set_allowed`].
+#[must_use]
+pub(super) fn allowed() -> bool {
+    ALLOWED.with(Cell::get)
+}
+
+/// Starts a fade of `window`'s transition `key` towards `on` (1.0) or off
+/// (0.0) from where it is now: `FAST` decelerating in, its exit time
+/// accelerating out.
+pub(super) fn fade(window: HWND, key: u64, on: bool, motion: bool) {
+    let target = if on { 1.0 } else { 0.0 };
+    let from = value(window, key).unwrap_or(1.0 - target);
+    let (duration, curve) = if on {
+        (motion::FAST, motion::DECELERATE)
+    } else {
+        (motion::exit(motion::FAST), motion::ACCELERATE)
+    };
+    start(window, key, from, target, duration, curve, motion);
 }
 
 fn with_clock<R>(window: HWND, apply: impl FnOnce(&mut Clock) -> R) -> Option<R> {
@@ -204,8 +258,22 @@ pub(super) fn start(
         // SAFETY: a timer on this thread's own window; repeated calls with
         // the same id only reset it.
         unsafe { SetTimer(Some(window), TIMER_ID, period, None) };
+        // The `MarknexiaMotion` window property marks a running clock, for
+        // the native gates (a reduced-motion change must never set it).
+        // SAFETY: a property of this thread's own window; removed in
+        // `stop`.
+        let _ = unsafe {
+            SetPropW(
+                window,
+                MOTION_PROPERTY,
+                Some(HANDLE(std::ptr::without_provenance_mut(1))),
+            )
+        };
     }
 }
+
+/// The window property set while a window's clock runs.
+const MOTION_PROPERTY: windows::core::PCWSTR = windows::core::w!("MarknexiaMotion");
 
 /// The current value of the transition `key` of `window`; `None` when it
 /// does not run (the caller draws the final state).
@@ -239,6 +307,8 @@ pub(super) fn stop(window: HWND) {
     let _ = with_clock(window, Clock::clear);
     // SAFETY: kills this thread's own timer; harmless when none runs.
     let _ = unsafe { KillTimer(Some(window), TIMER_ID) };
+    // SAFETY: removes the property `start` set; harmless when unset.
+    let _ = unsafe { RemovePropW(window, MOTION_PROPERTY) };
 }
 
 /// `WM_DESTROY`: forgets the clock of `window`.
@@ -255,7 +325,7 @@ pub(super) fn forget(window: HWND) {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Clock, ease, lerp};
+    use super::{Clock, ease, lerp, motion_allowed};
     use crate::theme::motion;
 
     #[test]
@@ -301,6 +371,33 @@ mod tests {
         assert!(!clock.tick(start + motion::NORMAL + Duration::from_millis(1)));
         assert!(clock.is_idle());
         assert_eq!(clock.value(1, start + motion::NORMAL), None);
+    }
+
+    /// Spec 3.9: motion only with Windows client-area animations on and
+    /// "Reduce motion" off; either one gives the final state at once.
+    #[test]
+    fn reduced_motion_or_no_client_area_animation_turns_motion_off() {
+        assert!(motion_allowed(true, false));
+        assert!(!motion_allowed(true, true));
+        assert!(!motion_allowed(false, false));
+        assert!(!motion_allowed(false, true));
+        let now = Instant::now();
+        let mut clock = Clock::default();
+        clock.start(
+            9,
+            0.0,
+            44.0,
+            motion::SLOW,
+            motion::DECELERATE,
+            now,
+            motion_allowed(true, true),
+        );
+        assert!(clock.is_idle(), "reduced motion starts no transition");
+        assert_eq!(
+            clock.value(9, now),
+            None,
+            "the caller draws the final state"
+        );
     }
 
     #[test]

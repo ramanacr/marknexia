@@ -1444,6 +1444,13 @@ unsafe extern "system" fn window_proc(
             reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
             LRESULT(0)
         }
+        // The shell's layout transitions (find bar reveal, sidebar show
+        // and hide; UI-58): each tick lays the shell out again.
+        WM_TIMER if wparam.0 == anim::TIMER_ID => {
+            anim::on_timer(hwnd);
+            reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
+            LRESULT(0)
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
             update_theme(hwnd);
             reflow(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96));
@@ -1507,6 +1514,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            anim::forget(hwnd);
             if let Some(state) = unsafe { app_state_handle(hwnd) } {
                 close_state(&state);
             }
@@ -1713,6 +1721,8 @@ fn paint_tabs(hwnd: HWND) {
             !state.chrome.reading().reduce_motion,
         )
     };
+    // The other animated chrome reads the setting from the clock.
+    anim::set_allowed(motion);
     if !motion {
         // Motion turned off: every running transition ends at once.
         anim::stop(hwnd);
@@ -2941,6 +2951,88 @@ fn signal_once(slot: &mut Option<HANDLE>, signaled: &mut bool) {
     }
 }
 
+/// The keys of the shell window's layout transitions (UI-58).
+const FIND_REVEAL_KEY: u64 = 1;
+const SIDEBAR_REVEAL_KEY: u64 = 2;
+
+thread_local! {
+    /// The find bar and sidebar visibility of the last layout.
+    static LAYOUT_SHOWN: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
+}
+
+/// The layout's share of the find bar and the sidebar while they move.
+struct LayoutMotion {
+    find_bar_reveal: u8,
+    sidebar_visible: bool,
+    sidebar_reveal: u8,
+}
+
+/// The find bar reveal (0 to 44 DIPs) and the sidebar show and hide
+/// (spec 3.9 `slow`, UI-58): a change of either starts a transition of the
+/// shell window's clock; each tick lays the shell out again. Without
+/// motion the final layout comes at once.
+fn layout_motion(hwnd: HWND, find_bar: bool, sidebar: bool) -> LayoutMotion {
+    let previous = LAYOUT_SHOWN.with(|shown| shown.replace(Some((find_bar, sidebar))));
+    let allowed = anim::allowed();
+    if let Some((was_find_bar, was_sidebar)) = previous {
+        if find_bar && !was_find_bar {
+            anim::start(
+                hwnd,
+                FIND_REVEAL_KEY,
+                0.0,
+                1.0,
+                motion::SLOW,
+                motion::DECELERATE,
+                allowed,
+            );
+        } else if !find_bar && was_find_bar {
+            // Hidden at once: no transition.
+            anim::start(
+                hwnd,
+                FIND_REVEAL_KEY,
+                1.0,
+                1.0,
+                motion::SLOW,
+                motion::DECELERATE,
+                false,
+            );
+        }
+        if sidebar != was_sidebar {
+            let target = if sidebar { 1.0 } else { 0.0 };
+            let from = anim::value(hwnd, SIDEBAR_REVEAL_KEY).unwrap_or(1.0 - target);
+            let (duration, curve) = if sidebar {
+                (motion::SLOW, motion::DECELERATE)
+            } else {
+                (motion::exit(motion::SLOW), motion::ACCELERATE)
+            };
+            anim::start(
+                hwnd,
+                SIDEBAR_REVEAL_KEY,
+                from,
+                target,
+                duration,
+                curve,
+                allowed,
+            );
+        }
+    }
+    let percent = |amount: f32| (amount.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let find_bar_reveal = anim::value(hwnd, FIND_REVEAL_KEY).map_or(100, percent);
+    match anim::value(hwnd, SIDEBAR_REVEAL_KEY) {
+        // Sliding in or out: the sidebar is laid out at its share.
+        Some(amount) => LayoutMotion {
+            find_bar_reveal,
+            sidebar_visible: true,
+            sidebar_reveal: percent(amount),
+        },
+        None => LayoutMotion {
+            find_bar_reveal,
+            sidebar_visible: sidebar,
+            sidebar_reveal: 100,
+        },
+    }
+}
+
 fn reflow(hwnd: HWND, dpi: u32) {
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
@@ -2973,14 +3065,17 @@ fn reflow(hwnd: HWND, dpi: u32) {
     let (sidebar_width, diagnostics_open) = state.borrow().chrome.layout_inputs();
     let breadcrumb_open = state.borrow().chrome.breadcrumb_visible();
     let app = portable.borrow();
+    let motion = layout_motion(hwnd, app.find_bar_visible(), app.sidebar_visible());
     let layout = ShellLayout::compute(
         ShellLayoutRequest::new(
             client.right.max(0) as u32,
             client.bottom.max(0) as u32,
             actual_dpi,
         )
-        .with_sidebar_visible(app.sidebar_visible())
+        .with_sidebar_visible(motion.sidebar_visible)
+        .with_sidebar_reveal(motion.sidebar_reveal)
         .with_find_bar_visible(app.find_bar_visible())
+        .with_find_bar_reveal(motion.find_bar_reveal)
         .with_sidebar_width(sidebar_width)
         .with_diagnostics_visible(diagnostics_open)
         .with_breadcrumb_visible(breadcrumb_open)

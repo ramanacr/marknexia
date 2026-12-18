@@ -1307,6 +1307,12 @@ pub(super) fn reorder_controls(hwnd: HWND) {
 /// repository (.NET `RestoreSavedRepositoryRootAsync`); then show state.
 pub(super) fn after_startup(hwnd: HWND, state: &Rc<RefCell<AppState>>, document_mode: bool) {
     annotate_controls(state);
+    if let Ok(state) = state.try_borrow() {
+        super::anim::set_allowed(super::anim::motion_allowed(
+            super::animations_enabled(),
+            state.chrome.reading().reduce_motion,
+        ));
+    }
     // The find bar exists now (`input::initialize` runs after `install`).
     let fonts = state
         .try_borrow()
@@ -3690,6 +3696,17 @@ pub(super) fn refresh_reading(hwnd: HWND) {
             state.chrome.reading(),
         )
     };
+    // Spec 3.9: the chrome's motion follows "Reduce motion" and the
+    // Windows animation setting (UI-58).
+    let allowed = super::anim::motion_allowed(super::animations_enabled(), reading.reduce_motion);
+    let was_allowed = super::anim::allowed();
+    super::anim::set_allowed(allowed);
+    if was_allowed && !allowed {
+        // A layout transition that was cut short ends in the final layout.
+        // SAFETY: plain query of this thread's window.
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96);
+        super::reflow(hwnd, dpi);
+    }
     if let Some(session) = take_session(&state) {
         for tab in tabs {
             if let Some(host) = session.host(tab) {
