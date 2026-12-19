@@ -97,7 +97,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Creates `<name>.<unique>.tmp` next to `path` with `create_new`, so an
 /// existing file is never reused.
-fn create_temporary(path: &Path) -> io::Result<(PathBuf, File)> {
+pub(crate) fn create_temporary(path: &Path) -> io::Result<(PathBuf, File)> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;

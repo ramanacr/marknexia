@@ -14,19 +14,29 @@
 //! 3. The target must be a regular file (or, for a new document, must not
 //!    exist), never a folder, device or pipe.
 //!
+//! The check opens every folder from the volume root down to the target's
+//! folder without `FILE_SHARE_DELETE` and with
+//! `FILE_FLAG_OPEN_REPARSE_POINT`, checks each open handle, and keeps the
+//! handles open ([`FolderLock`]) until the read, save, create or rename
+//! ends. So no folder on the path can be renamed, removed or swapped for a
+//! link between the check and the write (EDIT-9).
+//!
 //! Saves replace the file atomically ([`write_atomically`]: a flushed
 //! temporary file in the same folder, then `MoveFileExW` with
-//! `MOVEFILE_REPLACE_EXISTING`). New documents and renames never replace an
-//! existing file. Nothing here deletes a document.
+//! `MOVEFILE_REPLACE_EXISTING`). New documents and renames move with
+//! `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` ([`EditFileSystem`],
+//! supplied by the native shell because this crate has no `unsafe` code),
+//! so they never replace an existing file and need no hard links (FAT32
+//! and exFAT have none). Nothing here deletes a document.
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use marknexia_core::editing::{MAX_EDIT_BYTES, NameError, check_file_name};
 
-use crate::atomic_write::{rename_no_replace, write_atomically, write_new_atomically};
+use crate::atomic_write::{create_temporary, write_atomically};
 use crate::path::{GatedPath, PathError, PathVolume};
 
 /// `FILE_ATTRIBUTE_REPARSE_POINT`.
@@ -35,6 +45,66 @@ const REPARSE_POINT: u32 = 0x400;
 /// `FILE_ATTRIBUTE_READONLY`.
 #[cfg(windows)]
 const READ_ONLY: u32 = 0x1;
+
+/// Native file operations that need `unsafe` Win32 calls, supplied by the
+/// shell (`marknexia-win32`).
+pub trait EditFileSystem {
+    /// Moves `from` to `to` in one step and never replaces an existing
+    /// `to`: `MoveFileExW(from, to, 0)`. Works on file systems without hard
+    /// links (FAT32, exFAT).
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` when `to` exists, or the I/O error.
+    fn move_no_replace(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Whether `first` and `second` name the same file: the same volume
+    /// serial number and file index (`GetFileInformationByHandle`).
+    ///
+    /// # Errors
+    ///
+    /// The I/O error when either path cannot be opened.
+    fn same_file(&self, first: &Path, second: &Path) -> io::Result<bool>;
+}
+
+/// Open handles to every folder from the volume root down to a target's
+/// folder (see [`check_edit_target`]). While it lives, none of these
+/// folders can be renamed, removed or replaced.
+#[derive(Debug)]
+#[must_use = "the folders are held only while the lock lives"]
+pub struct FolderLock {
+    _folders: Vec<File>,
+}
+
+/// `FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE`: a data
+/// access right, so the share mode below is enforced against other opens.
+#[cfg(windows)]
+const FOLDER_ACCESS: u32 = 0x0001 | 0x0080 | 0x0010_0000;
+/// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+#[cfg(windows)]
+const FOLDER_SHARE: u32 = 0x1 | 0x2;
+/// `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`: the link
+/// itself, never its target; and folders can be opened.
+#[cfg(windows)]
+const FOLDER_FLAGS: u32 = 0x0020_0000 | 0x0200_0000;
+
+/// Opens a folder on the path without following a reparse point and
+/// without letting anyone delete or rename it while the handle is open.
+fn open_folder(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .access_mode(FOLDER_ACCESS)
+            .share_mode(FOLDER_SHARE)
+            .custom_flags(FOLDER_FLAGS)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+    }
+}
 
 /// Why a file operation was refused or failed.
 #[derive(Debug)]
@@ -129,7 +199,7 @@ fn is_read_only(metadata: &fs::Metadata) -> bool {
 /// # Errors
 ///
 /// [`EditError`] for the first rule that fails.
-pub fn check_edit_target(path: &Path) -> Result<(), EditError> {
+pub fn check_edit_target(path: &Path) -> Result<FolderLock, EditError> {
     let text = path.to_str().ok_or(EditError::NotLocal)?;
     let gated = GatedPath::new(text).map_err(EditError::Unsupported)?;
     if !matches!(gated.volume(), PathVolume::Drive(_)) || text.starts_with('\\') {
@@ -147,36 +217,59 @@ pub fn check_edit_target(path: &Path) -> Result<(), EditError> {
         return Err(EditError::NotAFile);
     }
     let mut current = PathBuf::from(volume);
+    let mut folders = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
         current.push(part);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if is_reparse_point(&metadata) {
+        let last = index + 1 == parts.len();
+        if last {
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) if is_reparse_point(&metadata) => {
                     return Err(EditError::ReparsePoint(current));
                 }
-                let last = index + 1 == parts.len();
-                if !last && !metadata.is_dir() {
-                    return Err(EditError::NotAFile);
-                }
+                Ok(_) => {}
+                // Only the target itself may be missing.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(EditError::Io(error)),
             }
-            // Only the target itself may be missing.
-            Err(error) if error.kind() == io::ErrorKind::NotFound && index + 1 == parts.len() => {
-                return Ok(());
-            }
-            Err(error) => return Err(EditError::Io(error)),
+            break;
         }
+        // A folder: opened first, then checked through its own handle, and
+        // held, so the checked folder is the one the write uses.
+        let folder = match open_folder(&current) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(EditError::Io(error));
+            }
+            Err(error) => {
+                // A plain file opened as a folder, or another failure.
+                return match fs::symlink_metadata(&current) {
+                    Ok(metadata) if !metadata.is_dir() && !is_reparse_point(&metadata) => {
+                        Err(EditError::NotAFile)
+                    }
+                    _ => Err(EditError::Io(error)),
+                };
+            }
+        };
+        let metadata = folder.metadata()?;
+        if is_reparse_point(&metadata) {
+            return Err(EditError::ReparsePoint(current));
+        }
+        if !metadata.is_dir() {
+            return Err(EditError::NotAFile);
+        }
+        folders.push(folder);
     }
-    Ok(())
+    Ok(FolderLock { _folders: folders })
 }
 
 /// Checks an existing document: [`check_edit_target`], and a regular file.
-fn check_existing_file(path: &Path) -> Result<fs::Metadata, EditError> {
-    check_edit_target(path)?;
+fn check_existing_file(path: &Path) -> Result<(FolderLock, fs::Metadata), EditError> {
+    let lock = check_edit_target(path)?;
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() {
         return Err(EditError::NotAFile);
     }
-    Ok(metadata)
+    Ok((lock, metadata))
 }
 
 /// Reads a document for the editor: at most [`MAX_EDIT_BYTES`] + 1 bytes,
@@ -186,7 +279,7 @@ fn check_existing_file(path: &Path) -> Result<fs::Metadata, EditError> {
 ///
 /// [`EditError`] when the path is not editable, or the I/O error.
 pub fn read_document(path: &Path) -> Result<Vec<u8>, EditError> {
-    check_existing_file(path)?;
+    let (_lock, _) = check_existing_file(path)?;
     let file = File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(EditError::NotAFile);
@@ -234,7 +327,7 @@ pub fn save_document(path: &Path, bytes: &[u8]) -> Result<(), EditError> {
     if bytes.len() > MAX_EDIT_BYTES {
         return Err(EditError::TooLarge);
     }
-    let metadata = check_existing_file(path)?;
+    let (_lock, metadata) = check_existing_file(path)?;
     if is_read_only(&metadata) {
         return Err(EditError::ReadOnly);
     }
@@ -249,69 +342,109 @@ pub fn save_document(path: &Path, bytes: &[u8]) -> Result<(), EditError> {
 ///
 /// [`EditError`] when the name is not valid, the folder is not editable,
 /// the file exists, or the write fails.
-pub fn create_document(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, EditError> {
+pub fn create_document(
+    files: &dyn EditFileSystem,
+    folder: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, EditError> {
     check_file_name(name).map_err(EditError::Name)?;
     if bytes.len() > MAX_EDIT_BYTES {
         return Err(EditError::TooLarge);
     }
-    check_edit_target(folder)?;
     if !fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.is_dir()) {
+        let _refused = check_edit_target(folder)?;
         return Err(EditError::Io(io::Error::new(
             io::ErrorKind::NotFound,
             "the folder does not exist",
         )));
     }
     let path = folder.join(name);
-    check_edit_target(&path)?;
+    // Holds every folder down to `folder` until the move ends.
+    let _lock = check_edit_target(&path)?;
     if fs::symlink_metadata(&path).is_ok() {
         return Err(EditError::Exists(path));
     }
-    match write_new_atomically(&path, bytes) {
+    let (temporary, mut file) = create_temporary(&path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let moved = written.and_then(|()| files.move_no_replace(&temporary, &path));
+    match moved {
         Ok(()) => Ok(path),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(EditError::Exists(path)),
-        Err(error) => Err(EditError::Io(error)),
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                Err(EditError::Exists(path))
+            } else {
+                Err(EditError::Io(error))
+            }
+        }
     }
 }
 
 /// Renames the document `from` to `new_name` in the same folder. An
-/// existing file is never replaced; a change of letter case only is allowed.
+/// existing file is never replaced. A new name that exists already is
+/// accepted only when it is the same file (the same volume and file index:
+/// a change of letter case in a case-insensitive folder); any other name
+/// is moved with [`EditFileSystem::move_no_replace`].
 ///
 /// # Errors
 ///
 /// [`EditError`] when either path is not editable, `from` is not a regular
-/// file, the name is not valid, a file with the new name exists, or the
-/// rename fails.
-pub fn rename_document(from: &Path, new_name: &str) -> Result<PathBuf, EditError> {
+/// file, the name is not valid, a different file with the new name exists,
+/// or the rename fails.
+pub fn rename_document(
+    files: &dyn EditFileSystem,
+    from: &Path,
+    new_name: &str,
+) -> Result<PathBuf, EditError> {
     check_file_name(new_name).map_err(EditError::Name)?;
-    check_existing_file(from)?;
+    let (_from_lock, _) = check_existing_file(from)?;
     let folder = from.parent().ok_or(EditError::NotAFile)?;
     let to = folder.join(new_name);
-    check_edit_target(&to)?;
-    let same_file = from
-        .file_name()
-        .is_some_and(|old| old.to_string_lossy().to_lowercase() == new_name.to_lowercase());
-    if same_file {
-        if from.file_name().is_some_and(|old| old == new_name) {
-            return Ok(to);
-        }
-        // Only the letter case changes: the same directory entry.
-        fs::rename(from, &to)?;
+    let _lock = check_edit_target(&to)?;
+    if from.file_name().is_some_and(|old| old == new_name) {
         return Ok(to);
     }
-    if fs::symlink_metadata(&to).is_ok() {
-        return Err(EditError::Exists(to));
-    }
-    match rename_no_replace(from, &to) {
-        Ok(()) => Ok(to),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(EditError::Exists(to)),
+    match fs::symlink_metadata(&to) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match files.move_no_replace(from, &to) {
+                Ok(()) => Ok(to),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    Err(EditError::Exists(to))
+                }
+                Err(error) => Err(EditError::Io(error)),
+            }
+        }
         Err(error) => Err(EditError::Io(error)),
+        // The new name is the same directory entry (only the letter case
+        // differs): rename it in place. Any other file is never replaced.
+        Ok(_) if files.same_file(from, &to)? => {
+            fs::rename(from, &to)?;
+            Ok(to)
+        }
+        Ok(_) => Err(EditError::Exists(to)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atomic_write::unique_suffix;
+    use crate::atomic_write::{rename_no_replace, unique_suffix};
+
+    /// A portable stand-in for the shell's native operations: a hard link
+    /// then a removal (never replaces), and the canonical paths compared.
+    struct TestFiles;
+
+    impl EditFileSystem for TestFiles {
+        fn move_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+            rename_no_replace(from, to)
+        }
+
+        fn same_file(&self, first: &Path, second: &Path) -> io::Result<bool> {
+            Ok(fs::canonicalize(first)? == fs::canonicalize(second)?)
+        }
+    }
     use marknexia_core::editing::{decode_document, editor_text, encode_document};
 
     fn scratch(name: &str) -> PathBuf {
@@ -397,12 +530,12 @@ mod tests {
             ));
             assert_eq!(fs::read(outside.join("a.md")).unwrap(), b"x");
             assert!(matches!(
-                create_document(&link, "b.md", b"y"),
+                create_document(&TestFiles, &link, "b.md", b"y"),
                 Err(EditError::ReparsePoint(_))
             ));
             assert!(!outside.join("b.md").exists());
             assert!(matches!(
-                rename_document(&link.join("a.md"), "c.md"),
+                rename_document(&TestFiles, &link.join("a.md"), "c.md"),
                 Err(EditError::ReparsePoint(_))
             ));
             assert!(outside.join("a.md").exists());
@@ -511,31 +644,31 @@ mod tests {
     #[test]
     fn a_new_document_never_replaces_a_file() {
         let root = scratch("create");
-        let path = create_document(&root, "a.md", b"# a\n").unwrap();
+        let path = create_document(&TestFiles, &root, "a.md", b"# a\n").unwrap();
         assert_eq!(path, root.join("a.md"));
         assert_eq!(fs::read(&path).unwrap(), b"# a\n");
         assert!(matches!(
-            create_document(&root, "a.md", b"other"),
+            create_document(&TestFiles, &root, "a.md", b"other"),
             Err(EditError::Exists(_))
         ));
         assert!(matches!(
-            create_document(&root, "A.MD", b"other"),
+            create_document(&TestFiles, &root, "A.MD", b"other"),
             Err(EditError::Exists(_))
         ));
         assert_eq!(fs::read(&path).unwrap(), b"# a\n");
         assert!(matches!(
-            create_document(&root, "x\\y.md", b""),
+            create_document(&TestFiles, &root, "x\\y.md", b""),
             Err(EditError::Name(_))
         ));
         assert!(matches!(
-            create_document(&root, "..", b""),
+            create_document(&TestFiles, &root, "..", b""),
             Err(EditError::Name(_))
         ));
         assert!(matches!(
-            create_document(&root, "con.md", b""),
+            create_document(&TestFiles, &root, "con.md", b""),
             Err(EditError::Name(_))
         ));
-        assert!(create_document(&root.join("missing"), "b.md", b"").is_err());
+        assert!(create_document(&TestFiles, &root.join("missing"), "b.md", b"").is_err());
         assert_eq!(names(&root), ["a.md"]);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -546,28 +679,28 @@ mod tests {
         fs::write(root.join("a.md"), "a").unwrap();
         fs::write(root.join("b.md"), "b").unwrap();
         assert!(matches!(
-            rename_document(&root.join("a.md"), "b.md"),
+            rename_document(&TestFiles, &root.join("a.md"), "b.md"),
             Err(EditError::Exists(_))
         ));
         assert!(matches!(
-            rename_document(&root.join("a.md"), "B.md"),
+            rename_document(&TestFiles, &root.join("a.md"), "B.md"),
             Err(EditError::Exists(_))
         ));
         assert_eq!(fs::read(root.join("a.md")).unwrap(), b"a");
         assert_eq!(fs::read(root.join("b.md")).unwrap(), b"b");
-        let renamed = rename_document(&root.join("a.md"), "c.md").unwrap();
+        let renamed = rename_document(&TestFiles, &root.join("a.md"), "c.md").unwrap();
         assert_eq!(renamed, root.join("c.md"));
         assert!(!root.join("a.md").exists());
         assert_eq!(fs::read(&renamed).unwrap(), b"a");
-        let cased = rename_document(&renamed, "C.md").unwrap();
+        let cased = rename_document(&TestFiles, &renamed, "C.md").unwrap();
         assert!(names(&root).contains(&"C.md".to_owned()));
         assert_eq!(fs::read(&cased).unwrap(), b"a");
         assert!(matches!(
-            rename_document(&cased, "x/y.md"),
+            rename_document(&TestFiles, &cased, "x/y.md"),
             Err(EditError::Name(_))
         ));
         assert!(matches!(
-            rename_document(&root.join("missing.md"), "z.md"),
+            rename_document(&TestFiles, &root.join("missing.md"), "z.md"),
             Err(EditError::Io(_))
         ));
         fs::remove_dir_all(&root).unwrap();

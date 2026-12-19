@@ -147,8 +147,119 @@ pub fn conflict_question(name: &str) -> String {
     )
 }
 
+/// The native file operations of `marknexia_files::editing` (EDIT-10):
+/// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, and the same-file
+/// test by volume serial number and file index.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeEditFiles;
+
+impl marknexia_files::editing::EditFileSystem for NativeEditFiles {
+    fn move_no_replace(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        move_no_replace(from, to)
+    }
+
+    fn same_file(&self, first: &Path, second: &Path) -> std::io::Result<bool> {
+        Ok(file_identity(first)? == file_identity(second)?)
+    }
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn io_error(error: &windows::core::Error) -> std::io::Error {
+    // A Win32 error code arrives as HRESULT_FROM_WIN32: the low word.
+    #[allow(clippy::cast_possible_wrap)]
+    let code = (error.code().0 as u32 & 0xFFFF) as i32;
+    std::io::Error::from_raw_os_error(code)
+}
+
+/// `MoveFileExW(from, to, 0)`: one step, never replaces `to`, no hard link.
+#[allow(unsafe_code)] // One move call with two NUL-terminated buffers.
+fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    let (from, to) = (wide_path(from), wide_path(to));
+    // SAFETY: both buffers are NUL-terminated and outlive the call.
+    unsafe {
+        MoveFileExW(
+            windows::core::PCWSTR(from.as_ptr()),
+            windows::core::PCWSTR(to.as_ptr()),
+            MOVE_FILE_FLAGS(0),
+        )
+    }
+    .map_err(|error| io_error(&error))
+}
+
+/// The volume serial number and file index of `path` (the entry itself,
+/// never a link target).
+#[allow(unsafe_code)] // One handle query on a handle this function owns.
+fn file_identity(path: &Path) -> std::io::Result<(u32, u64)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    // FILE_READ_ATTRIBUTES; share everything; FILE_FLAG_OPEN_REPARSE_POINT
+    // and FILE_FLAG_BACKUP_SEMANTICS.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0x0080)
+        .share_mode(0x7)
+        .custom_flags(0x0020_0000 | 0x0200_0000)
+        .open(path)?;
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle belongs to `file`, which outlives this call, and
+    // `information` is writable.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &raw mut information) }
+        .map_err(|error| io_error(&error))?;
+    Ok((
+        information.dwVolumeSerialNumber,
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_same_file_check_compares_volume_and_file_index() {
+        use marknexia_files::editing::EditFileSystem;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "marknexia-same-file-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let first = root.join("a.md");
+        let other = root.join("b.md");
+        std::fs::write(&first, "a").unwrap();
+        std::fs::write(&other, "a").unwrap();
+        let files = NativeEditFiles;
+        assert!(files.same_file(&first, &first).unwrap());
+        // Another spelling of the same entry (NTFS folders ignore case).
+        assert!(files.same_file(&first, &root.join("A.MD")).unwrap());
+        // A hard link is the same file; a copy with the same bytes is not.
+        let link = root.join("link.md");
+        if std::fs::hard_link(&first, &link).is_ok() {
+            assert!(files.same_file(&first, &link).unwrap());
+        }
+        assert!(!files.same_file(&first, &other).unwrap());
+        assert!(files.same_file(&first, &root.join("missing.md")).is_err());
+        // The native move never replaces and needs no hard link.
+        let moved = root.join("c.md");
+        files.move_no_replace(&other, &moved).unwrap();
+        assert_eq!(
+            files.move_no_replace(&moved, &first).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), b"a");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     use super::*;
 
     #[test]

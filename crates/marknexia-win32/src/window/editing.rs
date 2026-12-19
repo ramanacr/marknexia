@@ -45,6 +45,7 @@ use windows::{
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
             LibraryLoader::GetModuleHandleW,
+            Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
         },
         UI::{
             Accessibility::{
@@ -57,8 +58,8 @@ use windows::{
                 MF_BYPOSITION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
                 OBJID_CLIENT, PostMessageW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
                 SendMessageW, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
-                WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_SETFONT, WM_TIMER,
-                WS_CHILD, WS_TABSTOP, WS_VSCROLL,
+                WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_ENDSESSION, WM_KEYDOWN,
+                WM_QUERYENDSESSION, WM_SETFONT, WM_TIMER, WS_CHILD, WS_TABSTOP, WS_VSCROLL,
             },
         },
     },
@@ -96,6 +97,8 @@ const ID_SOURCE_LABEL: usize = 2245;
 const PREVIEW_TIMER: usize = 0x4D58_4544;
 /// Lays the window out again from the message loop.
 const WM_EDITING_REFLOW: u32 = WM_APP + 0x140;
+/// Asks about unsaved changes after a refused end of session (EDIT-13).
+const WM_EDITING_ASK_END: u32 = WM_APP + 0x141;
 
 const VK_E: u16 = 0x45;
 const VK_N: u16 = 0x4E;
@@ -145,6 +148,8 @@ thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static MENU_ADDED: Cell<bool> = const { Cell::new(false) };
     static EDITOR: RefCell<Option<Editor>> = const { RefCell::new(None) };
+    /// A shutdown block reason is set (EDIT-13).
+    static BLOCKING_END: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether `EnableEditing` is on for this run.
@@ -402,6 +407,43 @@ pub(super) fn handle_message(
             sync_menu(hwnd);
             Some(LRESULT(0))
         }
+        // Logoff, shutdown or a restart (EDIT-13): unsaved changes refuse the
+        // end of the session and keep a block reason; the question comes
+        // after this message returns. Nothing is written without the user.
+        WM_QUERYENDSESSION => {
+            if !editor_is_dirty() {
+                return None;
+            }
+            let reason: Vec<u16> = "Unsaved changes in the Markdown editor"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: a top-level window of this thread; the text outlives
+            // the call (Windows copies it).
+            if unsafe { ShutdownBlockReasonCreate(hwnd, PCWSTR(reason.as_ptr())) }.is_ok() {
+                BLOCKING_END.with(|cell| cell.set(true));
+            }
+            // SAFETY: posts to this thread's own window.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_EDITING_ASK_END, WPARAM(0), LPARAM(0)) };
+            Some(LRESULT(0))
+        }
+        // The session ends anyway (a forced shutdown): the editor writes
+        // nothing in silence (EDIT-13).
+        WM_ENDSESSION => None,
+        WM_EDITING_ASK_END => {
+            // SAFETY: `hwnd` is this thread's shell window.
+            let free = unsafe { app_state_handle(hwnd) }.is_some_and(|state| shell_free(&state));
+            if free {
+                let _ = confirm_close(hwnd);
+                release_end_block(hwnd);
+            } else {
+                // An outer frame holds the state: ask from the loop again.
+                // SAFETY: posts to this thread's own window.
+                let _ =
+                    unsafe { PostMessageW(Some(hwnd), WM_EDITING_ASK_END, WPARAM(0), LPARAM(0)) };
+            }
+            Some(LRESULT(0))
+        }
         // The window closes: unsaved changes are asked about first (EDIT-3).
         WM_CLOSE => {
             // SAFETY: `hwnd` is this thread's shell window.
@@ -413,6 +455,25 @@ pub(super) fn handle_message(
         }
         _ => None,
     }
+}
+
+/// Whether the editor holds text that is not on disk.
+fn editor_is_dirty() -> bool {
+    if editor_tab().is_none() {
+        return false;
+    }
+    let _ = reconcile();
+    EDITOR.with(|editor| editor.borrow().as_ref().is_some_and(Editor::dirty))
+}
+
+/// Removes the shutdown block reason once nothing is unsaved (EDIT-13).
+fn release_end_block(hwnd: HWND) {
+    if !BLOCKING_END.with(Cell::get) || editor_is_dirty() {
+        return;
+    }
+    // SAFETY: the reason was set on this same window.
+    let _ = unsafe { ShutdownBlockReasonDestroy(hwnd) };
+    BLOCKING_END.with(|cell| cell.set(false));
 }
 
 /// `EN_CHANGE`: the text changed. The unsaved mark shows at once; the
@@ -878,6 +939,7 @@ fn destroy_editor(hwnd: HWND) {
     if let Some(state) = unsafe { app_state_handle(hwnd) } {
         set_tab_title(&state, editor.tab, editor.title);
     }
+    release_end_block(hwnd);
     // SAFETY: posts to this thread's own window.
     let _ = unsafe { PostMessageW(Some(editor.parent), WM_EDITING_REFLOW, WPARAM(0), LPARAM(0)) };
 }
@@ -1010,6 +1072,7 @@ fn save(hwnd: HWND) -> bool {
                     editor.baseline = bytes;
                 }
             });
+            release_end_block(hwnd);
             // SAFETY: `hwnd` is this thread's shell window.
             if let Some(state) = unsafe { app_state_handle(hwnd) } {
                 update_tab_mark(&state);
@@ -1069,7 +1132,12 @@ fn new_document(hwnd: HWND) {
             return;
         }
     };
-    match create_document(&folder, &name, new_document_text(&name).as_bytes()) {
+    match create_document(
+        &crate::editing::NativeEditFiles,
+        &folder,
+        &name,
+        new_document_text(&name).as_bytes(),
+    ) {
         Ok(path) => {
             notice(hwnd, created_notice(&name), DiagnosticSeverity::Info);
             open_document(hwnd, path.clone());
@@ -1128,7 +1196,7 @@ fn rename_active(hwnd: HWND) {
             return;
         }
     };
-    match rename_document(&path, &new_name) {
+    match rename_document(&crate::editing::NativeEditFiles, &path, &new_name) {
         Ok(renamed) => {
             EDITOR.with(|editor| {
                 if let Some(editor) = editor.borrow_mut().as_mut()
