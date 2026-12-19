@@ -236,6 +236,17 @@ Invoke-Gate 'uia-native-split' {
     $env:MARKNEXIA_SHELL_EXE = $exe
     cargo test --locked --target $Target -p marknexia-win32 --test native_split -- --ignored --test-threads=1 --nocapture
 } -Attempts 3
+# Optional editing (EDIT-1 to EDIT-12): with EnableEditing on, File > Edit
+# source (posted as the menu bar would send it) opens an edit control named
+# "Markdown source"; its text is set with WM_SETTEXT and File > Save changes
+# writes it with the file's byte order mark and CRLF line endings; WM_CLOSE
+# with unsaved text asks first and Cancel (UIA Invoke) keeps the window; a
+# file over 4 MiB opens no editor; with the setting off nothing opens. No
+# input is synthesized. Every file written is a .md text file.
+Invoke-Gate 'uia-native-editing' {
+    $env:MARKNEXIA_SHELL_EXE = $exe
+    cargo test --locked --target $Target -p marknexia-win32 --test native_editing -- --ignored --test-threads=1 --nocapture
+} -Attempts 2
 # The handbook and the per-screen help (HELP-1 to HELP-8): Help > Handbook
 # and Help for this screen posted as the menu bar would send them, the
 # handbook's page links (UIA Invoke), the Help button of the Document

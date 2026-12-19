@@ -344,25 +344,33 @@ impl ShellAccelerator {
     /// the interface zoom chords Ctrl+Shift+Plus, Ctrl+Shift+Minus and
     /// Ctrl+Shift+0 (main row or number pad; Rust edition only),
     /// Ctrl+Shift+F (search documents; Rust edition only), F1 (the help for
-    /// the screen, Rust edition only), and the side-by-side chords Ctrl+\
-    /// and Ctrl+Shift+\ (`VK_OEM_5`; Rust edition only). Ctrl+Plus and
-    /// Ctrl+Minus without Shift stay with the document.
+    /// the screen, Rust edition only), the side-by-side chords Ctrl+\
+    /// and Ctrl+Shift+\ (`VK_OEM_5`; Rust edition only), and the optional
+    /// editing chords Ctrl+E (edit), Ctrl+S (save), Ctrl+N (new document)
+    /// and F2 (rename) (Rust edition only, EDIT-6; the shell ignores them
+    /// while editing is off, so WebView2's own Save page and New window
+    /// never open). Ctrl+Plus and Ctrl+Minus without Shift stay with the
+    /// document.
     #[must_use]
     pub fn is_command_chord(virtual_key: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
         const VK_LEFT: u16 = 0x25;
         const VK_RIGHT: u16 = 0x27;
         const VK_0: u16 = 0x30;
         const VK_D: u16 = 0x44;
+        const VK_E: u16 = 0x45;
         const VK_F: u16 = 0x46;
         const VK_I: u16 = 0x49;
         const VK_L: u16 = 0x4C;
+        const VK_N: u16 = 0x4E;
         const VK_O: u16 = 0x4F;
         const VK_R: u16 = 0x52;
+        const VK_S: u16 = 0x53;
         const VK_T: u16 = 0x54;
         const VK_NUMPAD0: u16 = 0x60;
         const VK_ADD: u16 = 0x6B;
         const VK_SUBTRACT: u16 = 0x6D;
         const VK_F1: u16 = 0x70;
+        const VK_F2: u16 = 0x71;
         const VK_F5: u16 = 0x74;
         const VK_OEM_PLUS: u16 = 0xBB;
         const VK_OEM_MINUS: u16 = 0xBD;
@@ -371,8 +379,13 @@ impl ShellAccelerator {
             (virtual_key, ctrl, shift, alt),
             (VK_O | VK_D | VK_OEM_5, true, _, false)
                 | (VK_F, true, true, false)
-                | (VK_I | VK_L | VK_T | VK_R, true, false, false)
-                | (VK_F1 | VK_F5, false, false, false)
+                | (
+                    VK_I | VK_L | VK_T | VK_R | VK_E | VK_S | VK_N,
+                    true,
+                    false,
+                    false
+                )
+                | (VK_F1 | VK_F2 | VK_F5, false, false, false)
                 | (VK_LEFT | VK_RIGHT, false, false, true)
                 | (
                     VK_OEM_PLUS | VK_ADD | VK_OEM_MINUS | VK_SUBTRACT | VK_0 | VK_NUMPAD0,

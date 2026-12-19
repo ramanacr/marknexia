@@ -50,6 +50,7 @@ fn reads_the_dotnet_document_as_schema_version_1() {
             reading: ReadingPreferences::default(),
             use_menu_strip: false,
             use_integrated_frame: false,
+            enable_editing: false,
         }
     );
 }
@@ -587,4 +588,39 @@ fn use_integrated_frame_is_a_lenient_rust_only_property_that_defaults_off() {
     assert!(text.contains("\"UseIntegratedFrame\": true"), "{text}");
     assert!(!text.contains("UseMenuStrip"), "{text}");
     assert!(parse(&text).use_integrated_frame);
+}
+
+#[test]
+fn enable_editing_is_a_lenient_rust_only_property_that_defaults_off() {
+    assert!(!AppSettings::default().enable_editing);
+    let parse = |text: &str| parse_settings(text.as_bytes()).expect("parses").settings;
+    assert!(parse(r#"{"SchemaVersion": 2, "EnableEditing": true}"#).enable_editing);
+    assert!(!parse(r#"{"SchemaVersion": 2, "EnableEditing": false}"#).enable_editing);
+    // A wrong type keeps the default (off) instead of rejecting the document.
+    for value in ["1", "\"true\"", "null", "{}", "[]"] {
+        let text = format!(
+            r#"{{"SchemaVersion": 2, "EnableEditing": {value}, "AllowRemoteAssets": true}}"#
+        );
+        let settings = parse(&text);
+        assert!(!settings.enable_editing, "{value}");
+        assert!(settings.allow_remote_assets, "{value}");
+    }
+    // Last valid occurrence wins.
+    assert!(parse(r#"{"EnableEditing": false, "EnableEditing": true}"#).enable_editing);
+    // Off is not written, so the default document stays byte-identical; on is.
+    let off = String::from_utf8(serialize_settings(&AppSettings::default())).unwrap();
+    assert!(!off.contains("EnableEditing"), "{off}");
+    let on = AppSettings {
+        enable_editing: true,
+        ..AppSettings::default()
+    };
+    let text = String::from_utf8(serialize_settings(&on)).unwrap();
+    assert!(text.contains("\"EnableEditing\": true"), "{text}");
+    assert!(parse(&text).enable_editing);
+    let mut without = parse(&text);
+    without.enable_editing = false;
+    assert_eq!(
+        serialize_settings(&without),
+        serialize_settings(&AppSettings::default())
+    );
 }

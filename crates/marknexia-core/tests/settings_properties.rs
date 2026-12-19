@@ -132,6 +132,7 @@ impl Rng {
             reading,
             use_menu_strip: self.bool(),
             use_integrated_frame: self.bool(),
+            enable_editing: self.bool(),
         }
     }
 }

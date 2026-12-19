@@ -1375,6 +1375,11 @@ pub(super) fn close_tab(hwnd: HWND, tab: TabId) -> bool {
     if state.borrow().webview_checked_out {
         return false;
     }
+    // Optional editing (EDIT-3): unsaved changes in the tab's editor are
+    // asked about first; Cancel keeps the tab.
+    if !super::editing::confirm_close_tab(hwnd, tab.get()) {
+        return false;
+    }
     let raw = tab.get();
     if let Some(mut session) = take_session(&state) {
         // A tab whose render is still pending has no document yet.

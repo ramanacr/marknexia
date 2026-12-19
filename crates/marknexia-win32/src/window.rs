@@ -100,11 +100,14 @@ mod diagnostics;
 // HELP-8). Hooks into this file are marked "handbook:".
 mod dialog_look;
 mod dialogs;
+// Optional editing (EDIT-1 to EDIT-12): the source pane, Save, New, Rename.
+mod editing;
 mod handbook;
 mod menu_strip;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
 mod anim;
+mod app_icon;
 mod library_page;
 mod preferences;
 mod render2d;
@@ -314,6 +317,7 @@ pub fn run() -> Result<(), WindowError> {
             hInstance: instance,
             lpszClassName: CLASS_NAME,
             hCursor: cursor,
+            hIcon: app_icon::class_icon(instance),
             hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
             ..Default::default()
         },
@@ -350,6 +354,7 @@ pub fn run() -> Result<(), WindowError> {
         )
     }
     .map_err(WindowError::Create)?;
+    app_icon::apply(hwnd);
     size_for_dpi(hwnd);
     // reading: load the reading state before startup renders arrive.
     reading_state::install(hwnd, health.is_some(), &paths);
@@ -382,7 +387,9 @@ pub fn run() -> Result<(), WindowError> {
                 && (input::route_key(hwnd, msg.hwnd, msg.wParam.0 as u16)
                     || route_native_key(hwnd, msg.wParam.0 as u16)));
         // chrome: .NET accelerators, Tab traversal, list activation.
-        let handled = handled || chrome::translate_message(hwnd, &msg);
+        // editing: Ctrl+E, Ctrl+S, Ctrl+N and F2, only while editing is on.
+        let handled =
+            handled || editing::translate(hwnd, &msg) || chrome::translate_message(hwnd, &msg);
         if !handled {
             unsafe {
                 let _ = TranslateMessage(&msg);
@@ -921,6 +928,11 @@ fn queue_render(
     builtin: Option<String>,
 ) {
     let theme = app_theme(state);
+    // editing: the editor's text renders in place of the file (EDIT-7).
+    let edited = builtin
+        .is_none()
+        .then(|| editing::source_for_render(tab_id, &path))
+        .flatten();
     let mut guard = state.borrow_mut();
     let state_ref = &mut *guard;
     let (title, page) = if builtin.is_some() {
@@ -980,6 +992,7 @@ fn queue_render(
         render_text_diagrams,
         reading,
         builtin,
+        edited,
         page,
         asset_root_hint,
         cancelled,
@@ -1375,6 +1388,13 @@ unsafe extern "system" fn window_proc(
     {
         return result;
     }
+    // editing: its menu items, the source pane, the preview timer and the
+    // unsaved-changes question on close (nothing while editing is off).
+    if message != WM_NCCREATE
+        && let Some(result) = editing::handle_message(hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
     // split: the View menu's side-by-side items.
     if message != WM_NCCREATE
         && let Some(result) = split::handle_message(hwnd, message, wparam, lparam)
@@ -1437,6 +1457,7 @@ unsafe extern "system" fn window_proc(
                     )
                 };
             }
+            app_icon::apply(hwnd);
             reflow(hwnd, (wparam.0 & 0xffff) as u32);
             LRESULT(0)
         }
@@ -1515,6 +1536,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             anim::forget(hwnd);
+            app_icon::release(hwnd);
             if let Some(state) = unsafe { app_state_handle(hwnd) } {
                 close_state(&state);
             }
@@ -2736,6 +2758,12 @@ fn refresh_tabs(state: &Rc<RefCell<AppState>>, newly_selected: Option<TabId>) {
     update_window_title(state);
     // chrome: outline and history buttons follow the active tab.
     chrome::tabs_changed(state);
+    // editing: the source pane shows only with its own tab.
+    if newly_selected.is_some()
+        && let Some(hwnd) = crate::reentry::read(state, |state| state.chrome.window()).flatten()
+    {
+        editing::tab_selected(hwnd);
+    }
 }
 
 fn poll_webview(hwnd: HWND) {
@@ -3153,7 +3181,9 @@ fn reflow(hwnd: HWND, dpi: u32) {
     }
     input::layout_find_bar(&state, layout.find_bar, actual_dpi);
     // split: one pane, or the two pane windows and the divider.
-    let placement = split::place(hwnd, &state, layout.webview, actual_dpi);
+    // editing: the source pane takes its part of the document area.
+    let document_area = editing::place(hwnd, layout.webview, actual_dpi);
+    let placement = split::place(hwnd, &state, document_area, actual_dpi);
     if let Some(mut session) = take_session(&state) {
         let _ = session.set_placement(
             placement.primary_parent,

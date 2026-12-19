@@ -443,6 +443,19 @@ pub(in crate::window) fn navigate(
     top: u32,
 ) {
     let path = next.path().to_path_buf();
+    // Optional editing (EDIT-3): unsaved text in the tab's editor keeps the
+    // tab on its document; a clean editor closes.
+    if !super::super::editing::allows_navigation(hwnd, tab) {
+        let mut guard = state.borrow_mut();
+        guard.chrome.locations.insert(tab, previous);
+        guard.chrome.diagnostic(
+            super::super::editing::navigation_blocked_notice(),
+            DiagnosticSeverity::Warning,
+        );
+        drop(guard);
+        sync_ui(hwnd);
+        return;
+    }
     if let Err(error) = check_document_path(&path.to_string_lossy()) {
         let mut guard = state.borrow_mut();
         // Back and forward already moved the history: the tab keeps its

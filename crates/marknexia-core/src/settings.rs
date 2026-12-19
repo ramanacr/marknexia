@@ -177,6 +177,11 @@ pub struct AppSettings {
     /// menu bar (Rust edition only, UI revamp phase 6b, temporary). Default
     /// off; high contrast keeps the classic frame either way.
     pub use_integrated_frame: bool,
+    /// Optional editing: the Edit toggle (Ctrl+E), Save (Ctrl+S), New
+    /// document and Rename (Rust edition only, EDIT-1 in
+    /// `compat/decisions/optional-editing.md`). Default off: the app is then
+    /// a viewer only.
+    pub enable_editing: bool,
 }
 
 impl Default for AppSettings {
@@ -196,6 +201,7 @@ impl Default for AppSettings {
             reading: ReadingPreferences::default(),
             use_menu_strip: false,
             use_integrated_frame: false,
+            enable_editing: false,
         }
     }
 }
@@ -378,6 +384,7 @@ pub fn serialize_settings(settings: &AppSettings) -> Vec<u8> {
         reduce_motion: settings.reading.reduce_motion,
         use_menu_strip: settings.use_menu_strip,
         use_integrated_frame: settings.use_integrated_frame,
+        enable_editing: settings.enable_editing,
     };
     serde_json::to_vec_pretty(&document).expect("a settings document always serializes")
 }
@@ -412,6 +419,10 @@ struct SettingsDocument<'a> {
     /// Written only when on, as `UseMenuStrip`.
     #[serde(skip_serializing_if = "is_false")]
     use_integrated_frame: bool,
+    /// Written only when on, as `EnableEditing` (EDIT-1): the default
+    /// document stays byte-identical.
+    #[serde(skip_serializing_if = "is_false")]
+    enable_editing: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -445,9 +456,11 @@ enum Field {
     UseMenuStrip,
     /// Rust edition only (UI revamp phase 6b, temporary).
     UseIntegratedFrame,
+    /// Rust edition only (EDIT-1).
+    EnableEditing,
 }
 
-const FIELD_NAMES: [&str; 20] = [
+const FIELD_NAMES: [&str; 21] = [
     "SchemaVersion",
     "Theme",
     "EnforceRepositorySandbox",
@@ -468,6 +481,7 @@ const FIELD_NAMES: [&str; 20] = [
     "ReduceMotion",
     "UseMenuStrip",
     "UseIntegratedFrame",
+    "EnableEditing",
 ];
 
 /// The top-level object, with the raw text of each known property.
@@ -611,6 +625,15 @@ fn read_fields(
         match raw {
             "true" => settings.use_integrated_frame = true,
             "false" => settings.use_integrated_frame = false,
+            _ => {}
+        }
+    }
+    // EDIT-1: on only for the JSON value `true`; any other value keeps the
+    // default (off) and never rejects the document.
+    for raw in document.occurrences(Field::EnableEditing) {
+        match raw {
+            "true" => settings.enable_editing = true,
+            "false" => settings.enable_editing = false,
             _ => {}
         }
     }

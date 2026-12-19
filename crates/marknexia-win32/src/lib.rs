@@ -7,6 +7,7 @@ pub mod chrome_model;
 pub mod doc_details;
 pub mod documents;
 pub mod dragdrop;
+pub mod editing;
 pub mod find;
 pub mod frame;
 pub mod help;
