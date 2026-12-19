@@ -90,6 +90,8 @@ pub(super) const MENU_NEW: usize = 2242;
 pub(super) const MENU_RENAME: usize = 2243;
 /// The edit control's id (its UIA AutomationId).
 pub(super) const ID_SOURCE: usize = 2244;
+/// The label before the edit control (see `create_control`).
+const ID_SOURCE_LABEL: usize = 2245;
 /// The preview debounce timer.
 const PREVIEW_TIMER: usize = 0x4D58_4544;
 /// Lays the window out again from the message loop.
@@ -114,6 +116,8 @@ const EC_BOTH: usize = 0x0001 | 0x0002;
 struct Editor {
     parent: HWND,
     control: HWND,
+    /// The label that names the control (see [`create_control`]).
+    label: HWND,
     tab: u64,
     path: PathBuf,
     /// The bytes on disk when the editor read or last saved the file
@@ -624,7 +628,7 @@ fn open_editor(hwnd: HWND, state: &Rc<RefCell<AppState>>, tab: u64, path: PathBu
         }
     };
     let session = EditSession::new(&decoded);
-    let Some(control) = create_control(hwnd) else {
+    let Some((control, label)) = create_control(hwnd) else {
         notice(
             hwnd,
             refused_notice(
@@ -655,6 +659,7 @@ fn open_editor(hwnd: HWND, state: &Rc<RefCell<AppState>>, tab: u64, path: PathBu
         *editor.borrow_mut() = Some(Editor {
             parent: hwnd,
             control,
+            label,
             tab,
             path,
             baseline: bytes,
@@ -690,9 +695,37 @@ fn open_editor(hwnd: HWND, state: &Rc<RefCell<AppState>>, tab: u64, path: PathBu
     let _ = unsafe { SetFocus(Some(control)) };
 }
 
-fn create_control(hwnd: HWND) -> Option<HWND> {
+/// The edit control and its label. The platform names an edit control
+/// after the static text control just before it in the z-order (CI showed
+/// an empty name: an unrelated empty static came first, which also hides
+/// the name annotation). So a zero-size static "Markdown source" is put
+/// directly before the edit control; the annotation stays as well.
+fn create_control(hwnd: HWND) -> Option<(HWND, HWND)> {
     // SAFETY: the module handle of this process.
     let module = unsafe { GetModuleHandleW(PCWSTR::null()) }.ok()?;
+    let label_text: Vec<u16> = SOURCE_PANE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: a child of this thread's shell window; the text outlives the
+    // call.
+    let label = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            PCWSTR(label_text.as_ptr()),
+            WINDOW_STYLE(WS_CHILD.0 | windows::Win32::UI::WindowsAndMessaging::WS_VISIBLE.0),
+            0,
+            0,
+            0,
+            0,
+            Some(hwnd),
+            Some(HMENU(ID_SOURCE_LABEL as *mut std::ffi::c_void)),
+            Some(windows::Win32::Foundation::HINSTANCE(module.0)),
+            None,
+        )
+    }
+    .ok()?;
     // SAFETY: a child of this thread's shell window.
     let control = unsafe {
         CreateWindowExW(
@@ -710,7 +743,27 @@ fn create_control(hwnd: HWND) -> Option<HWND> {
             None,
         )
     }
-    .ok()?;
+    .ok()
+    .or_else(|| {
+        // SAFETY: this thread's own label.
+        let _ = unsafe { DestroyWindow(label) };
+        None
+    })?;
+    // SAFETY: z-order change of this thread's own children: the label
+    // directly before the edit control.
+    let _ = unsafe {
+        SetWindowPos(
+            control,
+            Some(label),
+            0,
+            0,
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                | SWP_NOACTIVATE,
+        )
+    };
     // SAFETY: plain messages to the new control.
     unsafe {
         SendMessageW(
@@ -730,7 +783,7 @@ fn create_control(hwnd: HWND) -> Option<HWND> {
             )),
         );
     }
-    Some(control)
+    Some((control, label))
 }
 
 fn create_font(reading: &marknexia_core::reading::ReadingPreferences, dpi: u32) -> Option<HFONT> {
@@ -816,6 +869,7 @@ fn destroy_editor(hwnd: HWND) {
             );
         }
         let _ = DestroyWindow(editor.control);
+        let _ = DestroyWindow(editor.label);
         if let Some(font) = editor.font {
             let _ = DeleteObject(HGDIOBJ(font.0));
         }
