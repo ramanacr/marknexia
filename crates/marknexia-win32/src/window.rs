@@ -105,6 +105,7 @@ mod menu_strip;
 mod menu_theme;
 // Settings > Reading preferences (Rust edition only, RP-7).
 mod anim;
+mod app_icon;
 mod library_page;
 mod preferences;
 mod render2d;
@@ -314,6 +315,7 @@ pub fn run() -> Result<(), WindowError> {
             hInstance: instance,
             lpszClassName: CLASS_NAME,
             hCursor: cursor,
+            hIcon: app_icon::class_icon(instance),
             hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
             ..Default::default()
         },
@@ -350,6 +352,7 @@ pub fn run() -> Result<(), WindowError> {
         )
     }
     .map_err(WindowError::Create)?;
+    app_icon::apply(hwnd);
     size_for_dpi(hwnd);
     // reading: load the reading state before startup renders arrive.
     reading_state::install(hwnd, health.is_some(), &paths);
@@ -1437,6 +1440,7 @@ unsafe extern "system" fn window_proc(
                     )
                 };
             }
+            app_icon::apply(hwnd);
             reflow(hwnd, (wparam.0 & 0xffff) as u32);
             LRESULT(0)
         }
@@ -1515,6 +1519,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             anim::forget(hwnd);
+            app_icon::release(hwnd);
             if let Some(state) = unsafe { app_state_handle(hwnd) } {
                 close_state(&state);
             }
