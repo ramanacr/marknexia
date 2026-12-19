@@ -785,6 +785,17 @@ fn annotate(control: HWND) -> Option<IAccPropServices> {
             )
         };
     }
+    // A client that read the control before the annotation reads the
+    // name again.
+    // SAFETY: plain event notification for this thread's own control.
+    unsafe {
+        windows::Win32::UI::Accessibility::NotifyWinEvent(
+            windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_NAMECHANGE,
+            control,
+            OBJID_CLIENT.0,
+            CHILDID_SELF as i32,
+        );
+    }
     Some(names)
 }
 

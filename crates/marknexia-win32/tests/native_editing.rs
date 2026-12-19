@@ -261,8 +261,19 @@ fn edit_source_saves_with_the_file_encoding_and_asks_before_closing() {
     assert!(shell.source().is_none(), "no editor before Edit source");
 
     shell.post(WM_COMMAND, MENU_EDIT);
-    let source = until_ready("the Markdown source pane", || shell.source());
-    assert_eq!(name(&source), "Markdown source");
+    // The name annotation can reach UI Automation after the control
+    // itself (as `wait_id` in the chrome gates allows): look the element up
+    // again until it has its name, and report each name seen.
+    let mut seen = None;
+    let source = until_ready("the Markdown source pane named \"Markdown source\"", || {
+        let source = shell.source()?;
+        let current = name(&source);
+        if seen.as_ref() != Some(&current) {
+            eprintln!("source pane name: {current:?}");
+            seen = Some(current.clone());
+        }
+        (current == "Markdown source").then_some(source)
+    });
     assert_eq!(
         unsafe { source.CurrentControlType() }.expect("control type"),
         UIA_EditControlTypeId
