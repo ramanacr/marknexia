@@ -1881,6 +1881,7 @@ fn paint_tabs(hwnd: HWND) {
             new_tab,
             dpi,
             mica: false,
+            rule: caption::band().0.height == 0,
         };
         // frame: the composited strip (phase 6c, UI-46) has no GDI
         // surface: every paint presents through its swap chain, cleared
@@ -1908,14 +1909,16 @@ fn paint_tabs(hwnd: HWND) {
         } else {
             hairline
         };
-        fill(
-            dc,
-            &RECT {
-                top: client.bottom - 1,
-                ..client
-            },
-            line_color,
-        );
+        if tab_paint.rule {
+            fill(
+                dc,
+                &RECT {
+                    top: client.bottom - 1,
+                    ..client
+                },
+                line_color,
+            );
+        }
         for face in &faces {
             if let Some(fill_color) = face.face {
                 style::fill_round(dc, &face.pill, fill_color, px(6));
@@ -2133,6 +2136,11 @@ struct TabPaint {
     /// The surface is cleared transparent (the band shows Mica): no strip
     /// fill and no rule, hovered pills tinted with alpha.
     mica: bool,
+    /// The one-pixel rule under the strip: the classic frame only. In the
+    /// integrated frame the strip lies in the title band, which is one
+    /// continuous surface with the brand, the drag gap and the caption
+    /// buttons (UI-44 revised), so a rule under the tabs alone is a seam.
+    rule: bool,
 }
 
 /// The tabs through Direct2D (UI-7, UI-10): antialiased pills, DirectWrite
@@ -2145,6 +2153,8 @@ fn draw_tabs_2d(canvas: &mut render2d::Canvas, faces: &[TabFace], p: &TabPaint) 
     let one_dip = canvas.px(1);
     if !p.mica {
         canvas.fill(&p.client, p.strip);
+    }
+    if !p.mica && p.rule {
         canvas.fill(
             &RECT {
                 top: p.client.bottom - 1,
