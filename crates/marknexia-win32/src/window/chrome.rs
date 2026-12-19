@@ -739,6 +739,13 @@ impl ChromeState {
         self.reloading.insert(tab);
     }
 
+    /// editing: the document path that `tab` shows, if any.
+    pub(super) fn tab_path(&self, tab: u64) -> Option<PathBuf> {
+        self.locations
+            .get(&tab)
+            .map(|location| location.path().to_path_buf())
+    }
+
     /// Whether `tab` shows a document (not a startup placeholder).
     pub(super) fn has_document(&self, tab: u64) -> bool {
         self.locations.contains_key(&tab)
@@ -1285,6 +1292,9 @@ pub(super) fn install(
     if caption::integrated() {
         reorder_controls(hwnd);
     }
+    // Optional editing (EDIT-1): its File menu items exist only while the
+    // setting is on.
+    super::editing::install(hwnd, settings.enable_editing);
     Ok(())
 }
 
@@ -1656,6 +1666,11 @@ pub(super) fn route_accelerator(hwnd: HWND, chord: ShellAccelerator) {
                 )
             };
         }
+        return;
+    }
+    // Optional editing (EDIT-6): Ctrl+E, Ctrl+S, Ctrl+N and F2 from the
+    // document, only while editing is on.
+    if super::editing::route_chord(hwnd, chord.virtual_key, chord.ctrl, chord.shift, chord.alt) {
         return;
     }
     if let Some(command) = route_chrome_key(chord.virtual_key, chord.ctrl, chord.shift, chord.alt) {

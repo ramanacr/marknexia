@@ -561,6 +561,78 @@ impl ReadingState {
         before != self.documents.len()
     }
 
+    /// A document was renamed or moved from `from` to `to` (EDIT-9): its
+    /// record and its saved session tab follow it. A record of `to` that
+    /// already exists wins over the moved one. Returns whether anything
+    /// changed.
+    pub fn move_document(&mut self, from: &str, to: &str) -> bool {
+        let (Some(old), Some(new)) = (document_key(from), document_key(to)) else {
+            return false;
+        };
+        let mut changed = false;
+        if old != new && self.documents.iter().any(|record| record.key == new) {
+            let before = self.documents.len();
+            self.documents.retain(|record| record.key != old);
+            changed |= before != self.documents.len();
+        } else {
+            for record in self.documents.iter_mut().filter(|record| record.key == old) {
+                changed |= record.path != to;
+                to.clone_into(&mut record.path);
+                record.key.clone_from(&new);
+            }
+        }
+        let tabs: Vec<SessionTab> = self
+            .session
+            .tabs
+            .iter()
+            .map(|tab| {
+                if document_key(&tab.path).as_deref() == Some(old.as_str()) {
+                    SessionTab {
+                        path: to.to_owned(),
+                        position: tab.position.clone(),
+                    }
+                } else {
+                    tab.clone()
+                }
+            })
+            .collect();
+        let session = Session::new(tabs, self.session.active);
+        if session != self.session {
+            self.session = session;
+            changed = true;
+        }
+        changed
+    }
+
+    /// A document was deleted (EDIT-9): its record and its saved session
+    /// tab go. Returns whether anything changed.
+    pub fn forget_document(&mut self, path: &str) -> bool {
+        let Some(key) = document_key(path) else {
+            return false;
+        };
+        let mut changed = self.forget(path);
+        let active_key = self
+            .session
+            .active_tab()
+            .and_then(|tab| document_key(&tab.path));
+        let tabs: Vec<SessionTab> = self
+            .session
+            .tabs
+            .iter()
+            .filter(|tab| document_key(&tab.path).as_deref() != Some(key.as_str()))
+            .cloned()
+            .collect();
+        if tabs.len() != self.session.tabs.len() {
+            let active = active_key.and_then(|active| {
+                tabs.iter()
+                    .position(|tab| document_key(&tab.path).as_deref() == Some(active.as_str()))
+            });
+            self.session = Session::new(tabs, active);
+            changed = true;
+        }
+        changed
+    }
+
     #[must_use]
     pub fn session(&self) -> &Session {
         &self.session
@@ -847,6 +919,52 @@ mod tests {
 
     fn at(top: u32, max_top: u32) -> ReadingPosition {
         ReadingPosition::new(top, max_top, None, 0)
+    }
+
+    #[test]
+    fn a_moved_document_keeps_its_progress_and_session_tab() {
+        let mut state = ReadingState::new();
+        state.record_position("C:\\Docs\\a.md", at(50, 100), 1);
+        state.record_open("C:\\Docs\\b.md", 2);
+        let tabs = vec![
+            SessionTab::new("C:\\Docs\\b.md", None).unwrap(),
+            SessionTab::new("C:\\Docs\\a.md", Some(at(50, 100))).unwrap(),
+        ];
+        state.set_session(Session::new(tabs, Some(1)));
+        assert!(state.move_document("c:/docs/a.md", "C:\\Docs\\c.md"));
+        assert_eq!(state.progress("C:\\Docs\\c.md"), Some(50));
+        assert!(state.document("C:\\Docs\\a.md").is_none());
+        assert_eq!(
+            state.session().active_tab().map(SessionTab::path),
+            Some("C:\\Docs\\c.md")
+        );
+        // Onto a document with its own record: that record wins.
+        assert!(state.move_document("C:\\Docs\\c.md", "C:\\Docs\\b.md"));
+        assert_eq!(state.documents().len(), 1);
+        assert_eq!(state.progress("C:\\Docs\\b.md"), None);
+        // The two session tabs now name one document: one stays.
+        assert_eq!(state.session().tabs().len(), 1);
+        assert!(!state.move_document("C:\\none.md", "C:\\x.md"));
+    }
+
+    #[test]
+    fn a_deleted_document_leaves_the_reading_state() {
+        let mut state = ReadingState::new();
+        state.record_position("C:\\Docs\\a.md", at(10, 100), 1);
+        state.record_open("C:\\Docs\\b.md", 2);
+        let tabs = vec![
+            SessionTab::new("C:\\Docs\\a.md", None).unwrap(),
+            SessionTab::new("C:\\Docs\\b.md", None).unwrap(),
+        ];
+        state.set_session(Session::new(tabs, Some(1)));
+        assert!(state.forget_document("c:/docs/a.md"));
+        assert!(state.document("C:\\Docs\\a.md").is_none());
+        assert_eq!(state.session().tabs().len(), 1);
+        assert_eq!(
+            state.session().active_tab().map(SessionTab::path),
+            Some("C:\\Docs\\b.md")
+        );
+        assert!(!state.forget_document("c:/docs/a.md"));
     }
 
     #[test]

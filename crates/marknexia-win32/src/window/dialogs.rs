@@ -24,8 +24,9 @@ use windows::{
                 IFileOpenDialog, SIGDN_FILESYSPATH,
             },
             WindowsAndMessaging::{
-                DLGTEMPLATE, DialogBoxIndirectParamW, EndDialog, GetDlgItem, MB_ICONINFORMATION,
-                MB_OK, MessageBoxW, SendMessageW, WM_COMMAND, WM_HELP, WM_INITDIALOG,
+                DLGTEMPLATE, DialogBoxIndirectParamW, EndDialog, GetDlgItem, GetWindowTextW,
+                MB_ICONINFORMATION, MB_OK, MessageBoxW, SendMessageW, SetWindowTextW, WM_COMMAND,
+                WM_HELP, WM_INITDIALOG,
             },
         },
     },
@@ -422,6 +423,205 @@ pub(super) fn show_details(owner: HWND, file_name: &str, text: &str) {
         "Close",
     );
     let _ = template.run(owner, None);
+}
+
+/// What the user chose in the unsaved-changes question (EDIT-3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum UnsavedChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// Optional editing (EDIT-3): "Save", "Don't save" or "Cancel" before
+/// unsaved changes would be lost. Escape and a failed dialog are Cancel.
+pub(super) fn ask_unsaved(owner: HWND, text: &str) -> UnsavedChoice {
+    set_dialog_context(HelpContext::Settings);
+    let mut template = Template::new("Unsaved changes", 280, 84);
+    template.item(STATIC, 7, 7, 266, 40, 0xFFFF, CLASS_STATIC, text);
+    template.item(
+        DEFAULT_BUTTON,
+        58,
+        52,
+        70,
+        BUTTON_HEIGHT,
+        ID_PRIMARY,
+        CLASS_BUTTON,
+        "&Save",
+    );
+    template.item(
+        BUTTON,
+        133,
+        52,
+        70,
+        BUTTON_HEIGHT,
+        ID_SECONDARY,
+        CLASS_BUTTON,
+        "Do&n't save",
+    );
+    template.item(
+        BUTTON,
+        208,
+        52,
+        65,
+        BUTTON_HEIGHT,
+        ID_CLOSE,
+        CLASS_BUTTON,
+        "Cancel",
+    );
+    match template.run(owner, None) {
+        Some(1) => UnsavedChoice::Save,
+        Some(100) => UnsavedChoice::Discard,
+        _ => UnsavedChoice::Cancel,
+    }
+}
+
+/// Optional editing (EDIT-4): the file changed on disk after the editor
+/// read it. `true` only when the user chose to replace it; Cancel is the
+/// default button.
+pub(super) fn ask_overwrite(owner: HWND, text: &str) -> bool {
+    set_dialog_context(HelpContext::Settings);
+    let mut template = Template::new("File changed on disk", 280, 84);
+    template.item(STATIC, 7, 7, 266, 40, 0xFFFF, CLASS_STATIC, text);
+    template.item(
+        BUTTON,
+        118,
+        52,
+        90,
+        BUTTON_HEIGHT,
+        ID_PRIMARY,
+        CLASS_BUTTON,
+        "&Replace the file",
+    );
+    template.item(
+        DEFAULT_BUTTON,
+        213,
+        52,
+        60,
+        BUTTON_HEIGHT,
+        ID_CLOSE,
+        CLASS_BUTTON,
+        "Cancel",
+    );
+    template.run(owner, None) == Some(1)
+}
+
+/// The name field of [`ask_name`]. Its AutomationId is its id.
+const ID_NAME: u16 = 104;
+/// `ES_AUTOHSCROLL`.
+const ES_AUTOHSCROLL: u32 = 0x80;
+/// `EM_LIMITTEXT`.
+const EM_LIMITTEXT: u32 = 0x00C5;
+
+thread_local! {
+    /// The text that [`ask_name`] starts with, and the text it returns.
+    static NAME_TEXT: std::cell::RefCell<(String, usize, Option<String>)> =
+        const { std::cell::RefCell::new((String::new(), 0, None)) };
+}
+
+/// Optional editing (EDIT-10): asks for a file name. `label` names the
+/// field (its accessible name); the field starts with `initial`, with its
+/// first `selected` characters selected. `None` on Cancel.
+pub(super) fn ask_name(
+    owner: HWND,
+    title: &str,
+    label: &str,
+    initial: &str,
+    selected: usize,
+) -> Option<String> {
+    set_dialog_context(HelpContext::Settings);
+    NAME_TEXT.with(|text| *text.borrow_mut() = (initial.to_owned(), selected, None));
+    let mut template = Template::new(title, 260, 84);
+    template.item(STATIC, 7, 7, 246, 18, 0xFFFF, CLASS_STATIC, label);
+    template.item(
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
+        7,
+        27,
+        246,
+        14,
+        ID_NAME,
+        CLASS_EDIT,
+        "",
+    );
+    template.item(
+        DEFAULT_BUTTON,
+        128,
+        52,
+        60,
+        BUTTON_HEIGHT,
+        ID_PRIMARY,
+        CLASS_BUTTON,
+        "OK",
+    );
+    template.item(
+        BUTTON,
+        193,
+        52,
+        60,
+        BUTTON_HEIGHT,
+        ID_CLOSE,
+        CLASS_BUTTON,
+        "Cancel",
+    );
+    // SAFETY: `name_proc` takes no parameter; its text is thread-local.
+    let result = unsafe { template.run_with(owner, Some(name_proc), 0) };
+    let typed = NAME_TEXT.with(|text| text.borrow_mut().2.take());
+    (result == Some(1)).then_some(typed).flatten()
+}
+
+unsafe extern "system" fn name_proc(
+    dialog: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> isize {
+    match message {
+        WM_INITDIALOG => {
+            if let Ok(field) = unsafe { GetDlgItem(Some(dialog), i32::from(ID_NAME)) } {
+                let (initial, selected) =
+                    NAME_TEXT.with(|text| (text.borrow().0.clone(), text.borrow().1));
+                let text: Vec<u16> = initial.encode_utf16().chain(std::iter::once(0)).collect();
+                let selected = initial
+                    .chars()
+                    .take(selected)
+                    .map(char::len_utf16)
+                    .sum::<usize>();
+                // SAFETY: plain messages to this dialog's own edit; the text
+                // buffer outlives the synchronous calls.
+                unsafe {
+                    SendMessageW(field, EM_LIMITTEXT, Some(WPARAM(255)), Some(LPARAM(0)));
+                    let _ = SetWindowTextW(field, windows::core::PCWSTR(text.as_ptr()));
+                    let _ = SetFocus(Some(field));
+                    SendMessageW(
+                        field,
+                        EM_SETSEL,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(selected as isize)),
+                    );
+                }
+                // The focus is set: the dialog manager must not move it.
+                return 0;
+            }
+            1
+        }
+        WM_COMMAND
+            if (wparam.0 & 0xFFFF) as u16 == ID_PRIMARY && (wparam.0 >> 16) & 0xFFFF == 0 =>
+        {
+            if let Ok(field) = unsafe { GetDlgItem(Some(dialog), i32::from(ID_NAME)) } {
+                let mut buffer = [0_u16; 300];
+                // SAFETY: the buffer is writable for its full length.
+                let length = unsafe { GetWindowTextW(field, &mut buffer) };
+                let typed =
+                    String::from_utf16_lossy(&buffer[..usize::try_from(length).unwrap_or(0)]);
+                NAME_TEXT.with(|text| text.borrow_mut().2 = Some(typed));
+            }
+            // SAFETY: ends this modal dialog.
+            let _ = unsafe { EndDialog(dialog, 1) };
+            1
+        }
+        // F1, Help and Cancel as in the other template dialogs.
+        _ => unsafe { dialog_proc(dialog, message, wparam, lparam) },
+    }
 }
 
 pub(super) const WS_CHILD: u32 = 0x4000_0000;
