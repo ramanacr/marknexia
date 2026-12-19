@@ -18,6 +18,7 @@ use std::{
 use marknexia_webview::bootstrap::{MISSING_DIAGNOSTIC, MISSING_MESSAGE};
 use windows::{
     Win32::{
+        Foundation::{LPARAM, WPARAM},
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -29,8 +30,14 @@ use windows::{
             CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
             UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId,
         },
+        UI::{
+            Shell::ExtractIconExW,
+            WindowsAndMessaging::{
+                DestroyIcon, HICON, ICON_BIG, ICON_SMALL, SendMessageW, WM_GETICON,
+            },
+        },
     },
-    core::BSTR,
+    core::{BSTR, PCWSTR},
 };
 
 #[path = "support/shell.rs"]
@@ -166,4 +173,49 @@ fn a_missing_runtime_shows_the_install_state_and_keeps_the_shell_usable() {
         find_shell_window(shell.id()).is_some(),
         "the shell is still running"
     );
+}
+
+/// The brand icon reaches the taskbar, Alt+Tab and the caption: the shell
+/// window answers `WM_GETICON` for both sizes, and the built executable
+/// carries icon resource 1 (what Explorer and shortcuts show). Reads the
+/// executable only; it writes no file.
+#[test]
+#[ignore = "requires MARKNEXIA_SHELL_EXE and an interactive desktop"]
+fn the_shell_window_and_executable_carry_the_brand_icon() {
+    let executable = std::env::var_os("MARKNEXIA_SHELL_EXE").expect("MARKNEXIA_SHELL_EXE");
+    let shell = ShellProcess::launch_with_browser_folder(&executable, &[], "no-webview2-runtime");
+    let hwnd = wait_for("the launched shell HWND", || find_shell_window(shell.id()));
+    for (kind, label) in [(ICON_BIG, "big"), (ICON_SMALL, "small")] {
+        let icon = unsafe {
+            SendMessageW(
+                hwnd,
+                WM_GETICON,
+                Some(WPARAM(kind as usize)),
+                Some(LPARAM(0)),
+            )
+        };
+        assert_ne!(icon.0, 0, "the {label} window icon is set");
+    }
+
+    // The executable's own icon resource (index 0 is resource ID 1, the
+    // first icon group).
+    let mut wide: Vec<u16> =
+        std::os::windows::ffi::OsStrExt::encode_wide(executable.as_os_str()).collect();
+    wide.push(0);
+    let mut large = [HICON::default()];
+    let mut small = [HICON::default()];
+    let extracted = unsafe {
+        ExtractIconExW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            Some(large.as_mut_ptr()),
+            Some(small.as_mut_ptr()),
+            1,
+        )
+    };
+    assert!(extracted >= 1, "the executable embeds an icon resource");
+    assert!(!large[0].is_invalid(), "the large executable icon loads");
+    assert!(!small[0].is_invalid(), "the small executable icon loads");
+    let _ = unsafe { DestroyIcon(large[0]) };
+    let _ = unsafe { DestroyIcon(small[0]) };
 }
