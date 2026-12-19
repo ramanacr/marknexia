@@ -39,10 +39,31 @@ pub fn integrated_possible(build: u32, setting: bool) -> bool {
     frame_mode(build, false, setting) == FrameMode::Integrated
 }
 
+/// Whether the shell ever uses the Mica band (UI-44 to UI-48, revised
+/// 2026-12-19, proposed: requires Task 8 approval).
+///
+/// Off. On Windows 11 build 26200 the Mica band did not read as one
+/// surface: DWM drew its flat frame colour (slate) instead of Mica Alt in
+/// the extended-frame areas painted black (behind the brand and in the drag
+/// gap), the transparent DirectComposition tab strip showed white in the
+/// dark theme, and the caption-button group kept its own opaque face.
+/// The band therefore always uses the uniform opaque deck band (the phase
+/// 6b look): no extended frame, no system backdrop request and no
+/// DirectComposition strip. The Mica code stays behind this switch so that
+/// it can come back once it is verified uniform in every state (light and
+/// dark, active and inactive, transparency on and off).
+pub const MICA_BAND_ENABLED: bool = false;
+
 /// Whether the integrated frame asks DWM for the Mica Alt backdrop
-/// (`DWMSBT_TABBEDWINDOW`, spec 5.1 technique 1): not below build 22621,
-/// not with transparency effects off, never in high contrast.
+/// (`DWMSBT_TABBEDWINDOW`, spec 5.1 technique 1): only with
+/// [`MICA_BAND_ENABLED`], not below build 22621, not with transparency
+/// effects off, never in high contrast.
 pub fn backdrop_allowed(build: u32, high_contrast: bool, transparency: bool) -> bool {
+    MICA_BAND_ENABLED && backdrop_conditions(build, high_contrast, transparency)
+}
+
+/// The system conditions of [`backdrop_allowed`], without the switch.
+fn backdrop_conditions(build: u32, high_contrast: bool, transparency: bool) -> bool {
     build >= BACKDROP_BUILD && !high_contrast && transparency
 }
 
@@ -65,7 +86,8 @@ pub enum BandMode {
 /// Mica needs all of: the integrated frame, the system backdrop
 /// ([`backdrop_allowed`]: build 22621 or later, transparency on, no high
 /// contrast), a local session and the composition surface. Everything
-/// else keeps the opaque band.
+/// else keeps the opaque band. With [`MICA_BAND_ENABLED`] off the band is
+/// always opaque.
 pub fn band_mode(
     frame: FrameMode,
     transparency: bool,
@@ -74,8 +96,30 @@ pub fn band_mode(
     remote: bool,
     composition: bool,
 ) -> BandMode {
-    if frame == FrameMode::Integrated
-        && backdrop_allowed(build, high_contrast, transparency)
+    mica_band_mode(
+        MICA_BAND_ENABLED,
+        frame,
+        transparency,
+        high_contrast,
+        build,
+        remote,
+        composition,
+    )
+}
+
+/// [`band_mode`] with the switch as a parameter.
+fn mica_band_mode(
+    enabled: bool,
+    frame: FrameMode,
+    transparency: bool,
+    high_contrast: bool,
+    build: u32,
+    remote: bool,
+    composition: bool,
+) -> BandMode {
+    if enabled
+        && frame == FrameMode::Integrated
+        && backdrop_conditions(build, high_contrast, transparency)
         && !remote
         && composition
     {
@@ -88,8 +132,15 @@ pub fn band_mode(
 /// Whether the shell makes a DirectComposition tab strip at all: only
 /// with the `UseIntegratedFrame` setting on a build that can show the
 /// backdrop. With the setting off (the default) or below build 22621 no
-/// Direct3D, DirectComposition or extended frame call is ever made.
+/// Direct3D, DirectComposition or extended frame call is ever made. With
+/// [`MICA_BAND_ENABLED`] off the strip is never composited: it paints
+/// opaque with the deck colour like the rest of the band.
 pub fn wants_composition(build: u32, setting: bool) -> bool {
+    MICA_BAND_ENABLED && composition_conditions(build, setting)
+}
+
+/// The conditions of [`wants_composition`], without the switch.
+fn composition_conditions(build: u32, setting: bool) -> bool {
     integrated_possible(build, setting) && build >= BACKDROP_BUILD
 }
 
@@ -263,16 +314,17 @@ mod tests {
 
     #[test]
     fn backdrop_needs_22621_transparency_and_no_high_contrast() {
-        assert!(backdrop_allowed(22621, false, true));
-        assert!(!backdrop_allowed(22000, false, true));
-        assert!(!backdrop_allowed(22621, true, true));
-        assert!(!backdrop_allowed(22621, false, false));
+        assert!(backdrop_conditions(22621, false, true));
+        assert!(!backdrop_conditions(22000, false, true));
+        assert!(!backdrop_conditions(22621, true, true));
+        assert!(!backdrop_conditions(22621, false, false));
     }
 
     #[test]
     fn band_mode_is_mica_only_with_every_condition() {
         let mica = |frame, transparency, hc, build, remote, composition| {
-            band_mode(frame, transparency, hc, build, remote, composition) == BandMode::Mica
+            mica_band_mode(true, frame, transparency, hc, build, remote, composition)
+                == BandMode::Mica
         };
         assert!(mica(FrameMode::Integrated, true, false, 22621, false, true));
         assert!(mica(FrameMode::Integrated, true, false, 26100, false, true));
@@ -321,13 +373,38 @@ mod tests {
 
     #[test]
     fn composition_is_never_made_with_the_setting_off() {
-        assert!(!wants_composition(26100, false));
-        assert!(!wants_composition(22621, false));
-        assert!(!wants_composition(19045, true));
-        assert!(!wants_composition(22000, true));
-        assert!(!wants_composition(0, true));
-        assert!(wants_composition(22621, true));
-        assert!(wants_composition(26100, true));
+        assert!(!composition_conditions(26100, false));
+        assert!(!composition_conditions(22621, false));
+        assert!(!composition_conditions(19045, true));
+        assert!(!composition_conditions(22000, true));
+        assert!(!composition_conditions(0, true));
+        assert!(composition_conditions(22621, true));
+        assert!(composition_conditions(26100, true));
+    }
+
+    #[test]
+    fn the_band_is_one_opaque_surface_while_mica_is_switched_off() {
+        // UI-44 (proposed): the Mica band is off, so every state gets the
+        // uniform opaque deck band and no composited strip or backdrop.
+        for build in [19045, 22000, 22621, 26100, 26200] {
+            for transparency in [false, true] {
+                for remote in [false, true] {
+                    assert_eq!(
+                        band_mode(
+                            FrameMode::Integrated,
+                            transparency,
+                            false,
+                            build,
+                            remote,
+                            true
+                        ),
+                        BandMode::Opaque
+                    );
+                }
+                assert!(!backdrop_allowed(build, false, transparency));
+            }
+            assert!(!wants_composition(build, true));
+        }
     }
 
     #[test]
