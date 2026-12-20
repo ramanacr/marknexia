@@ -839,6 +839,18 @@ pub(super) fn entered_documents(state: &Rc<RefCell<AppState>>) {
     }
 }
 
+/// Moves the keyboard focus back into the document pane the reader last
+/// worked in: the left one, or the right one while side by side has it.
+/// Used when the shell window is activated again (`activation`).
+pub(super) fn refocus_document(state: &Rc<RefCell<AppState>>) -> bool {
+    let pane = state
+        .try_borrow()
+        .ok()
+        .filter(|state| state.split.enabled)
+        .map_or(Pane::Left, |state| state.split.focused);
+    focus_pane(state, pane)
+}
+
 /// Moves the keyboard focus into `pane`'s document.
 fn focus_pane(state: &Rc<RefCell<AppState>>, pane: Pane) -> bool {
     let moved = match pane {

@@ -3213,7 +3213,15 @@ fn move_focus(hwnd: HWND, backward: bool) -> bool {
                 return true;
             }
         }
-        match GetNextDlgTabItem(hwnd, current, backward) {
+        // From the shell window itself (no control has focus),
+        // `GetNextDlgTabItem` finds nothing backward: Shift+Tab goes to the
+        // control before the first one, the last tab stop.
+        let next = match current {
+            None if backward => GetNextDlgTabItem(hwnd, None, false)
+                .and_then(|first| GetNextDlgTabItem(hwnd, Some(first), true)),
+            _ => GetNextDlgTabItem(hwnd, current, backward),
+        };
+        match next {
             Ok(next) => {
                 if Some(next) == strip {
                     crate::accessibility::native::set_new_tab_focused(
