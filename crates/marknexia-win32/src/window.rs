@@ -85,6 +85,8 @@ use crate::{
     theme::{ColorSpec, EffectiveTheme, SystemColorRole, motion, palette, resolve_theme},
 };
 
+// Focus leaves with the foreground and comes back with it.
+mod activation;
 // Shell chrome ported from the .NET MainWindow (toolbar, menu, sidebar,
 // diagnostics bar, settings). Hooks into this file are marked "chrome:".
 mod breadcrumb;
@@ -1379,6 +1381,12 @@ unsafe extern "system" fn window_proc(
     // classic frame).
     if message != WM_NCCREATE
         && let Some(result) = caption::handle_message(hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
+    // Keyboard focus leaves with the foreground and comes back with it.
+    if message != WM_NCCREATE
+        && let Some(result) = activation::handle_message(hwnd, message, wparam, lparam)
     {
         return result;
     }
